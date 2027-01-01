@@ -95,6 +95,7 @@ import org.dashfoundation.example.ui.funding.AddressFundProgressScreen
 import org.dashfoundation.example.ui.funding.FundFromAssetLockScreen
 import org.dashfoundation.example.ui.shielded.SeedShieldedPoolScreen
 import org.dashfoundation.example.ui.shielded.ShieldedActivityScreen
+import org.dashfoundation.example.ui.shielded.ShieldedTokenBurnScreen
 import org.dashfoundation.example.ui.shielded.ShieldedTokenPoolsScreen
 import org.dashfoundation.example.ui.shielded.ShieldedTokenSendScreen
 import org.dashfoundation.example.ui.shielded.ShieldedTokenUnshieldScreen
@@ -108,6 +109,7 @@ import org.dashfoundation.example.ui.tokens.QuickBasicTokenScreen
 import org.dashfoundation.example.ui.tokens.TokenActionPermissionsScreen
 import org.dashfoundation.example.ui.tokens.TokenActionScreen
 import org.dashfoundation.example.ui.tokens.TokenDetailsScreen
+import org.dashfoundation.example.ui.tokens.TokenHistoryScreen
 import org.dashfoundation.example.ui.tokens.TokenSearchScreen
 import org.dashfoundation.example.ui.tokens.TokensScreen
 import org.dashfoundation.example.ui.storage.StorageExplorerScreen
@@ -394,6 +396,11 @@ fun AppNavHost(
             ShieldedTokenUnshieldScreen(route.walletIdHex, route.tokenIdHex, route.account, navController)
         }
 
+        composable<ShieldedTokenBurn> { entry ->
+            val route = entry.toRoute<ShieldedTokenBurn>()
+            ShieldedTokenBurnScreen(route.walletIdHex, route.tokenIdHex, route.account, navController)
+        }
+
         // ── Contracts graph ────────────────────────────────────────────
 
         composable<ContractsHome> { ContractsHomeScreen(navController) }
@@ -511,6 +518,11 @@ fun AppNavHost(
 
         composable<TokenAction> { entry ->
             TokenActionScreen(entry.toRoute<TokenAction>(), navController)
+        }
+
+        composable<TokenHistory> { entry ->
+            val route = entry.toRoute<TokenHistory>()
+            TokenHistoryScreen(route.tokenIdHex, route.identityIdHex, navController)
         }
 
         composable<PendingGroupActions> { entry ->

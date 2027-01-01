@@ -310,6 +310,13 @@ import kotlinx.serialization.Serializable
     val account: Int,
 )
 
+/** Burn one row's tokens from their shielded pool, paid by an identity (← `ShieldedTokenBurnSheet`). */
+@Serializable data class ShieldedTokenBurn(
+    val walletIdHex: String,
+    val tokenIdHex: String,
+    val account: Int,
+)
+
 // ── DashPay graph (hosted under the DashPay tab, ← the DashPay/ views) ──
 
 /** Established-contacts list for an identity (← `ContactsView.swift`). */
@@ -474,13 +481,22 @@ import kotlinx.serialization.Serializable
 )
 
 /**
- * One of the 12 token action forms (← the `TokenActions` Swift views).
+ * One of the token action forms (← the `TokenActions` Swift views).
  * [actionId] is a [org.dashfoundation.example.services.tokens.TokenActionKind] id.
  */
 @Serializable data class TokenAction(
     val actionId: String,
     val tokenIdHex: String,
     val identityIdHex: String,
+)
+
+/**
+ * A token's recorded events (← `TokenHistoryView.swift`). [identityIdHex] is
+ * the identity the token was opened as; null when there is none.
+ */
+@Serializable data class TokenHistory(
+    val tokenIdHex: String,
+    val identityIdHex: String? = null,
 )
 
 /** Open group-action proposals (← `PendingGroupActionsView.swift`). */

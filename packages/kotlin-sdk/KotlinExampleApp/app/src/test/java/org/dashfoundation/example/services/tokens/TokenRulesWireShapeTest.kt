@@ -289,28 +289,45 @@ class TokenRulesWireShapeTest {
     }
 
     @Test
-    fun `should keep a max-supply change that needs a co-signer closed`() {
-        val groupTaker = """{"${'$'}type": "group", "position": 0}"""
+    fun `should open a max-supply change to a group member who cannot finish it alone`() {
+        // Group 0 needs power 2 and each member holds 1: another member
+        // co-signs the proposal from Pending Group Actions.
         val token = TokenEntity(
             id = ByteArray(36),
             contractId = contractId,
             position = 0,
             name = "T",
             baseSupply = "0",
-            maxSupplyChangeRules = ChangeControlRules.parse(rule(groupTaker))!!.toJson(),
+            maxSupplyChangeRules = ChangeControlRules.parse(rule("""{"${'$'}type": "group", "position": 0}"""))!!.toJson(),
             canChangeMaxSupply = true,
         )
-        // Group 0 needs power 2 and each member holds 1.
-        assertEquals(
-            TokenActionPermission.Denied(
-                "Max supply change: needs co-signers, and this app cannot co-sign a max-supply proposal yet",
-            ),
-            actions(token, actorId)[TokenActionKind.UPDATE_MAX_SUPPLY],
+        assertEquals(TokenActionPermission.Allowed, actions(token, actorId)[TokenActionKind.UPDATE_MAX_SUPPLY])
+    }
+
+    @Test
+    fun `should leave the other configuration forms to Platform whatever rules are stored`() {
+        val token = TokenEntity(
+            id = ByteArray(36), contractId = contractId, position = 0, name = "T", baseSupply = "0",
         )
-        // A rule that does not go through a group is unaffected.
-        val ownerOnly = token.copy(
-            maxSupplyChangeRules = ChangeControlRules.parse(rule("""{"${'$'}type": "contractOwner"}"""))!!.toJson(),
+        val resolved = actions(token, actorId)
+        for (kind in listOf(
+            TokenActionKind.SET_CONVENTIONS, TokenActionKind.UPDATE_TRADE_MODE,
+            TokenActionKind.UPDATE_NEW_TOKENS_DESTINATION, TokenActionKind.UPDATE_MINTING_DESTINATION_CHOICE,
+            TokenActionKind.UPDATE_MAIN_CONTROL_GROUP, TokenActionKind.UPDATE_PERMISSIONS,
+        )) {
+            assertEquals(kind.name, TokenActionPermission.Allowed, resolved[kind])
+        }
+    }
+
+    @Test
+    fun `should lock Shield with Transfer while the token is paused`() {
+        val token = TokenEntity(
+            id = ByteArray(36), contractId = contractId, position = 0, name = "T", baseSupply = "0", isPaused = true,
         )
-        assertEquals(TokenActionPermission.Allowed, actions(ownerOnly, ownerId)[TokenActionKind.UPDATE_MAX_SUPPLY])
+        for (paused in listOf(true, false)) {
+            val resolved = actions(token.copy(isPaused = paused), actorId)
+            assertEquals(resolved[TokenActionKind.TRANSFER], resolved[TokenActionKind.SHIELD])
+            assertEquals(!paused, resolved[TokenActionKind.SHIELD]!!.isAllowed)
+        }
     }
 }

@@ -31,6 +31,9 @@ import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 internal enum class PurchaseFundingSource(val label: String) {
     IdentityCredits("Identity credits"),
     ShieldedPool("Shielded pool"),
+
+    /** The identity pays in credits and the tokens go to the token's shielded pool (SH-40). */
+    IdentityCreditsToPool("Credits to pool"),
 }
 
 /**
@@ -78,7 +81,7 @@ internal fun shieldedUnavailableNote(state: ShieldedPurchaseAvailabilityState): 
         is ShieldedPurchaseAvailabilityState.Loaded -> when (state.availability) {
             ShieldedTokenPurchaseAvailability.Available -> null
             ShieldedTokenPurchaseAvailability.NoShieldedPool -> ShieldedUnavailableNote(
-                "This token has no shielded pool, so it can't be bought from the shielded pool.",
+                "This token has no shielded pool, so it can't be bought from or into the shielded pool.",
                 isError = false,
                 offersRetry = false,
             )
@@ -87,10 +90,15 @@ internal fun shieldedUnavailableNote(state: ShieldedPurchaseAvailabilityState): 
     }
 
 private val UNREADABLE_NOTE = ShieldedUnavailableNote(
-    "Couldn't read this token's configuration, so paying from the shielded pool isn't offered.",
+    "Couldn't read this token's configuration, so the shielded pool choices aren't offered.",
     isError = true,
     offersRetry = true,
 )
+
+/** Where tokens bought into the pool show up, whoever paid for them. */
+internal const val PURCHASED_TO_POOL_NOTE =
+    "The purchased tokens go to this wallet's shielded token pool. They appear in " +
+        "Wallet > Shielded Tokens after a shielded sync, not in the token list."
 
 /**
  * Shown after Platform accepted the purchase. Submitted, never complete:
@@ -141,6 +149,22 @@ internal fun canSubmitShieldedPurchase(
     shieldedBalance: Long?,
 ): Boolean = availability.offersShieldedPayment && hasWallet && shieldedBalance != null && shieldedBalance > 0
 
+/**
+ * Whether Buy is enabled for [source], beyond a valid amount and price. Both
+ * pool choices need Rust's answer that the token has a pool. Whether the
+ * identity's credits cover price and fee is Rust's call.
+ */
+internal fun canPayWith(
+    source: PurchaseFundingSource,
+    availability: ShieldedPurchaseAvailabilityState,
+    hasWallet: Boolean,
+    shieldedBalance: Long?,
+): Boolean = when (source) {
+    PurchaseFundingSource.IdentityCredits -> true
+    PurchaseFundingSource.ShieldedPool -> canSubmitShieldedPurchase(availability, hasWallet, shieldedBalance)
+    PurchaseFundingSource.IdentityCreditsToPool -> availability.offersShieldedPayment && hasWallet
+}
+
 /** The agreed total plus [fee], for display; null without either, or on overflow. */
 internal fun priceWithFee(totalCost: ULong?, fee: Long?): ULong? {
     if (totalCost == null || fee == null || fee < 0) return null
@@ -149,9 +173,10 @@ internal fun priceWithFee(totalCost: ULong?, fee: Long?): ULong? {
 }
 
 /**
- * The "Pay with" section: a choice between the two funding sources when
+ * The "Pay with" section: a choice between the funding sources when
  * Rust offers the shielded payment, otherwise identity credits with the
- * reason the shielded payment is not offered.
+ * reason the shielded payment is not offered. A pool choice made before stays
+ * shown with that reason, so only the user changes it.
  */
 @Composable
 internal fun PurchaseFundingSection(
@@ -163,7 +188,7 @@ internal fun PurchaseFundingSection(
 ) {
     FormSection(title = "Pay with") {
         val note = shieldedUnavailableNote(availability)
-        if (note == null) {
+        if (note == null || selected != PurchaseFundingSource.IdentityCredits) {
             val sources = PurchaseFundingSource.entries
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier.fillMaxWidth().testTag("tokenPurchase.fundingSource"),
@@ -180,6 +205,8 @@ internal fun PurchaseFundingSection(
             }
         } else {
             LabeledContent("Pay with", PurchaseFundingSource.IdentityCredits.label)
+        }
+        if (note != null) {
             Text(
                 note.text,
                 style = MaterialTheme.typography.bodySmall,
@@ -212,6 +239,10 @@ internal fun PurchaseFundingSection(
                     "The price and a pool fee are paid from this wallet's shielded balance; no " +
                         "identity is involved. The tokens are minted to this wallet's own " +
                         "address in the token's shielded pool."
+                PurchaseFundingSource.IdentityCreditsToPool ->
+                    "This identity pays the price and the fee in credits. The tokens are minted to " +
+                        "this wallet's own address in the token's shielded pool, not to the " +
+                        "identity's token balance."
             },
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -243,8 +274,7 @@ internal fun ShieldedPoolSection(shieldedBalance: Long?, feeEstimate: Long?, tot
             )
         }
         Text(
-            "The purchased tokens go to this wallet's shielded token pool. They appear in " +
-                "Wallet > Shielded Tokens after a shielded sync, not in the token list.",
+            PURCHASED_TO_POOL_NOTE,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.testTag("tokenPurchase.shieldedTokensNote"),

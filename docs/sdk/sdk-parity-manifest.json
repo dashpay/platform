@@ -3975,9 +3975,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "TokenConfigChange.MarketplaceTradeMode renders change item tag 1 and its payload for Tokens.updateConfig, as the Swift case does (port of TokenActions.swift). KotlinExampleApp has no control yet: port the SwiftExampleApp TokenUpdateTradeModeActionView, reusing its tokenTradeMode.* accessibility identifiers as testTags."
+          "reason": "TokenConfigChange.MarketplaceTradeMode renders change item tag 1 and its payload for Tokens.updateConfig, as the Swift case does (port of TokenActions.swift). KotlinExampleApp's Update Trade Mode form (UpdateTradeModeForm in TokenConfigChangeForms.kt) submits it and stores the contract the update produced. Single-signer only, as on iOS: a change that needs more signatures is refused by Platform. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -4011,6 +4011,21 @@
           "id": "should_render_each_single_value_kind",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*TokenConfigChangePayloadTest*'",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenConfigChangeInputsTest.kt",
+          "id": "should read the stored trade mode by its wire name",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenConfigChangeInputsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "TOK-32",
+          "covers_restart": false
         }
       ]
     },
@@ -4031,9 +4046,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "TokenConfigChange.NewTokensDestinationIdentity, MintingAllowChoosingDestination, MainControlGroup and MinimumPoolNotesForOutgoing render change item tags 2 to 5 and their payloads for Tokens.updateConfig, as the Swift cases do. KotlinExampleApp has no controls yet: port the SwiftExampleApp forms built on TokenConfigChangeForm, reusing their tokenMintDestination.*, tokenMintRecipientChoice.* and tokenMainControlGroup.* accessibility identifiers as testTags."
+          "reason": "TokenConfigChange.NewTokensDestinationIdentity, MintingAllowChoosingDestination, MainControlGroup and MinimumPoolNotesForOutgoing render change item tags 2 to 5 and their payloads for Tokens.updateConfig, as the Swift cases do. KotlinExampleApp has the Update Mint Destination, Update Mint Recipient Choice and Update Main Control Group forms (TokenConfigChangeForms.kt); the minimum pool notes change has no form, as on iOS. Single-signer only, as on iOS: a change that needs more signatures is refused by Platform. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -4081,6 +4096,21 @@
           "id": "should_render_each_single_value_kind",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*TokenConfigChangePayloadTest*'",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenConfigChangeInputsTest.kt",
+          "id": "should submit the mint destination the field names, or its removal",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenConfigChangeInputsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "TOK-32",
+          "covers_restart": false
         }
       ]
     },
@@ -4101,9 +4131,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "TokenConfigRuleItem, TokenActionTakers and TokenConfigChange.ActionTakers render change item tags 6 to 31 and the actionTakers payload for Tokens.updateConfig, as the Swift types do. KotlinExampleApp has no controls yet: port the SwiftExampleApp TokenUpdateActionTakersActionView form, reusing its tokenPermissions.* accessibility identifiers as testTags."
+          "reason": "TokenConfigRuleItem, TokenActionTakers and TokenConfigChange.ActionTakers render change item tags 6 to 31 and the actionTakers payload for Tokens.updateConfig, as the Swift types do. KotlinExampleApp's Change Permissions form (UpdatePermissionsForm) covers the 13 settings and both sides of each rule. Single-signer only, as on iOS: a change that needs more signatures is refused by Platform. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -4137,6 +4167,21 @@
           "id": "should_render_every_rule_item_with_each_kind_of_taker",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*TokenConfigChangePayloadTest*'",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenConfigChangeInputsTest.kt",
+          "id": "should reach every rule item from a setting and a side",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenConfigChangeInputsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "TOK-32",
+          "covers_restart": false
         }
       ]
     },
@@ -4157,9 +4202,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "TokenConventions, TokenNameLocalization and TokenConfigChange.Conventions render change item tag 32 and the conventions payload (sorted keys, as the Swift SDK writes them) for Tokens.updateConfig. KotlinExampleApp has no controls yet: port the SwiftExampleApp TokenUpdateConventionsActionView form, reusing its tokenConventions.* accessibility identifiers as testTags."
+          "reason": "TokenConventions, TokenNameLocalization and TokenConfigChange.Conventions render change item tag 32 and the conventions payload (sorted keys, as the Swift SDK writes them) for Tokens.updateConfig. KotlinExampleApp's Update Conventions form (UpdateConventionsForm) starts from the conventions the stored contract holds and replaces all of them. Single-signer only, as on iOS: a change that needs more signatures is refused by Platform. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -4192,6 +4237,21 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/TokenConfigChangePayloadTest.kt",
           "id": "should_render_conventions_with_sorted_keys_and_format_versions",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*TokenConfigChangePayloadTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenConfigChangeInputsTest.kt",
+          "id": "should start the conventions form from what the stored contract holds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenConfigChangeInputsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "TOK-32",
           "covers_restart": false
         }
       ]
@@ -4266,9 +4326,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Tokens.history (by date and by identity), emergencyActionHistory and configUpdateHistory call the six token history exports through JNI (rs-unified-sdk-jni token_history.rs) and decode the page into TokenHistoryPage, TokenHistoryEntry and TokenHistoryEvent, ported from TokenHistory.swift; TokenHistoryKind.isIndexedByDate and isIndexedByIdentity return the wallet's answer. KotlinExampleApp has no history screen yet: port the SwiftExampleApp token history view."
+          "reason": "Tokens.history (by date and by identity), emergencyActionHistory and configUpdateHistory call the six token history exports through JNI (rs-unified-sdk-jni token_history.rs) and decode the page into TokenHistoryPage, TokenHistoryEntry and TokenHistoryEvent, ported from TokenHistory.swift; TokenHistoryKind.isIndexedByDate and isIndexedByIdentity return the wallet's answer. KotlinExampleApp's History screen (TokenHistoryScreen.kt) offers only the kinds the wallet says a listing reads and pages with the cursor it returns. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -4303,6 +4363,21 @@
           "id": "should_decode_every_event_type",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*TokenHistoryDecodingTest*'",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenHistoryPresentationTest.kt",
+          "id": "should map each input to its own read",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenHistoryPresentationTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "TOK-28",
+          "covers_restart": false
         }
       ]
     },
@@ -4323,9 +4398,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Tokens.setPriceTiers passes a list of TokenPriceTier (minimum amount, price per token) to platform_wallet_token_set_price_tiers through JNI (rs-unified-sdk-jni token_price_tiers.rs), in the order given; Platform's validation is the authority, as for Swift. KotlinExampleApp's set-price form still takes one price: port the tier rows from the SwiftExampleApp TokenSetPriceActionView and TokenPriceTierInput."
+          "reason": "Tokens.setPriceTiers passes a list of TokenPriceTier (minimum amount, price per token) to platform_wallet_token_set_price_tiers through JNI (rs-unified-sdk-jni token_price_tiers.rs), in the order given; Platform's validation is the authority, as for Swift. KotlinExampleApp's Set Price form has a Flat price / Tiers switch with a row per tier. It does not submit tiers on a group-gated token, as on iOS: the pending proposals query reports a tiered proposal without its tiers, so nobody could co-sign it. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -4366,6 +4441,21 @@
           "file": "packages/rs-unified-sdk-jni/src/token_price_tiers.rs",
           "id": "should_pair_tiers_in_the_order_given",
           "command": "cargo test -p rs-unified-sdk-jni token_price_tiers",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenConfigChangeInputsTest.kt",
+          "id": "should read the price tiers in the order shown and none while a field is no amount",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenConfigChangeInputsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "TOK-30",
           "covers_restart": false
         }
       ]
@@ -4442,9 +4532,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Tokens.updateConfig(proposedChange = TokenProposedConfigChange(ffiTag, payloadJson), groupPosition, actionId) sends a proposal's change item tag and payload back to platform_wallet_token_update_config_and_refresh as a co-signature (never as the proposer), as the Swift form does. KotlinExampleApp's GroupActionProposal still does not read the proposal's description, changeItemTag and changeItemPayloadJson and treats configUpdate as not co-signable: port TokenConfigUpdateProposal and the configUpdate arms of SwiftExampleApp's PendingGroupActionsView and CoSignProposalView, reusing coSign.configUpdate.description as a testTag."
+          "reason": "Tokens.updateConfig(proposedChange = TokenProposedConfigChange(ffiTag, payloadJson), groupPosition, actionId) sends a proposal's change item tag and payload back to platform_wallet_token_update_config_and_refresh as a co-signature (never as the proposer), as the Swift form does. KotlinExampleApp lists the proposal with Rust's description and co-signs it with the change item tag and payload Rust returned, never as its proposer and only once the signer list is loaded (CoSignProposalScreen, coSignEligibility). Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -4485,6 +4575,21 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/TokenConfigChangePayloadTest.kt",
           "id": "should_co_sign_an_existing_proposal_never_as_its_proposer",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*TokenConfigChangePayloadTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/CoSignEligibilityTest.kt",
+          "id": "should hand a proposed configuration change back as Rust returned it",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*CoSignEligibilityTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "TOK-31",
           "covers_restart": false
         }
       ]
@@ -8393,9 +8498,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTokenShieldFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. No KotlinExampleApp control yet: port the SwiftExampleApp TokenShieldActionView, reusing its tokenShield.* accessibility identifiers as testTags. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
+          "reason": "PlatformWalletManager.shieldedTokenShieldFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. KotlinExampleApp's Shield action on an identity's token (ShieldForm in TokenPoolDeposits.kt) is offered only when Rust reports the token has a pool, and reports an accepted shield as submitted, never complete. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
         }
       },
       "verification": [
@@ -8509,6 +8614,21 @@
           "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenPoolDepositsTest.kt",
+          "id": "should offer the pool only on Rust's available answer",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenPoolDepositsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-40",
+          "covers_restart": false
         }
       ]
     },
@@ -8529,9 +8649,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. No KotlinExampleApp control yet: port the Credits to pool choice of the SwiftExampleApp TokenPurchaseActionView. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
+          "reason": "PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. KotlinExampleApp's Direct Purchase form has the Credits to pool choice, offered only when Rust reports the token has a pool, and reports an accepted purchase as submitted. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
         }
       },
       "verification": [
@@ -8629,6 +8749,21 @@
           "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenPoolDepositsTest.kt",
+          "id": "should report a deposit that returned as submitted, never as complete",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenPoolDepositsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-40",
+          "covers_restart": false
         }
       ]
     },
@@ -8649,9 +8784,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTokenMintToPoolFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. No KotlinExampleApp control yet: port the Shielded pool destination of the SwiftExampleApp TokenMintActionView. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
+          "reason": "PlatformWalletManager.shieldedTokenMintToPoolFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. KotlinExampleApp's Mint form has the Shielded pool destination, offered only when Rust reports the token has a pool and the token lets a mint choose its destination. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
         }
       },
       "verification": [
@@ -8765,6 +8900,21 @@
           "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/tokens/TokenPoolDepositsTest.kt",
+          "id": "should tell a deposit that may have been sent not to be repeated",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*TokenPoolDepositsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-40",
+          "covers_restart": false
         }
       ]
     },
@@ -8785,9 +8935,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTokenTransferFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. No KotlinExampleApp control yet: port the identity fee payer choice of the SwiftExampleApp ShieldedTokenSendSheet. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
+          "reason": "PlatformWalletManager.shieldedTokenTransferFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. KotlinExampleApp's Send form for a shielded token has the Fee paid by: Identity choice; an accepted transfer is reported as submitted, never complete. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
         }
       },
       "verification": [
@@ -8981,6 +9131,21 @@
           "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/shielded/ShieldedTokenPoolsTest.kt",
+          "id": "should need a choice only when the wallet has several identities",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ShieldedTokenPoolsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-41",
+          "covers_restart": false
         }
       ]
     },
@@ -9001,9 +9166,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTokenUnshieldFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. No KotlinExampleApp control yet: port the identity fee payer choice of the SwiftExampleApp ShieldedTokenUnshieldSheet. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
+          "reason": "PlatformWalletManager.shieldedTokenUnshieldFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. KotlinExampleApp's Unshield form for a shielded token has the Fee paid by: Identity choice; an accepted unshield is reported as submitted, never complete. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
         }
       },
       "verification": [
@@ -9085,6 +9250,21 @@
           "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/shielded/ShieldedTokenPoolsTest.kt",
+          "id": "should need a choice only when the wallet has several identities",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ShieldedTokenPoolsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-41",
+          "covers_restart": false
         }
       ]
     },
@@ -9105,9 +9285,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. No KotlinExampleApp control yet: port the SwiftExampleApp ShieldedTokenBurnSheet. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
+          "reason": "PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity (wallet/PlatformWalletManagerShieldedTokenIdentity.kt) bridges the FFI entry point through ShieldedTokenIdentityNative (rs-unified-sdk-jni/src/shielded_token_identity.rs), signing with the manager's identity signer, and returns a completed result to a cancelled caller. The JNI parameter lists are checked against the Kotlin declarations by that file's tests; the binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live signing run is recorded. KotlinExampleApp has a Burn form for a shielded token (ShieldedTokenBurnScreen); an accepted burn is reported as submitted, never complete. Restart recovery is Rust's (the shielded sync settles the reserved notes or the recorded deposit) and is not yet exercised on Android."
         }
       },
       "verification": [
@@ -9196,6 +9376,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
           "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/shielded/ShieldedTokenPoolsTest.kt",
+          "id": "should report a burn that may have gone through by its own name",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ShieldedTokenPoolsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-41",
           "covers_restart": false
         }
       ]

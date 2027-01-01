@@ -67,7 +67,12 @@ fun PendingGroupActionsScreen(
     val token = context?.token
     val wallet = context?.wallet
 
-    LaunchedEffect(token?.id?.contentHashCode(), wallet, reloadKey) {
+    val contract = context?.contract
+    val minimumPoolNotesRules = remember(contract?.serializedContract, token?.position) {
+        GroupActionRuleEvaluator.minimumPoolNotesRules(contract, token?.position)
+    }
+
+    LaunchedEffect(token?.id?.contentHashCode(), wallet, reloadKey, minimumPoolNotesRules) {
         val currentToken = token ?: return@LaunchedEffect
         if (wallet == null) {
             loadError = "Wallet not loaded"
@@ -76,7 +81,7 @@ fun PendingGroupActionsScreen(
         isLoading = true
         loadError = null
         try {
-            val positions = GroupActionRuleEvaluator.relevantGroupPositions(currentToken)
+            val positions = GroupActionRuleEvaluator.relevantGroupPositions(currentToken, minimumPoolNotesRules)
             val collected = ArrayList<Pair<Int, GroupActionProposal>>()
             for (position in positions) {
                 val json = wallet.groups.pendingActions(
@@ -87,10 +92,9 @@ fun PendingGroupActionsScreen(
                     collected.add(position to proposal)
                 }
             }
-            // Dedupe by action id — first occurrence wins
-            // (← TokenGroupRuleResolver.dedupeByActionId).
-            val seen = HashSet<String>()
-            proposals = collected.filter { seen.add(it.second.actionIdBase58) }
+            // This token's only: tokens of one contract can share a group
+            // (dedupe ← TokenGroupRuleResolver.dedupeByActionId).
+            proposals = GroupActionProposal.forToken(collected, currentToken.position)
         } catch (e: Exception) {
             loadError = e.message ?: e.toString()
         } finally {
