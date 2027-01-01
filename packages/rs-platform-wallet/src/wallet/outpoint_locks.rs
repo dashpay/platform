@@ -3,29 +3,16 @@
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
-use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{OutPoint, Transaction, Txid};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::account_checker::TransactionCheckResult;
+use key_wallet::wallet::managed_wallet_info::masternode_collateral;
 use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 use crate::changeset::{CommitQueue, CoreChangeSet, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
-
-pub(crate) fn registration_collateral(tx: &Transaction) -> Option<OutPoint> {
-    let Some(TransactionPayload::ProviderRegistrationPayloadType(registration)) =
-        &tx.special_transaction_payload
-    else {
-        return None;
-    };
-    let named = registration.collateral_outpoint;
-    if named.txid != Txid::all_zeros() {
-        return Some(named);
-    }
-    ((named.vout as usize) < tx.output.len()).then(|| OutPoint::new(tx.txid(), named.vout))
-}
 
 /// The collaterals that the masternode registrations among `records` keep
 /// out of coin selection.
@@ -35,7 +22,7 @@ pub fn registered_collaterals<'a>(
     records
         .into_iter()
         .filter_map(|record| {
-            let collateral = registration_collateral(&record.transaction)?;
+            let collateral = masternode_collateral(&record.transaction)?;
             let creates_it = collateral.txid == record.txid;
             (creates_it || record.is_confirmed()).then_some(collateral)
         })

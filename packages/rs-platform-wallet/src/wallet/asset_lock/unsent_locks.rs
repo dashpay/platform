@@ -23,13 +23,12 @@ use dpp::version::PlatformVersion;
 use key_wallet::transaction_checking::account_checker::TransactionCheckResult;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+use key_wallet::wallet::managed_wallet_info::{masternode_collateral, ManagedWalletInfo};
 
 use super::sync::recovery::needs_a_proof;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::unsettled_spends::{held_inputs, inputs};
 use crate::wallet::identity::network::new_identity_funding_minimum;
-use crate::wallet::outpoint_locks::registration_collateral;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::WalletResult;
 
@@ -163,14 +162,14 @@ impl PlatformWalletInfo {
         registration: &Transaction,
         result: &mut TransactionCheckResult,
     ) {
-        let named = registration_collateral(registration).filter(|coin| self.is_only_kept(coin));
+        let named = masternode_collateral(registration).filter(|coin| self.is_only_kept(coin));
         if let Some(collateral) = named {
             self.set_coin_lock(collateral, true);
             result.locked_outpoints.push(collateral);
         }
     }
 
-    /// Stop tracking the asset lock at `out_point`. The coins kept for it are spendable again.
+    /// Stop tracking the asset lock at `out_point`. The coins kept only for it are spendable again.
     pub(crate) fn untrack_lock(&mut self, out_point: &OutPoint) -> Option<TrackedAssetLock> {
         let coins = self.unsent_locks.remove(out_point).unwrap_or_default();
         for coin in coins.keys().filter(|coin| !coins[coin]) {

@@ -92,6 +92,14 @@ struct UnfinishedAssetLockRow: View {
                         .accessibilityIdentifier("unfinishedLocks.stuckReason.\(outPointHex)")
                 }
                 if Self.canBeGivenUp(row) { giveUpButton }
+                // Also once the action is gone: Rust refuses it when the lock
+                // went further meanwhile.
+                if let giveUpError {
+                    Text(giveUpError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("unfinishedLocks.giveUpError.\(outPointHex)")
+                }
                 Text(walletLabel)
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -124,28 +132,20 @@ struct UnfinishedAssetLockRow: View {
 
     /// Asks first, with what it means: Rust leaves the decision to the user.
     private var giveUpButton: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button("Take Coins Back", role: .destructive) { asksToGiveUp = true }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isGivingUp)
-                .accessibilityIdentifier("unfinishedLocks.giveUp.\(outPointHex)")
-            if let giveUpError {
-                Text(giveUpError)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .accessibilityIdentifier("unfinishedLocks.giveUpError.\(outPointHex)")
+        Button("Take Coins Back", role: .destructive) { asksToGiveUp = true }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isGivingUp)
+            .accessibilityIdentifier("unfinishedLocks.giveUp.\(outPointHex)")
+            .confirmationDialog(
+                "Give up this asset lock?", isPresented: $asksToGiveUp, titleVisibility: .visible
+            ) {
+                Button("Take Coins Back", role: .destructive, action: giveUp)
+                    .accessibilityIdentifier("unfinishedLocks.confirmGiveUp.\(outPointHex)")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(Self.giveUpConsequence)
             }
-        }
-        .confirmationDialog(
-            "Give up this asset lock?", isPresented: $asksToGiveUp, titleVisibility: .visible
-        ) {
-            Button("Take Coins Back", role: .destructive, action: giveUp)
-                .accessibilityIdentifier("unfinishedLocks.confirmGiveUp.\(outPointHex)")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.giveUpConsequence)
-        }
     }
 
     private func giveUp() {
@@ -167,7 +167,8 @@ struct UnfinishedAssetLockRow: View {
     }
 
     nonisolated static let giveUpConsequence =
-        "The registration it was made for is given up, and its coins can be spent again. "
+        "The registration it was made for is given up, and it holds its coins no longer. "
+        + "A coin that is locked for another reason stays locked. "
         + "If it reached the network after all, the network refuses a payment made with the same coins."
 
     /// The lock's amount and status.

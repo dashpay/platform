@@ -297,18 +297,20 @@ pub unsafe extern "C" fn platform_wallet_acknowledge_unfinished_asset_lock(
 
 /// Give up the registration lock at `out_point`, which the wallet does not
 /// send because it is too small (`AssetLockStuckReasonFFI::BelowMinimum`). It
-/// is not tracked any more, which is stored before this returns, and the coins
-/// kept for it are spendable again.
+/// is not tracked any more, which is stored before this returns, and holds its
+/// coins no longer. One that is locked for another reason as well stays locked.
 ///
 /// Call this only after the user confirmed it for this lock: nothing proves
 /// that it was never sent. If it was, the network refuses a payment made with
 /// the same coins, and the wallet tracks the lock again once it sees it.
 ///
-/// Errors, with nothing changed:
+/// Errors. The wallet still tracks the lock, if it did, and keeps its coins:
 /// - `ErrorAssetLockNotTracked` (23): the wallet does not track the lock.
 /// - `ErrorInvalidParameter` (2): the wallet does not leave it unsent. It may
 ///   still pay, or has paid. Read the list and the reason again.
-/// - The store's error when it did not take the removal.
+/// - The store's error when it did not take the removal. After
+///   `ErrorPersisterStoreTransient` (51) call this again: a store that could not
+///   settle its commit may show the lock gone after a restart all the same.
 ///
 /// # Safety
 /// `out_point`, when not null, must be valid and readable.

@@ -299,8 +299,9 @@ extension ManagedPlatformWallet {
 
     /// Gives up the registration lock at `outPoint`, which Rust does not send
     /// because it is too small (`AssetLockStuckReason.belowMinimum`). It leaves
-    /// the list, which is stored before this returns, and the coins kept for it
-    /// can be spent again. Wraps `platform_wallet_give_up_unsent_asset_lock`.
+    /// the list, which is stored before this returns, and holds its coins no
+    /// longer. One that is locked for another reason as well stays locked.
+    /// Wraps `platform_wallet_give_up_unsent_asset_lock`.
     ///
     /// Call it only after the user confirmed it for this lock: nothing proves
     /// that it was never sent. If it was, the network refuses a payment made
@@ -312,11 +313,13 @@ extension ManagedPlatformWallet {
     /// the manager is gone, it throws `.invalidHandle`: another manager may
     /// hold the wallet's rows by then.
     ///
-    /// Throws, with nothing changed:
+    /// Throws. The wallet still tracks the lock, if it did, and keeps its coins:
     /// - `assetLockNotTracked`: the wallet does not track the lock.
     /// - `invalidParameter`: Rust does not leave it unsent. It may still pay,
     ///   or has paid. Read the list and the reason again.
-    /// - The store's error when it did not take the removal.
+    /// - The store's error when it did not take the removal. When the store could
+    ///   not settle it, a restart may find the lock gone all the same. Call this
+    ///   again to settle it.
     public func giveUpUnsentAssetLock(outPoint: AssetLockBuiltOutPoint) async throws {
         let handle = self.handle
         // Held strongly for the call, so the manager outlives the finish.

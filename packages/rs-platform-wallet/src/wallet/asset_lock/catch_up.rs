@@ -292,8 +292,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// Give up the registration lock at `out_point`, which the wallet does not send because it is
-    /// too small ([`AssetLockStuckReason::BelowMinimum`]): it is not tracked any more, and its
-    /// coins are spendable again.
+    /// too small ([`AssetLockStuckReason::BelowMinimum`]): it is not tracked any more, and holds
+    /// its coins no longer. One that is locked for another reason as well stays locked.
     ///
     /// Only on the user's decision, after a confirmation that names the lock. Nothing proves that
     /// it was never sent. If it was, the network refuses a payment made with the same coins, and
@@ -301,11 +301,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// # Errors
     ///
-    /// Nothing is changed:
+    /// The wallet still tracks the lock, if it did, and keeps its coins:
     /// - [`PlatformWalletError::AssetLockNotTracked`] for a lock this wallet does not track.
     /// - [`PlatformWalletError::InvalidParameter`] for one the wallet does not leave unsent: it is
     ///   large enough or not decided on yet, it was sent, or a resume has it.
-    /// - [`PlatformWalletError::PersisterStore`] when the store does not take the removal.
+    /// - [`PlatformWalletError::PersisterStore`] when the store does not take the removal. After an
+    ///   [unsettled](crate::changeset::PersistenceErrorKind::Unsettled) one a restart may find the
+    ///   lock gone all the same. Giving it up again settles it.
     pub async fn give_up_unsent_lock(&self, out_point: &OutPoint) -> WalletResult<()> {
         let mut info = self.core.ledger().write().await?;
         let lock = info
