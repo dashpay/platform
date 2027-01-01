@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::error::ContextProviderError;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::outcome::{CannotExecuteReason, TransitionOutcome};
+use dash_spv::BroadcastResult;
 use dpp::prelude::Identifier;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::split_form::RawStateTransition;
@@ -21,6 +23,7 @@ use super::{
 };
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
 use crate::broadcast_outcome::BroadcastDelivery;
+use crate::broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel};
 use crate::changeset::PersistenceErrorKind;
 use crate::outbox::kind::{ApplyError, Attribution, OperationKind};
 use crate::outbox::record::{
@@ -28,14 +31,17 @@ use crate::outbox::record::{
     PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{
-    OutcomeSource, Resolution, ResolveError, WaitProof, ATTRIBUTION_RECHECK_GAP, ATTRIBUTION_WINDOW,
+    OutcomeSource, Resolution, ResolveError, WaitProof, ATTRIBUTION_RECHECK_GAP,
+    ATTRIBUTION_WINDOW, QUORUM_KEY_RETENTION,
 };
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::outbox::{now, Outbox, ReserveError};
+use crate::spv::platform_quorum_key_window;
 use crate::test_support::outbox::{admit_broadcasts_of, lookup_refused};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
+use crate::wallet::core::CoreWallet;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletManager;
@@ -131,6 +137,28 @@ fn unreachable_read<T>() -> Result<T, dash_sdk::Error> {
     Err(dash_sdk::Error::Generic("no answer".to_string()))
 }
 
+/// An SPV channel that sends nothing and knows only the height of its newest masternode list.
+struct ListsTo(Option<u32>);
+
+#[async_trait::async_trait]
+impl SpvChannel for ListsTo {
+    async fn broadcast_and_wait(
+        &self,
+        _transaction: &dashcore::Transaction,
+        _timeout: Option<Duration>,
+    ) -> Result<BroadcastResult, BroadcastError> {
+        panic!("resolving sends no Core transaction")
+    }
+
+    async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+        false
+    }
+
+    async fn current_masternode_list_height(&self) -> Option<u32> {
+        self.0
+    }
+}
+
 /// A wallet registered with a manager over a recording persister, and an
 /// engine over a store of its own.
 struct Fixture {
@@ -161,6 +189,23 @@ impl Fixture {
             outbox: Outbox::new(store.clone()),
             store,
         }
+    }
+
+    /// The fixture with the newest masternode list of its SPV client at `newest_list`, or with a
+    /// client whose list is not current.
+    async fn with_lists_to(newest_list: Option<u32>) -> Self {
+        let mut fixture = Self::new().await;
+        let mut identity = fixture.wallet.identity().clone();
+        let core = fixture.wallet.core();
+        identity.core = Arc::new(CoreWallet::new(
+            Arc::clone(&core.sdk),
+            Arc::clone(&core.wallet_manager),
+            core.wallet_id,
+            Arc::new(SpvBroadcaster::from_channel(Arc::new(ListsTo(newest_list)))),
+            Arc::clone(core.generation()),
+        ));
+        fixture.wallet = Arc::new(fixture.wallet.with_identity_wallet(identity));
+        fixture
     }
 
     fn dispatched(&self, kind: OperationKind) -> OperationId {
@@ -680,6 +725,164 @@ async fn should_close_as_unattributed_when_the_network_does_not_serve_the_receip
         );
         assert!(fixture.is_closed_as(id, unattributed));
     }
+}
+
+/// The newest masternode list of the SPV client in the tests of a lost quorum key.
+const NEWEST_LIST: u32 = 2_000_000;
+
+/// The last Core height whose Platform quorum keys are below everything the client keeps.
+fn last_height_without_keys() -> u32 {
+    NEWEST_LIST - platform_quorum_key_window(dashcore::Network::Testnet) - 1
+}
+
+fn no_key_at(core_height: u32) -> dash_sdk::Error {
+    dash_sdk::Error::ContextProviderError(ContextProviderError::QuorumHistoryNotCovered(
+        core_height,
+    ))
+}
+
+/// A node names the block of the operation, and the key of the quorum that signed it is older
+/// than any the wallet keeps. No later look can verify that block, so the wait ends as it does
+/// when no node knows the operation, and no sooner.
+#[tokio::test]
+async fn should_close_as_unattributed_when_the_key_of_its_block_is_gone_for_good() {
+    type Failure = fn() -> dash_sdk::Error;
+    let failures: [Failure; 2] = [
+        || no_key_at(last_height_without_keys()),
+        || {
+            dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(no_key_at(
+                last_height_without_keys(),
+            )))
+        },
+    ];
+    for failure in failures {
+        let fixture = Fixture::with_lists_to(Some(NEWEST_LIST)).await;
+        let id = fixture.dispatched_ago(
+            probe(Attribution::Unknown),
+            QUORUM_KEY_RETENTION.as_secs() + 1,
+        );
+        let source = ScriptedSource::answering(move || Err(failure()), consumed);
+
+        let first = fixture.resolve(&source, id).await.expect("resolved");
+
+        assert!(
+            matches!(
+                first,
+                Resolution::NotYetAttributed {
+                    consumed_by_height: 60
+                }
+            ),
+            "{first:?}"
+        );
+        assert!(fixture.is_open_as(id, OperationState::Dispatched));
+
+        fixture.pass_the_recheck_gap(id);
+        let second = fixture.resolve(&source, id).await.expect("resolved");
+
+        let unattributed = OperationState::Unattributed {
+            consumed_by_height: 60,
+        };
+        assert!(
+            matches!(second, Resolution::Closed(outcome) if outcome == unattributed),
+            "{second:?}"
+        );
+        assert!(fixture.is_closed_as(id, unattributed));
+    }
+}
+
+/// The height in the error is the node's word, and a client that syncs does not have its lists
+/// yet. Unless the record is old enough and the height is below the lists the client keeps, a
+/// later look may still verify the block, so the record stays open.
+#[tokio::test]
+async fn should_keep_a_record_open_while_the_key_of_its_block_may_still_be_found() {
+    let old = QUORUM_KEY_RETENTION.as_secs() + 1;
+    let gone = last_height_without_keys();
+    for (why, age, newest_list, core_height) in [
+        (
+            "a young record",
+            // With time to spare, so the test does not depend on how long it takes.
+            QUORUM_KEY_RETENTION.as_secs() - 60 * 60,
+            Some(NEWEST_LIST),
+            gone,
+        ),
+        ("a height the lists reach", old, Some(NEWEST_LIST), gone + 1),
+        (
+            "a height above the lists",
+            old,
+            Some(NEWEST_LIST),
+            NEWEST_LIST + 1,
+        ),
+        ("a client that is not synced", old, None, gone),
+    ] {
+        let fixture = Fixture::with_lists_to(newest_list).await;
+        let id = fixture.dispatched_ago(probe(Attribution::Unknown), age);
+        fixture.pass_the_recheck_gap(id);
+        let source = ScriptedSource::answering(move || Err(no_key_at(core_height)), consumed);
+
+        let resolution = fixture.resolve(&source, id).await.expect("resolved");
+
+        assert!(
+            matches!(resolution, Resolution::NotYetAttributed { .. }),
+            "{why}: {resolution:?}"
+        );
+        assert!(fixture.is_open_as(id, OperationState::Dispatched), "{why}");
+    }
+}
+
+/// A source that has no key says so in other errors too, and none of them tells whether it will
+/// have the key later.
+#[tokio::test]
+async fn should_keep_a_record_open_at_any_age_when_the_missing_key_is_not_known_to_be_old() {
+    type Failure = fn() -> ContextProviderError;
+    let failures: [Failure; 3] = [
+        || ContextProviderError::InvalidQuorum("not listed".to_string()),
+        || ContextProviderError::QuorumSourceUnavailable("offline".to_string()),
+        || ContextProviderError::Generic("not found".to_string()),
+    ];
+    for failure in failures {
+        let fixture = Fixture::with_lists_to(Some(NEWEST_LIST)).await;
+        let id = fixture.dispatched_ago(
+            probe(Attribution::Unknown),
+            QUORUM_KEY_RETENTION.as_secs() * 10,
+        );
+        fixture.pass_the_recheck_gap(id);
+        let source = ScriptedSource::answering(
+            move || Err(dash_sdk::Error::ContextProviderError(failure())),
+            consumed,
+        );
+
+        let resolution = fixture.resolve(&source, id).await.expect("resolved");
+
+        assert!(
+            matches!(resolution, Resolution::NotYetAttributed { .. }),
+            "{:?}: {resolution:?}",
+            failure()
+        );
+        assert!(fixture.is_open_as(id, OperationState::Dispatched));
+    }
+}
+
+/// A lost key says nothing of the inputs: while they are not used, the operation may execute.
+#[tokio::test]
+async fn should_not_close_an_operation_that_may_execute_because_a_key_is_gone() {
+    let fixture = Fixture::with_lists_to(Some(NEWEST_LIST)).await;
+    let id = fixture.dispatched_ago(
+        probe(Attribution::Unknown),
+        QUORUM_KEY_RETENTION.as_secs() * 10,
+    );
+    fixture.pass_the_recheck_gap(id);
+    let source = ScriptedSource::answering(
+        || Err(no_key_at(last_height_without_keys())),
+        still_possible,
+    );
+
+    let resolution = fixture.resolve(&source, id).await.expect("resolved");
+
+    assert!(
+        matches!(resolution, Resolution::StillPossible),
+        "{resolution:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
 }
 
 /// A kind whose proved read came from a node behind the block that consumed
@@ -1308,6 +1511,8 @@ struct AttemptReads {
     in_block: Vec<([u8; 32], u64, u32)>,
     /// The attempts whose lookup gives no answer.
     unanswered: Vec<[u8; 32]>,
+    /// The attempts in a block whose quorum key is gone.
+    without_key: Vec<[u8; 32]>,
     /// The attempt whose lookup never ends.
     hanging: Option<[u8; 32]>,
     /// Whether the read of the inputs gives no answer.
@@ -1346,6 +1551,9 @@ impl OutcomeSource for AttemptReads {
         }
         if self.unanswered.contains(&hash) {
             return unreachable_read();
+        }
+        if self.without_key.contains(&hash) {
+            return Err(no_key_at(last_height_without_keys()));
         }
         Ok(self
             .in_block
@@ -2048,6 +2256,65 @@ async fn should_close_as_unattributed_after_the_window_when_the_handler_reports_
         "{resolution:?}"
     );
     assert!(fixture.is_closed_as(id, unattributed));
+}
+
+/// Each attempt is looked up by its own hash, so the lost key of one block says nothing of an
+/// attempt whose lookup only timed out.
+#[tokio::test]
+async fn should_keep_a_record_open_when_the_key_is_gone_for_only_one_of_its_attempts() {
+    let attempts = [asset_lock_attempt(1, 0), asset_lock_attempt(1, 1)];
+    for (timed_out, closes) in [(true, false), (false, true)] {
+        let fixture = Fixture::with_lists_to(Some(NEWEST_LIST)).await;
+        let id = inserted(
+            &*fixture.store,
+            NewOperation {
+                kind: further_probe(Attribution::InputConsumed { by_height: 70 }),
+                created_at: now() - QUORUM_KEY_RETENTION.as_secs() - 1,
+                ..operation(fixture.wallet_id, "intent", &[gate(1), out_point_gate(1)])
+            },
+        );
+        fixture
+            .store
+            .record_attempt(id, attempts[0].clone())
+            .expect("the first attempt");
+        fixture.store.claim_dispatch(id, now()).expect("claimed");
+        fixture
+            .store
+            .record_attempt(id, attempts[1].clone())
+            .expect("a further attempt");
+        fixture.pass_the_recheck_gap(id);
+        let reads = AttemptReads {
+            without_key: attempts
+                .iter()
+                .skip(usize::from(timed_out))
+                .map(|attempt| attempt.hash)
+                .collect(),
+            unanswered: attempts
+                .iter()
+                .take(usize::from(timed_out))
+                .map(|attempt| attempt.hash)
+                .collect(),
+            ..AttemptReads::default()
+        };
+
+        let resolution = fixture
+            .outbox
+            .resolve(&reads, &fixture.wallet, id, None)
+            .await
+            .expect("resolved");
+
+        assert_eq!(
+            matches!(
+                resolution,
+                Resolution::Closed(OperationState::Unattributed {
+                    consumed_by_height: 70
+                })
+            ),
+            closes,
+            "{resolution:?}"
+        );
+        assert_eq!(stored(&*fixture.store, id).is_open(), !closes);
+    }
 }
 
 /// What a process that stopped after it stored a further attempt leaves in

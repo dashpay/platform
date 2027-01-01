@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::error::ContextProviderError;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::outcome::{
@@ -32,6 +33,7 @@ use super::store::OutboxStoreError;
 use super::{now, Outbox};
 use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery, DispatchStopped};
 use crate::error::PlatformWalletError;
+use crate::spv::platform_quorum_key_window;
 use crate::wallet::PlatformWallet;
 
 /// How long after it was recorded an operation whose inputs are consumed, and
@@ -70,6 +72,14 @@ pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60
 /// The engine notes the first such look in memory. A restart starts the gap
 /// again, which only keeps the record open for longer.
 pub(crate) const ATTRIBUTION_RECHECK_GAP: Duration = Duration::from_secs(10 * 60);
+
+/// How old a record is when the quorum key of its block may be out of this
+/// wallet's reach for good ([`block_key_is_gone`]).
+///
+/// The SPV client finds the keys of about five days of Core blocks
+/// ([`platform_quorum_key_window`]). A day more, because Core blocks do not
+/// come at an exact rate.
+pub(crate) const QUORUM_KEY_RETENTION: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 
 /// The proved reads the resolver decides from. The production source is the
 /// SDK; the engine's tests script one.
@@ -260,7 +270,7 @@ enum Receipts {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HashLookups {
     /// Each one answered, or failed in a way that asking again does not
-    /// change ([`lookup_cannot_answer`]).
+    /// change ([`lookup_cannot_answer`], [`block_key_is_gone`]).
     Final,
     /// One of them failed for a reason that may pass (a node that timed out,
     /// a network whose version could not be confirmed): a later look may show
@@ -575,14 +585,15 @@ impl Outbox {
             }
         }
 
-        let (failed, without_result, lookups) = match self.receipts(source, record).await? {
-            Receipts::Executed(receipt) => return Ok(Finding::Executed(receipt)),
-            Receipts::NoneExecuted {
-                failed,
-                without_result,
-                lookups,
-            } => (failed, without_result, lookups),
-        };
+        let (failed, without_result, lookups) =
+            match self.receipts(source, context.wallet, record).await? {
+                Receipts::Executed(receipt) => return Ok(Finding::Executed(receipt)),
+                Receipts::NoneExecuted {
+                    failed,
+                    without_result,
+                    lookups,
+                } => (failed, without_result, lookups),
+            };
         let Some(failure) = failed else {
             let found = self.judge(source, context, record, lookups).await?;
             return self.note_failure_shown_by_state(record, found);
@@ -634,6 +645,7 @@ impl Outbox {
     async fn receipts(
         &self,
         source: &impl OutcomeSource,
+        wallet: &PlatformWallet,
         record: &mut PendingOperation,
     ) -> Result<Receipts, ResolveError> {
         // The failure an earlier look stored is the one reported, and it
@@ -668,12 +680,15 @@ impl Outbox {
                 }
                 Ok(Some(receipt)) => return Ok(Receipts::Executed(receipt)),
                 Ok(None) => without_result.push(attempt.hash),
-                // A network that does not serve the lookup yet, or a node
-                // that did not answer: the inputs still decide. Only the
-                // first is all the answer there is.
+                // A network that does not serve the lookup yet, a block whose
+                // proof this wallet can no longer verify, or a node that did
+                // not answer: the inputs still decide. The first two are all
+                // the answer there is.
                 Err(error) => {
                     without_result.push(attempt.hash);
-                    if !lookup_cannot_answer(&error) {
+                    if !lookup_cannot_answer(&error)
+                        && !block_key_is_gone(wallet, record, &error).await
+                    {
                         lookups = HashLookups::MayYetAnswer;
                     }
                     tracing::debug!(
@@ -931,6 +946,58 @@ fn lookup_cannot_answer(error: &dash_sdk::Error) -> bool {
         }
         dash_sdk::Error::Config(_) => true,
         _ => false,
+    }
+}
+
+/// Whether `error`, which a lookup by hash for `record` failed with, says that
+/// no later look can verify the block either: the key of the quorum that
+/// signed it is older than any this wallet still finds.
+///
+/// A node named a block for the attempt, so the operation may well have
+/// executed. Without the key nothing proves it, and without this rule its
+/// record would stay open, and hold its intent key, for as long as nodes name
+/// that block.
+///
+/// The Core height in the error is the node's word, because the key is looked
+/// up before anything of the answer is verified. So the age of the record
+/// comes first: no block of the operation is older than its record, so for a
+/// younger record the wallet may still find the key, whatever height the node
+/// names. Then the height must be below all the keys the SPV client keeps, by
+/// a list it holds for current. Above them, or while the client syncs, the key
+/// may still come.
+///
+/// Only the typed error counts. A trusted source reports a key it does not
+/// have without the height, so a wallet that verifies with one keeps asking.
+async fn block_key_is_gone(
+    wallet: &PlatformWallet,
+    record: &PendingOperation,
+    error: &dash_sdk::Error,
+) -> bool {
+    let Some(core_height) = core_height_without_key(error) else {
+        return false;
+    };
+    if now().saturating_sub(record.created_at) < QUORUM_KEY_RETENTION.as_secs() {
+        return false;
+    }
+    let newest_list = wallet
+        .core()
+        .broadcaster
+        .current_masternode_list_height()
+        .await;
+    newest_list.is_some_and(|newest| {
+        core_height.saturating_add(platform_quorum_key_window(wallet.network())) < newest
+    })
+}
+
+/// The Core height a block answer named, when it could not be verified because
+/// the SPV client holds no masternode list that covers the height.
+fn core_height_without_key(error: &dash_sdk::Error) -> Option<u32> {
+    match error {
+        dash_sdk::Error::ContextProviderError(ContextProviderError::QuorumHistoryNotCovered(
+            height,
+        )) => Some(*height),
+        dash_sdk::Error::NoAvailableAddressesToRetry(last) => core_height_without_key(last),
+        _ => None,
     }
 }
 

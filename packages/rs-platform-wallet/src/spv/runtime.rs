@@ -15,10 +15,11 @@ use tokio::task::{JoinError, JoinHandle};
 
 use dashcore::blockdata::transaction::special_transaction::coinbase::CoinbasePayload;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::llmq_type::LLMQType;
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::masternode_list_entry::MasternodeListEntry;
-use dashcore::{PubkeyHash, QuorumHash, Transaction};
+use dashcore::{Network, PubkeyHash, QuorumHash, Transaction};
 
 use dash_spv::error::{MasternodeListResult, SpvError};
 use dash_spv::network::PeerNetworkManager;
@@ -47,6 +48,16 @@ fn quorum_lookup_key(display_order: [u8; 32]) -> QuorumHash {
     let mut internal_order = display_order;
     internal_order.reverse();
     QuorumHash::from_byte_array(internal_order)
+}
+
+/// How far below its newest masternode list dash-spv can still find the key of a Platform quorum,
+/// in Core blocks: about five days of them on mainnet.
+///
+/// dash-spv does not export the window it keeps lists for (`retention_window` in its
+/// `sml_engine`). On every network that window is at least this one: the four active windows it
+/// walks back from a height, and one more for a height below the newest list.
+pub(crate) fn platform_quorum_key_window(network: Network) -> u32 {
+    network.platform_type().active_window() * 5
 }
 
 /// A quorum public key from the SPV masternode state, see
@@ -967,6 +978,13 @@ impl SpvRuntime {
         Ok(CurrentMasternodeList::from_list(
             &self.read_current_list().await?,
         ))
+    }
+
+    /// The height of the newest list, `None` when it does not pass
+    /// [`Self::check_masternode_list`] at read time.
+    pub(crate) async fn current_masternode_list_height(&self) -> Option<u32> {
+        let list = self.read_current_list().await.ok()?;
+        Some(list.known_height)
     }
 
     pub(crate) async fn current_masternode_list_entries(

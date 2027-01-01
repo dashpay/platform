@@ -19,7 +19,7 @@ use dashcore::{
 };
 use tokio::sync::RwLock;
 
-use super::{classify_spv_send_error, quorum_lookup_key, SpvRuntime};
+use super::{classify_spv_send_error, platform_quorum_key_window, quorum_lookup_key, SpvRuntime};
 use crate::{
     broadcaster::BroadcastError,
     events::{EventHandler, PlatformEventManager},
@@ -403,6 +403,20 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
             QUORUM_FIXTURE_HEIGHT
         ))
     );
+}
+
+/// The number dash-spv pins for its own window on mainnet.
+#[test]
+fn should_reach_five_active_windows_of_platform_quorums_below_the_newest_list() {
+    assert_eq!(platform_quorum_key_window(Network::Mainnet), 2_880);
+}
+
+#[tokio::test]
+async fn should_give_no_masternode_list_height_while_the_list_is_not_current() {
+    let (runtime, _storage) = offline_runtime().await;
+    hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+
+    assert_eq!(runtime.current_masternode_list_height().await, None);
 }
 
 #[tokio::test]
