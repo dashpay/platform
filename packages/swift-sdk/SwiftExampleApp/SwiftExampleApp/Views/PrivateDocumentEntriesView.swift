@@ -9,10 +9,8 @@
 // live in view state.
 //
 // The screen takes the contract id and type name as plain values, not a
-// `PersistentDocumentType`: a contract-search preview presents its types
-// from a throwaway in-memory store, while this screen reads the device's
-// wallets and identities, so the caller hands it the device's model context
-// and no model object of the preview store crosses into it.
+// `PersistentDocumentType`: below a contract preview the type is a row of
+// another store than the wallets and identities read here.
 
 import SwiftUI
 import SwiftData

@@ -29,8 +29,8 @@ import SwiftDashSDK
 ///    row drills into `DataContractDetailsView`.
 ///
 /// The search bar and the manual-paste sheet both save through
-/// `SDK.saveDataContract`; a tapped search result is previewed first
-/// (`ContractDownloader.previewContractInMemory`).
+/// `SDK.saveDataContract`; a tapped search result opens its saved copy, or
+/// without one a preview (`ContractDownloader.previewContractInMemory`).
 struct ContractsTabView: View {
     @EnvironmentObject var platformState: AppState
     @EnvironmentObject var transitionState: TransitionState
@@ -108,9 +108,7 @@ struct ContractsTabView: View {
     @State private var selectedContract: PersistentDataContract?
 
     /// Active preview the user is inspecting. Setting this drives the
-    /// sheet presentation; `nil` dismisses the sheet. The struct
-    /// pins the in-memory `ModelContainer` alive for the sheet's
-    /// lifetime — dropping it tears down every preview-only row.
+    /// sheet presentation; `nil` dismisses the sheet.
     @State private var pendingPreview: ContractPreviewState?
     /// In-flight indicator for the Save button inside the preview
     /// sheet. Owned here (not on the sheet view) because the persist
@@ -157,6 +155,8 @@ struct ContractsTabView: View {
     /// Debounce window for keyword-path queries. Tuned to fire roughly
     /// after the user pauses typing, not on every keystroke.
     private static let keywordDebounceMs = 700
+    private static let connectionReplacedMessage =
+        "The network connection changed. Search again to open this contract."
     /// Hard cap on returned keyword-search documents per query.
     private static let keywordSearchLimit: UInt32 = 50
 
@@ -233,28 +233,17 @@ struct ContractsTabView: View {
                 .environment(\.modelContext, modelContext)
         }
         .sheet(item: $pendingPreview) { preview in
-            // Render the full saved-contract details view against
-            // the throwaway in-memory container so tokens, document
-            // types + indexes, and groups all surface via the
-            // existing drill-down screens. The container lives on
-            // `preview` and is dropped when the sheet dismisses.
-            // The moderation hub holds no preview rows: it runs on the
-            // app's store, where the wallets' identities and keys are.
-            // The environment objects are forwarded like the sibling
-            // sheets do; the hub needs the wallet manager.
-            DataContractDetailsView(
-                contract: preview.contract,
+            ContractPreviewSheet(
+                preview: preview,
                 onSave: isAlreadySaved(preview.contractIdBase58)
                     ? nil
                     : { Task { await savePreview(preview) } },
-                isSaving: isSavingPreview,
-                appModelContainer: modelContext.container,
-                moderationGeneration: preview.sdkGeneration
+                isSaving: isSavingPreview
             )
             .environmentObject(platformState)
             .environmentObject(walletManager)
             .environmentObject(transitionState)
-            .modelContainer(preview.container)
+            .environment(\.modelContext, modelContext)
         }
         .alert("Error", isPresented: $showError) {
             Button("OK") { }
@@ -759,14 +748,18 @@ struct ContractsTabView: View {
         }
     }
 
-    /// Tap-to-preview for a keyword-search row. Fetches the contract
-    /// into a throwaway in-memory `ModelContainer`, then presents
-    /// the standard `DataContractDetailsView` against that container
-    /// so the user sees every token, document type, index, and group
-    /// the contract declares without touching the on-disk store.
-    /// Closing the sheet without tapping "Save to Device" drops the
-    /// preview entirely.
+    /// Open a search result. A contract saved on this device opens as it
+    /// does from My Contracts. Any other is fetched into the throwaway
+    /// preview store and shown in the same `DataContractDetailsView`, so the
+    /// user sees every token, document type, index, and group the contract
+    /// declares without touching the on-disk store; "Save to Device" is the
+    /// one way it gets there.
     private func tapSearchResult(_ result: SearchResult) async {
+        if let saved = savedContract(result.contractIdBase58) {
+            searchError = nil
+            selectedContract = saved
+            return
+        }
         guard let sdk = platformState.sdk else {
             await MainActor.run { searchError = "SDK not initialized" }
             return
@@ -783,6 +776,10 @@ struct ContractsTabView: View {
             )
             await MainActor.run {
                 searchInFlight = false
+                guard sdkGeneration == platformState.sdkGeneration else {
+                    searchError = Self.connectionReplacedMessage
+                    return
+                }
                 searchError = nil
                 previewSaveError = nil
                 pendingPreview = preview
@@ -797,13 +794,20 @@ struct ContractsTabView: View {
 
     /// "Save to Device" handler invoked from the preview sheet. Saves
     /// into this view's `modelContext` (NOT the preview's in-memory
-    /// container) so the new row lands in the on-disk store. Dismisses
+    /// store) so the new row lands in the on-disk store. Dismisses
     /// the sheet on success; surfaces failures inline under the search
     /// bar.
     @MainActor
     private func savePreview(_ preview: ContractPreviewState) async {
         guard let sdk = platformState.sdk else {
             previewSaveError = "SDK not initialized"
+            return
+        }
+        // Saving fetches the contract again, which on another network could
+        // be another contract than the one on the screen.
+        guard preview.sdkGeneration == platformState.sdkGeneration else {
+            pendingPreview = nil
+            searchError = Self.connectionReplacedMessage
             return
         }
         isSavingPreview = true
@@ -825,10 +829,15 @@ struct ContractsTabView: View {
     /// store. Used to badge a "Already saved" indicator on
     /// search-result rows so the user doesn't double-add.
     private func isAlreadySaved(_ idBase58: String) -> Bool {
+        savedContract(idBase58) != nil
+    }
+
+    /// The contract's row saved on this device for the active network.
+    private func savedContract(_ idBase58: String) -> PersistentDataContract? {
         guard let bytes = Data.identifier(fromBase58: idBase58) else {
-            return false
+            return nil
         }
-        return dataContracts.contains(where: { $0.id == bytes })
+        return dataContracts.first { $0.id == bytes }
     }
 
     /// Try to interpret `raw` as a 32-byte identifier. Accepts hex
@@ -903,6 +912,27 @@ struct ContractsTabView: View {
     }
 }
 
+/// A contract that is not saved on this device, in the full details view, so
+/// its tokens, document types + indexes, and groups all surface via the
+/// existing drill-down screens. Only the contract comes from the throwaway
+/// store: the environment stays the app's, where the wallets' identities and
+/// keys are (``ContractPreviewState``).
+struct ContractPreviewSheet: View {
+    let preview: ContractPreviewState
+    /// Saves the contract on this device; nil once it is.
+    let onSave: (() -> Void)?
+    let isSaving: Bool
+
+    var body: some View {
+        DataContractDetailsView(
+            contract: preview.contract,
+            onSave: onSave,
+            isSaving: isSaving,
+            moderationGeneration: preview.sdkGeneration
+        )
+    }
+}
+
 // MARK: - Search result types
 
 /// A single row in the contracts search results list.
@@ -930,7 +960,7 @@ struct SearchResult: Identifiable, Hashable {
 }
 
 /// Renderer for one search result row. Tapping the row triggers the
-/// caller-supplied `onTap` closure (which previews the contract).
+/// caller-supplied `onTap` closure (which opens the contract).
 struct SearchResultRow: View {
     let result: SearchResult
     let alreadySaved: Bool

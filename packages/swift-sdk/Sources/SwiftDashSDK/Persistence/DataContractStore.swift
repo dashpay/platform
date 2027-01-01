@@ -191,8 +191,9 @@ public enum DataContractStore {
     }
 
     /// Write the contract's definition over `row`: the contract as sent, its
-    /// tokens and document types, its description and keywords, and the link
-    /// to its owner when that identity is stored too.
+    /// tokens and document types, its description and keywords, and the links
+    /// to its owner when that identity is stored too and to the documents that
+    /// were stored before it.
     private static func write(
         _ contractData: [String: Any],
         json: Data,
@@ -222,6 +223,16 @@ public enum DataContractStore {
         row.tokenConfigurations = tokens.isEmpty ? nil : tokens
         writeKeywords(contractData["keywords"] as? [String] ?? [], to: row, in: context)
         ContractIdentityLinker.linkContractToOwner(contract: row, modelContext: context)
+        let contractId = row.idBase58
+        let networkRaw = row.networkRaw
+        let documentsBefore = try context.fetch(
+            FetchDescriptor<PersistentDocument>(
+                predicate: #Predicate { $0.contractId == contractId && $0.networkRaw == networkRaw }
+            )
+        )
+        for document in documentsBefore where document.dataContract == nil {
+            document.dataContract = row
+        }
     }
 
     /// Make `keywords` the row's keywords. One the contract still has keeps
@@ -254,8 +265,8 @@ public enum DataContractStore {
         row.keywordRelations = kept + added
     }
 
-    /// Fetch the contract's row, keywords, tokens and document types (with
-    /// their indexes and properties) again in `modelContext`. A context does
+    /// Fetch the contract's row, keywords, tokens, document types (with their
+    /// indexes and properties) and documents again in `modelContext`. A context does
     /// not take in another context's save by itself: the rows it already
     /// holds keep their old values, and can still point at rows the save
     /// deleted, until a fetch reads them from the store. A fetch leaves the
@@ -276,6 +287,12 @@ public enum DataContractStore {
             )
             documentTypes.relationshipKeyPathsForPrefetching = [\.indices, \.propertiesList]
             _ = try modelContext.fetch(documentTypes)
+            let contractIdBase58 = contractId.toBase58String()
+            var documents = FetchDescriptor<PersistentDocument>(
+                predicate: #Predicate { $0.contractId == contractIdBase58 }
+            )
+            documents.relationshipKeyPathsForPrefetching = [\.dataContract]
+            _ = try modelContext.fetch(documents)
             guard let row else {
                 throw SDKError.notFound("no row under its id")
             }

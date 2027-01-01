@@ -270,7 +270,7 @@ struct TokenShieldActionView: View {
                 tokenPosition: tokenPosition,
                 tokenRelationshipKey: tokenRelationshipKey,
                 balances: [identityId: balance],
-                in: modelContext
+                in: token.ownContext(or: modelContext)
             )
         } catch {
             print("⚠️ Post-shield balance persist failed: \(error)")

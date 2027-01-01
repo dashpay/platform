@@ -922,8 +922,12 @@ struct TokenActionPermissionsView: View {
     }
 
     /// The acting identity's stored balance of this token, which the wallet's
-    /// token sync keeps up to date. `nil` until one is stored.
+    /// token sync keeps up to date for a saved contract. `nil` until one is
+    /// stored.
     private var storedBalance: UInt64? {
+        if let identityId = resolvedIdentity?.identityId, !token.isStored(in: modelContext) {
+            return token.balances?.first { $0.identityId == identityId }?.unsignedBalance
+        }
         guard let identityId = resolvedIdentity?.identityId,
               let sdk = appState.sdk,
               let tokenId = IdentityTokenWatch.canonicalTokenId(
@@ -1075,6 +1079,10 @@ struct TokenActionPermissionsView: View {
     private func syncTokenBalance() async {
         guard let identityId = resolvedIdentity?.identityId, let sdk = appState.sdk else { return }
         do {
+            guard token.isStored(in: modelContext) else {
+                try await IdentityTokenWatch.readBalance(of: token, identityId: identityId, sdk: sdk)
+                return
+            }
             try await IdentityTokenWatch.syncNow(
                 walletManager,
                 sdk: sdk,
@@ -1129,7 +1137,7 @@ struct TokenActionPermissionsView: View {
                 guard token.isPaused != chainPaused else { return }
                 token.isPaused = chainPaused
                 do {
-                    try modelContext.save()
+                    try token.ownContext(or: modelContext).save()
                 } catch {
                     print("⚠️ refreshTokenStatus: failed to persist isPaused flip for \(contractIdString):\(token.position): \(error)")
                 }
