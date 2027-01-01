@@ -56,8 +56,9 @@ V7 also adds the `PersistentPendingBroadcast` entity, unique by
 sends it (`on_persist_wallet_changeset_pending_broadcasts_fn`). Rust deletes the
 row in the round that stores the transaction's record, or once it knows that the
 transaction was not sent or lost to another one, and gets the rows that are left
-at the next load (`on_load_wallet_pending_broadcasts_fn`). Migrated stores start
-with no rows. Deleting a wallet deletes its rows.
+at the next load (`on_load_wallet_pending_broadcasts_fn`). `storedAtMs` is Rust's
+time: a row older than Rust replays a send for is deleted there and not sent.
+Migrated stores start with no rows. Deleting a wallet deletes its rows.
 
 V7 also adds the identity to the uniqueness key of `PersistentDPNSName`:
 `(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`. A name

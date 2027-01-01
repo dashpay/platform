@@ -6,13 +6,15 @@ use dashcore::{Transaction, Txid};
 ///
 /// It is stored before the send, so that a process killed during the send does not lose a
 /// transaction the network may have. The row goes once the store has the transaction's own record,
-/// or once the wallet knows that the transaction was not sent or can never confirm.
+/// or once the wallet knows that the transaction was not sent or can never confirm. A load gives up
+/// a row that is too old to be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PendingBroadcast {
     /// The signed transaction.
     pub transaction: Transaction,
-    /// When the wallet stored it, in milliseconds since the Unix epoch.
+    /// When the wallet stored it, in milliseconds since the Unix epoch. `0` is no time: such a row
+    /// counts as recent.
     pub stored_at_ms: u64,
 }
 

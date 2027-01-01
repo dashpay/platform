@@ -1,18 +1,46 @@
 use crate::broadcaster::BroadcastError;
+use crate::test_support::core_fixtures::{foreign_address, pay, spend_of};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::phone::{eventually, Answer, Phone, Process};
 use crate::test_support::prelude::*;
 use crate::test_support::UnansweredBroadcaster;
+use crate::util::now_ms;
 use crate::wallet::core::{core_transaction_builder, CoreWallet};
+use crate::SignedCoreTransaction;
+use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{Address, Txid};
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use PersistenceErrorKind::{Fatal, Transient, Unsettled};
+use key_wallet_manager::WalletInterface;
+use PersistenceErrorKind::{Constraint, Fatal, Transient, Unsettled};
 
 const COIN: u64 = 10_000_000;
 const PAYMENT: u64 = 1_000_000;
 
 async fn launched(answers: impl IntoIterator<Item = Answer>) -> Process {
     Phone::with_coins(&[COIN]).await.launch(answers).await
+}
+
+/// The caller was told that `payment` was not sent and may pay again with other coins, so nothing
+/// may send it later: not `process`, and not the next one.
+async fn is_forgotten(phone: &Phone, process: Process, payment: &SignedCoreTransaction) {
+    let txid = payment.transaction().txid();
+    let handed = process.network.handed();
+    assert_eq!(process.rows(), []);
+    assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
+    let again = process.sign(PAYMENT).await;
+    assert!(again.is_ok(), "the user can pay again: {again:?}");
+    assert_eq!(process.network.handed(), handed);
+    process.end().await;
+
+    let next = phone.launch([]).await;
+    eventually("nothing waits", async || {
+        next.manager.pending_resends_manager.waiting() == 0
+    })
+    .await;
+    assert!(!next.network.handed().contains(&txid));
+    assert!(!next.has_recorded(&txid).await);
+    assert_eq!(next.rows(), []);
+    next.end().await;
 }
 
 /// The changesets that store or delete a row.
@@ -78,9 +106,14 @@ async fn should_store_no_row_on_a_backend_that_does_not_keep_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_not_send_a_payment_it_could_not_store() {
-    for kind in [Transient, Unsettled, Fatal] {
-        let process = launched([]).await;
+    for kind in [Transient, Unsettled, Constraint, Fatal] {
+        let phone = Phone::with_coins(&[COIN]).await;
+        let process = phone.launch([]).await;
         let payment = process.sign(PAYMENT).await.unwrap();
+        if kind == Unsettled {
+            // The write was applied after all.
+            phone.left_unfinished(&[(payment.transaction(), now_ms())]);
+        }
 
         process.persister().answer_next_writes([Some(kind), None]);
         let sent = process.send(&payment).await;
@@ -91,10 +124,7 @@ async fn should_not_send_a_payment_it_could_not_store() {
             "{kind:?}"
         );
         assert!(process.network.handed().is_empty(), "{kind:?}");
-        assert!(process.rows().is_empty(), "{kind:?}");
-        let again = process.sign(PAYMENT).await;
-        assert!(again.is_ok(), "{kind:?}: the coin is free again: {again:?}");
-        process.end().await;
+        is_forgotten(&phone, process, &payment).await;
     }
 }
 
@@ -134,15 +164,34 @@ async fn should_delete_the_row_of_a_payment_that_did_not_leave_the_device() {
 
     assert_matches!(sent, Err(PlatformWalletError::TransactionBroadcast(_)));
     assert_eq!(process.network.stored_when_handed(), [true]);
-    assert!(process.rows().is_empty());
-    assert!(process.sign(PAYMENT).await.is_ok(), "the coin is free");
-    process.end().await;
+    is_forgotten(&phone, process, &payment).await;
+}
 
-    let next = phone.launch([]).await;
-    assert_eq!(next.coins().await, phone.coins());
-    assert_eq!(next.manager.pending_resends_manager.waiting(), 0);
-    assert!(next.network.handed().is_empty());
-    next.end().await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_delete_the_row_of_a_payment_whose_coin_another_transaction_has() {
+    let phone = Phone::with_coins(&[COIN, COIN]).await;
+    let process = phone.launch([]).await;
+    let payment = process.sign(PAYMENT).await.unwrap();
+    let coin = payment.transaction().input[0].previous_output;
+    let winner = spend_of(&[coin], vec![pay(PAYMENT, &foreign_address(1))]);
+    let lock = InstantLock {
+        txid: winner.txid(),
+        ..InstantLock::default()
+    };
+    process
+        .manager
+        .wallet_manager
+        .write()
+        .await
+        .process_mempool_transaction(&winner, Some(lock))
+        .await;
+
+    let sent = process.send(&payment).await;
+
+    assert_matches!(sent, Err(PlatformWalletError::TransactionSuperseded { .. }));
+    assert!(process.network.handed().is_empty());
+    assert_eq!(row_writes(&process), 2, "stored, then deleted");
+    is_forgotten(&phone, process, &payment).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -215,36 +264,44 @@ async fn should_store_no_row_for_a_raw_broadcast() {
     process.end().await;
 }
 
+/// While its row may be left, a lost payment is not called lost: that answer frees its other coins.
 #[tokio::test]
 async fn should_delete_the_row_of_a_payment_that_lost_while_it_was_sent() {
-    let (wallets, wallet_id, generation, signer) = fixtures::funded_bip44().await;
-    let persister =
-        Arc::new(RecordingPersister::new().attesting(PersistenceCapabilities::DURABLE_SENDS));
-    let broadcaster = Arc::new(UnansweredBroadcaster::default());
-    broadcaster.sweep_meanwhile(&generation, Txid::from_byte_array([0xee; 32]));
-    let core = CoreWallet::new(
-        fixtures::mock_sdk(),
-        wallets,
-        wallet_id,
-        Arc::clone(&broadcaster),
-        generation,
-    )
-    .with_persister(fixtures::writer(wallet_id, &persister));
-    let builder =
-        core_transaction_builder().add_output(&Address::dummy(Network::Testnet, 42), PAYMENT);
-    let payment = core
-        .finalize_transaction(builder, &[AccountTypePreference::BIP44], 0, &signer)
-        .await
-        .unwrap();
+    for deletion in [None, Some(Fatal)] {
+        let (wallets, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+        let persister =
+            Arc::new(RecordingPersister::new().attesting(PersistenceCapabilities::DURABLE_SENDS));
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        broadcaster.sweep_meanwhile(&generation, Txid::from_byte_array([0xee; 32]));
+        let core = CoreWallet::new(
+            fixtures::mock_sdk(),
+            wallets,
+            wallet_id,
+            Arc::clone(&broadcaster),
+            generation,
+        )
+        .with_persister(fixtures::writer(wallet_id, &persister));
+        let builder =
+            core_transaction_builder().add_output(&Address::dummy(Network::Testnet, 42), PAYMENT);
+        let payment = core
+            .finalize_transaction(builder, &[AccountTypePreference::BIP44], 0, &signer)
+            .await
+            .unwrap();
 
-    let sent = core.send_stored(payment.transaction()).await;
+        persister.answer_next_writes([None, deletion]);
+        let sent = core.send_stored(payment.transaction()).await;
 
-    assert_matches!(sent, Err(BroadcastError::Superseded { .. }));
-    assert_eq!(broadcaster.sent(), 1);
-    let writes = persister.stored_changesets().into_iter();
-    let rows: Vec<_> = writes
-        .flat_map(|changes| changes.core.unwrap().pending_broadcasts.into_values())
-        .map(|row| row.is_some())
-        .collect();
-    assert_eq!(rows, [true, false], "stored, then deleted");
+        assert_eq!(broadcaster.sent(), 1);
+        let rows = persister.store_handle().pending_broadcasts(&wallet_id);
+        match deletion {
+            None => {
+                assert_matches!(sent, Err(BroadcastError::Superseded { .. }));
+                assert_eq!(rows, []);
+            }
+            Some(_) => {
+                assert_matches!(sent, Err(BroadcastError::MaybeSent { .. }));
+                assert_eq!(rows.len(), 1);
+            }
+        }
+    }
 }

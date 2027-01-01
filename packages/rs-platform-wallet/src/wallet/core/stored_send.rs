@@ -107,16 +107,22 @@ fn transactions_that_cannot_confirm<'a>(
     lost
 }
 
-/// Whether the store has had the unlocked `send` for longer than [`REPLAY_UNLOCKED_SENDS_FOR`].
+/// Whether a send without an InstantSend lock is given up at `now` because the store first had it at
+/// `first_seen`, more than [`REPLAY_UNLOCKED_SENDS_FOR`] before. Both are Unix seconds. A send
+/// without a time (`0`) counts as recent.
+pub(crate) fn is_past_replay_limit(first_seen: u64, now: u64) -> bool {
+    first_seen != 0 && now.saturating_sub(first_seen) > REPLAY_UNLOCKED_SENDS_FOR.as_secs()
+}
+
+/// Whether the store has had the unlocked `send` for too long ([`is_past_replay_limit`]).
 ///
 /// Only a coin that is linked to the send shows that no lock was seen. Without one, or without a
 /// time, the send counts as recent.
 fn is_too_old(send: Txid, first_seen: Option<u64>, now: u64, coins: &[StoredInputCoin]) -> bool {
-    first_seen.is_some_and(|first_seen| {
-        first_seen != 0 && now.saturating_sub(first_seen) > REPLAY_UNLOCKED_SENDS_FOR.as_secs()
-    }) && coins
-        .iter()
-        .any(|coin| coin.spender == send && coin.spender_state == StoredParentState::Unconfirmed)
+    first_seen.is_some_and(|first_seen| is_past_replay_limit(first_seen, now))
+        && coins.iter().any(|coin| {
+            coin.spender == send && coin.spender_state == StoredParentState::Unconfirmed
+        })
 }
 
 /// Whether the network accepted the transaction that created `coin`, as the coin's own row says.

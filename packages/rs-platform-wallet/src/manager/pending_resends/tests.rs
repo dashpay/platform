@@ -1,13 +1,14 @@
 use super::*;
 use crate::test_support::core_fixtures::{foreign_address, pay, spend_of};
 use crate::test_support::phone::{eventually, Answer, Phone, Process};
+use crate::util::now_ms;
 use dashcore::Txid;
 
 /// A phone with a payment its last process did not finish.
 async fn phone_with_a_stored_payment() -> (Phone, Txid) {
     let phone = Phone::with_coins(&[10_000_000]).await;
     let payment = spend_of(&phone.coins(), vec![pay(9_000_000, &foreign_address(1))]);
-    phone.left_unfinished(&[(&payment, 1)]);
+    phone.left_unfinished(&[(&payment, now_ms())]);
     (phone, payment.txid())
 }
 

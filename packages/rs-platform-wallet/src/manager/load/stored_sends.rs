@@ -3,8 +3,9 @@
 //! [`CoreWallet::send_stored`](crate::CoreWallet::send_stored) writes the row. A row that outlives
 //! its process belongs to a payment whose record never reached the store: the process ended during
 //! the send. The load applies such a transaction to the wallet, which takes its coins again, and
-//! has it sent. No row outlives the load: each is replaced by the record of its transaction, or
-//! deleted.
+//! has it sent. One stored too long ago is given up instead, like a recorded send of that age
+//! ([`is_past_replay_limit`]): its coins are free, and the user may have paid in another way since.
+//! No row outlives the load: each is replaced by the record of its transaction, or deleted.
 //!
 //! The store is not asked whether it has a record of the transaction. The record would have taken
 //! the row with it, and a host keeps one record for all its wallets: the one it has can be that of
@@ -27,15 +28,17 @@ use crate::changeset::{
     PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::manager::run_blocking_load;
+use crate::util::now_secs;
 use crate::wallet::asset_lock::unsettled_spends::holds_all_inputs;
+use crate::wallet::core::stored_send::is_past_replay_limit;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// The rows of one wallet.
 #[derive(Debug, Default)]
 pub(super) struct StoredSends {
     rows: FoundRows,
-    /// The readable ones, the oldest first.
-    readable: Vec<PendingBroadcast>,
+    /// Those that may be sent, the oldest first.
+    to_send: Vec<PendingBroadcast>,
 }
 
 /// What becomes of the rows a load found.
@@ -89,8 +92,22 @@ impl StoredSends {
             .rows
             .all
             .extend(stored.rows.iter().map(|row| row.transaction.txid()));
-        sends.readable = stored.rows;
-        sends.readable.sort_by_key(|row| row.stored_at_ms);
+        let now = now_secs();
+        let (too_old, to_send): (Vec<_>, Vec<_>) = stored
+            .rows
+            .into_iter()
+            .partition(|row| is_past_replay_limit(row.stored_at_ms / 1000, now));
+        for row in &too_old {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet_id),
+                txid = %row.transaction.txid(),
+                stored_at_ms = row.stored_at_ms,
+                "load: a stored payment is too old to be sent; its row is deleted and its coins \
+                 are free"
+            );
+        }
+        sends.to_send = to_send;
+        sends.to_send.sort_by_key(|row| row.stored_at_ms);
         Ok(sends)
     }
 
@@ -98,7 +115,8 @@ impl StoredSends {
     /// child.
     ///
     /// A payment spends only coins of the wallet, so one that misses an input is recorded already,
-    /// or lost the coin to another transaction. It is not applied: its other coins stay spendable.
+    /// lost the coin to another transaction, or spends the change of a payment that was given up.
+    /// It is not applied: its other coins stay spendable.
     pub(super) async fn replay(
         mut self,
         wallet: &mut Wallet,
@@ -109,11 +127,11 @@ impl StoredSends {
             ..ReplayedSends::default()
         };
         while let Some(next) = self
-            .readable
+            .to_send
             .iter()
             .position(|row| holds_all_inputs(wallet_info, &row.transaction))
         {
-            let transaction = self.readable.remove(next).transaction;
+            let transaction = self.to_send.remove(next).transaction;
             let result = wallet_info
                 .check_core_transaction(
                     &transaction,
@@ -127,11 +145,11 @@ impl StoredSends {
             replayed.rows.applied.insert(transaction.txid());
             replayed.transactions.push(transaction);
         }
-        for row in self.readable {
+        for row in self.to_send {
             tracing::warn!(
                 txid = %row.transaction.txid(),
-                "load: the coins of a stored payment are spent, by itself or by another \
-                 transaction; its row is deleted"
+                "load: a stored payment misses a coin, which is spent or came from a payment \
+                 that was given up; its row is deleted"
             );
         }
         replayed

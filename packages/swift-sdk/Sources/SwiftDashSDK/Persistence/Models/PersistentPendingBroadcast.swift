@@ -4,7 +4,8 @@ import SwiftData
 /// A signed Core transaction Rust stored before it sent it. The row goes when
 /// the transaction is recorded (`PersistentTransaction`), was not sent, or lost
 /// to another one. A row that is still here at the next launch belongs to a
-/// send the app did not survive: Rust sends the transaction then.
+/// send the app did not survive: Rust sends the transaction then, unless the
+/// row is too old.
 ///
 /// Rust owns what a row means and says when to delete it. Swift stores the
 /// bytes and hands them back untouched.

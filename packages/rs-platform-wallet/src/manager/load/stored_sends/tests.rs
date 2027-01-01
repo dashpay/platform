@@ -3,9 +3,13 @@ use dashcore::{OutPoint, Transaction, Txid};
 use crate::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
 use crate::test_support::phone::{eventually, Answer, Phone, Process};
 use crate::test_support::prelude::*;
+use crate::util::now_ms;
 
 const COIN: u64 = 10_000_000;
 const PAYMENT: u64 = 1_000_000;
+const MINUTE: u64 = 60_000;
+/// How long a send is replayed for.
+const LIMIT: u64 = 14 * 24 * 60 * MINUTE;
 
 /// A payment that spends `inputs` and gives the phone `change`.
 fn payment(phone: &Phone, inputs: &[OutPoint], change: u64) -> Transaction {
@@ -73,7 +77,8 @@ async fn should_send_a_payment_before_the_one_that_spends_its_change() {
     let parent = payment(&phone, &phone.coins(), 8_000_000);
     let change = OutPoint::new(parent.txid(), 1);
     let child = payment(&phone, &[change], 6_000_000);
-    phone.left_unfinished(&[(&child, 1), (&parent, 2)]);
+    let now = now_ms();
+    phone.left_unfinished(&[(&child, now - 2), (&parent, now - 1)]);
 
     let process = phone.launch([]).await;
 
@@ -89,7 +94,8 @@ async fn should_send_the_older_of_two_payments_with_one_coin() {
     let phone = Phone::with_coins(&[COIN]).await;
     let older = payment(&phone, &phone.coins(), 8_000_000);
     let newer = payment(&phone, &phone.coins(), 7_000_000);
-    phone.left_unfinished(&[(&newer, 2), (&older, 1)]);
+    let now = now_ms();
+    phone.left_unfinished(&[(&newer, now - 1), (&older, now - 2)]);
 
     let process = phone.launch([]).await;
 
@@ -105,7 +111,7 @@ async fn should_drop_a_payment_that_lost_a_coin() {
     let phone = Phone::with_coins(&[COIN]).await;
     let coins = phone.coins();
     let lost = payment(&phone, &[coins[0], outside(9)], 8_000_000);
-    phone.left_unfinished(&[(&lost, 1)]);
+    phone.left_unfinished(&[(&lost, now_ms())]);
 
     let process = phone.launch([]).await;
 
@@ -117,12 +123,50 @@ async fn should_drop_a_payment_that_lost_a_coin() {
     process.end().await;
 }
 
+/// The user may have paid in another way since. What is built on its change goes with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_give_up_a_payment_that_was_stored_too_long_ago() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let old = payment(&phone, &phone.coins(), 8_000_000);
+    let child = payment(&phone, &[OutPoint::new(old.txid(), 1)], 6_000_000);
+    let now = now_ms();
+    phone.left_unfinished(&[(&old, now - LIMIT - MINUTE), (&child, now)]);
+
+    let process = phone.launch([]).await;
+
+    assert_eq!(process.coins().await, phone.coins(), "the coin is free");
+    assert!(process.rows().is_empty());
+    assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
+    assert!(process.network.handed().is_empty());
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_a_payment_that_is_not_known_to_be_too_old() {
+    let now = now_ms();
+    for (case, stored_at_ms) in [
+        ("within the limit", now - LIMIT + MINUTE),
+        ("no time", 0),
+        ("a clock set back", now + LIMIT),
+    ] {
+        let phone = Phone::with_coins(&[COIN]).await;
+        let stored = payment(&phone, &phone.coins(), 8_000_000);
+        phone.left_unfinished(&[(&stored, stored_at_ms)]);
+
+        let process = phone.launch([]).await;
+
+        assert!(process.has_recorded(&stored.txid()).await, "{case}");
+        handed(&process, &[stored.txid()]).await;
+        process.end().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_delete_a_row_it_cannot_read_and_send_the_others() {
     let phone = Phone::with_coins(&[COIN]).await;
     let readable = payment(&phone, &phone.coins(), 8_000_000);
     let damaged = payment(&phone, &[outside(9)], 8_000_000);
-    phone.left_unfinished(&[(&readable, 1), (&damaged, 2)]);
+    phone.left_unfinished(&[(&readable, now_ms()), (&damaged, now_ms())]);
     phone.store().damage_pending_broadcast(damaged.txid());
 
     let process = phone.launch([]).await;
@@ -142,7 +186,7 @@ async fn should_send_a_recorded_payment_once_and_delete_its_row() {
     first.send(&signed).await.unwrap_err();
     eventually("the record is stored", async || first.rows().is_empty()).await;
     first.end().await;
-    phone.left_unfinished(&[(signed.transaction(), 1)]);
+    phone.left_unfinished(&[(signed.transaction(), now_ms())]);
 
     let process = phone.launch([]).await;
 
@@ -157,7 +201,7 @@ async fn should_send_a_recorded_payment_once_and_delete_its_row() {
 async fn should_fail_a_load_that_cannot_read_the_rows_and_keep_them() {
     let phone = Phone::with_coins(&[COIN]).await;
     let stored = payment(&phone, &phone.coins(), 8_000_000);
-    phone.left_unfinished(&[(&stored, 1)]);
+    phone.left_unfinished(&[(&stored, now_ms())]);
     let process = phone.process([]);
 
     process
