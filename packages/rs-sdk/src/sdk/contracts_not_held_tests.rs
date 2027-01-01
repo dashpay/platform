@@ -2,6 +2,7 @@
 //! against the recorded, signed answers of the contest reads.
 
 use super::{Sdk, SdkBuilder, SdkInstance};
+use crate::error::StaleNodeError;
 use crate::platform::transition::broadcast::{
     default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification,
 };
@@ -611,6 +612,39 @@ async fn should_send_no_more_requests_than_allowed_after_a_contract_is_fetched()
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(ran, 4);
     assert_eq!(banned_nodes(&sdk), 2);
+}
+
+/// What the earlier attempts of a request came to still decides how it ends after a contract
+/// was fetched for it: a request whose every answer is below the SDK's protocol version may be
+/// a mistake of the SDK's setup, and one that also failed otherwise is not.
+#[tokio::test]
+async fn should_end_a_request_by_all_its_attempts_after_a_contract_is_fetched() {
+    let older_version = || {
+        Error::StaleNode(StaleNodeError::ProtocolVersion {
+            expected_protocol_version: 16,
+            received_protocol_version: 15,
+        })
+    };
+    let attempts = |first| {
+        vec![
+            (1, Err(first)),
+            (2, Err(not_held())),
+            (2, Err(older_version())),
+        ]
+    };
+    let (_, result, ran) = run_attempts(1, |_, _| {}, attempts(bad_proof())).await;
+    assert!(
+        matches!(
+            result,
+            Err(Error::StaleNode(StaleNodeError::ProtocolVersion { .. }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(ran, 3);
+
+    let (_, result, ran) = run_attempts(1, |_, _| {}, attempts(older_version())).await;
+    assert!(matches!(result, Err(Error::Config(_))), "{result:?}");
+    assert_eq!(ran, 3);
 }
 
 /// An answer that verifies once its contract is held was sent before the contract was fetched,

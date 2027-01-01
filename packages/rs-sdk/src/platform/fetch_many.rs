@@ -292,7 +292,9 @@ where
                 arrival,
             )
             .await
-            .inspect_err(|error| unread.keep_if_unread(error, &address, &response, arrival))
+            .inspect_err(|error| {
+                unread.keep_if_unread(error, &address, retries, &response, arrival)
+            })
             .and_then(|parsed| {
                 sdk.ensure_answer_serves(required_protocol_version, &parsed.1)?;
                 Ok(parsed)

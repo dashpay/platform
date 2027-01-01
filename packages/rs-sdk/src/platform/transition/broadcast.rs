@@ -1914,7 +1914,13 @@ impl TransitionSubmission<'_> {
 
             let grpc_response: &WaitForStateTransitionResultResponse = &response.inner;
             let keep_if_unread = |error: &Error| {
-                unread.keep_if_unread(error, &response.address, grpc_response, arrival)
+                unread.keep_if_unread(
+                    error,
+                    &response.address,
+                    response.retries,
+                    grpc_response,
+                    arrival,
+                )
             };
             // A valid RPC reply ends transport retries. Its payload is still a
             // Result so that a refusal can only reach the caller as an error.
