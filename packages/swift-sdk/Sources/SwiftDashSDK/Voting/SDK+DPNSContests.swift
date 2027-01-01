@@ -187,6 +187,25 @@ extension SDK {
     return Self.consumeContestedNamesList(listPtr)
   }
 
+  /// ``dpnsContestsForIdentity(identityId:limit:)`` off the caller's actor:
+  /// the same read on the shared Platform query queue, which the caller only
+  /// awaits. `limit` caps the network's open contests **before** they are
+  /// filtered by identity, so a capped read can miss this identity's; `0`, the
+  /// default, reads them all.
+  public nonisolated func dpnsOpenContests(
+    contendedBy identityId: String,
+    limit: UInt32 = 0
+  ) async throws -> [DPNSContest] {
+    try await performBlockingQuery { handle in
+      guard let listPtr = identityId.withCString({ idPtr in
+        dash_sdk_dpns_get_non_resolved_contests_for_identity(handle, idPtr, limit)
+      }) else {
+        throw SDKError.internalError("Failed to fetch contested DPNS usernames for identity")
+      }
+      return Self.consumeContestedNamesList(listPtr)
+    }
+  }
+
   /// Copy a `DashSDKContestedNamesList` into Swift values and free it.
   ///
   /// Shared by both list queries — they return the same C shape, and a second

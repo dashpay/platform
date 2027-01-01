@@ -31,10 +31,12 @@ struct OpenNameContestsView: View {
                         .foregroundColor(.red)
                         .accessibilityIdentifier("openNameContests.error")
                 }
+            } footer: {
+                Text("A contest whose votes could not be read is left out, so an empty or short list does not prove that there are no others.")
             }
             if let contests {
                 if contests.isEmpty {
-                    Text("No open contests")
+                    Text("No open contests were found")
                         .foregroundColor(.secondary)
                         .accessibilityIdentifier("openNameContests.empty")
                 }
@@ -99,12 +101,10 @@ struct OpenNameContestsView: View {
         let result: Result<[DPNSContest], Error>
         do {
             if identity.isEmpty {
-                result = .success(try await sdk.dpnsActiveContests())
+                // 0: no cap, so a busy network's list is not cut short.
+                result = .success(try await sdk.dpnsActiveContests(limit: 0))
             } else {
-                // The SDK offers this read only as a blocking call on the main
-                // actor. Let the progress row show before it.
-                try await Task.sleep(for: .milliseconds(50))
-                result = .success(try sdk.dpnsContestsForIdentity(identityId: identity))
+                result = .success(try await sdk.dpnsOpenContests(contendedBy: identity))
             }
         } catch {
             result = .failure(error)
