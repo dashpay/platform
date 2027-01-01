@@ -258,6 +258,10 @@ impl PlatformWallet {
             .map_err(|error| funding.refused_before_funding(error))?;
         validate_shielded_recipients(&recipients)
             .map_err(|error| funding.refused_before_funding(error))?;
+        // The rows of a shield are kept in the store of the coordinator the wallet is bound on. In
+        // another one nothing would settle them.
+        self.ensure_not_bound_elsewhere(coordinator)
+            .map_err(|error| funding.refused_before_funding(error))?;
         let (requested_recipient, _) = *recipients.first().expect("preflight enforces len() == 1");
         // What the lock of a resume paid for before comes before anything else that is asked of
         // the lock: a shield that executed marks the lock used, and there is nothing left to do.

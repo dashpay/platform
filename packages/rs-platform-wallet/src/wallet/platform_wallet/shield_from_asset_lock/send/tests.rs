@@ -38,10 +38,12 @@ use crate::test_support::scenario::WalletScenario;
 use crate::test_support::{fund_test_platform_wallet, orchard_address_fixture, WalletSigner};
 use crate::wallet::asset_lock::funded_lock_tests::track_lock_of;
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
+use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::platform_wallet::address_spend::fixture::HostSigner;
 use crate::wallet::platform_wallet::recorded_shield::fixture::{
     activity_rows, expect_nullifiers, statuses_given, unproved_actions, SEED, SHIELDED_ACCOUNT,
 };
+use crate::wallet::shielded::prover::CachedOrchardProver;
 use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
 use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityStatus};
 use crate::{OperationRowStore, PlatformWalletManager};
@@ -1229,6 +1231,59 @@ async fn should_refuse_a_second_shield_from_a_lock_while_the_first_is_prepared()
         .wallet
         .admit_lock_shield(&OutPoint::new(fixture.out_point.txid, 7))
         .expect("another lock is another shield");
+}
+
+/// The rows of a shield sent with another coordinator than the one the wallet is bound on would be
+/// kept where nothing settles them.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_another_coordinator_than_the_bound_one_before_funding() {
+    let fixture = Fixture::new().await;
+    let other = coordinator_at(tempfile::tempdir().unwrap().path());
+    let recipient = orchard_address_fixture(7);
+
+    for (funding, delivery) in [
+        (
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: LOCK_DUFFS,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            PaymentDelivery::NotSent,
+        ),
+        (
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: fixture.out_point,
+                consume_invitation_voucher: false,
+            },
+            PaymentDelivery::MaybeSent,
+        ),
+    ] {
+        let error = fixture
+            .wallet
+            .shielded_fund_from_asset_lock(
+                &other,
+                funding,
+                vec![(recipient, None)],
+                &fixture.core_signer,
+                &CachedOrchardProver,
+                None,
+                0,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.to_string().contains("another shielded coordinator"),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), delivery);
+    }
+    let locks = fixture.wallet.asset_locks().list_tracked_locks().await;
+    assert_eq!(locks.len(), 1, "no lock was built");
+    assert!(fixture.recorded().is_empty());
 }
 
 /// Nodes may refuse the InstantSend proof of the first shield, so a resume signs over a ChainLock
