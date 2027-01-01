@@ -197,9 +197,13 @@ extension SDK {
     limit: UInt32 = 0
   ) async throws -> [DPNSContest] {
     try await performBlockingQuery { handle in
-      guard let listPtr = identityId.withCString({ idPtr in
+      // Refuses an embedded NUL: Rust would read only the id before it.
+      let list = try withDecisionProposalCString(
+        identityId, field: "identityId", invalid: SDKError.invalidParameter
+      ) { idPtr in
         dash_sdk_dpns_get_non_resolved_contests_for_identity(handle, idPtr, limit)
-      }) else {
+      }
+      guard let listPtr = list else {
         throw SDKError.internalError("Failed to fetch contested DPNS usernames for identity")
       }
       return Self.consumeContestedNamesList(listPtr)
