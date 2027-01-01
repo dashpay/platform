@@ -108,6 +108,17 @@ pub enum DocumentWriteKind {
 }
 
 impl StateTransitionCreationOptions {
+    /// The options of a document write whose signer agrees to `action_fee_agreement`, every other
+    /// one its default.
+    pub fn agreeing_to_action_fee(
+        action_fee_agreement: Option<DocumentActionFeeAgreement>,
+    ) -> Self {
+        Self {
+            action_fee_agreement,
+            ..Default::default()
+        }
+    }
+
     /// Fails when the options name an action fee agreement and the document base they select
     /// under `platform_version` is too old to carry it, which the builders would only find out
     /// after their caller has spent an identity contract nonce on the transition. A caller that

@@ -162,6 +162,10 @@ impl IdentityWallet {
     /// join doubles once a contest holds 250 contenders and again for every 50 more); `None` states
     /// the fund to join read just before the document is submitted. A document that joins no
     /// contest ignores it.
+    ///
+    /// `action_fee_agreement` is what the signer agrees to pay, from the contract the user was
+    /// shown. Without one, or with one that is not what the document type declares, Platform
+    /// refuses a create the type charges for.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_document_with_signer<S>(
         &self,
@@ -529,6 +533,10 @@ impl IdentityWallet {
     /// write was proved to leave, not proof that this submission executed: another
     /// identity's write may leave the same document. What the wait for the replace
     /// established comes back beside it ([`WriteStep::DocumentReplace`]).
+    ///
+    /// `action_fee_agreement` is what the signer agrees to pay, from the contract the user was
+    /// shown. Without one, or with one that is not what the document type declares, Platform
+    /// refuses a replace the type charges for.
     #[allow(clippy::too_many_arguments)]
     pub async fn replace_document_with_signer<S>(
         &self,
@@ -629,6 +637,10 @@ impl IdentityWallet {
     /// platform-wallet 8 MB worker stack. Returns the deleted document's `Identifier` on
     /// confirmation, with what the wait for the delete established
     /// ([`WriteStep::DocumentDelete`]).
+    ///
+    /// `action_fee_agreement` is what the signer agrees to pay, from the contract the user was
+    /// shown. Without one, or with one that is not what the document type declares, Platform
+    /// refuses a delete the type charges for.
     pub async fn delete_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -646,7 +658,8 @@ impl IdentityWallet {
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
 
-        let write_options = agreeing_to(action_fee_agreement);
+        let write_options =
+            StateTransitionCreationOptions::agreeing_to_action_fee(action_fee_agreement);
         let signer = &SigningAttempts::new(signer);
         let data_contract = &data_contract;
         let waited = signer
@@ -692,6 +705,10 @@ impl IdentityWallet {
     /// platform-wallet 8 MB worker stack. Returns the deleted document's `Identifier` on
     /// confirmation, with what the wait for the delete established
     /// ([`WriteStep::DocumentDelete`]).
+    ///
+    /// `action_fee_agreement` is what the signer agrees to pay, from the contract the user was
+    /// shown. Without one, or with one that is not what the document type declares, Platform
+    /// refuses a delete the type charges for.
     #[allow(clippy::too_many_arguments)]
     pub async fn delete_document_by_values_with_signer<S>(
         &self,
@@ -724,7 +741,9 @@ impl IdentityWallet {
                 self.core.sdk.version(),
             )
             .map(|builder| {
-                builder.with_state_transition_creation_options(agreeing_to(action_fee_agreement))
+                builder.with_state_transition_creation_options(
+                    StateTransitionCreationOptions::agreeing_to_action_fee(action_fee_agreement),
+                )
             })
             .map_err(delete_preparation_error)
         };
@@ -846,6 +865,10 @@ impl IdentityWallet {
     /// write was proved to leave, not proof that this submission executed: another
     /// identity's write may leave the same document. What the wait for the transfer
     /// established comes back beside it ([`WriteStep::DocumentTransfer`]).
+    ///
+    /// `action_fee_agreement` is what the signer agrees to pay, from the contract the user was
+    /// shown. Without one, or with one that is not what the document type declares, Platform
+    /// refuses a transfer the type charges for.
     #[allow(clippy::too_many_arguments)]
     pub async fn transfer_document_with_signer<S>(
         &self,
@@ -976,6 +999,10 @@ impl IdentityWallet {
     /// write was proved to leave, not proof that this submission executed: another
     /// identity's write may leave the same document. What the wait for the price update
     /// established comes back beside it ([`WriteStep::DocumentSetPrice`]).
+    ///
+    /// `action_fee_agreement` is what the signer agrees to pay, from the contract the user was
+    /// shown. Without one, or with one that is not what the document type declares, Platform
+    /// refuses a price update the type charges for.
     #[allow(clippy::too_many_arguments)]
     pub async fn set_document_price_with_signer<S>(
         &self,
@@ -1101,6 +1128,10 @@ impl IdentityWallet {
     /// purchaser). Consensus rejects a purchase where the buyer is the current owner — the caller's
     /// UI gates against that. What the wait for the purchase established comes back beside the
     /// document ([`WriteStep::DocumentPurchase`]).
+    ///
+    /// `action_fee_agreement` is what the signer agrees to pay, from the contract the user was
+    /// shown. Without one, or with one that is not what the document type declares, Platform
+    /// refuses a purchase the type charges for.
     #[allow(clippy::too_many_arguments)]
     pub async fn purchase_document_with_signer<S>(
         &self,
@@ -1165,7 +1196,8 @@ impl IdentityWallet {
         .map_err(PlatformWalletError::before_dispatch)?;
 
         let seller_id = document.owner_id();
-        let write_options = agreeing_to(action_fee_agreement);
+        let write_options =
+            StateTransitionCreationOptions::agreeing_to_action_fee(action_fee_agreement);
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);
         let waited = signer
@@ -1211,17 +1243,6 @@ impl IdentityWallet {
             )
             .await?;
         Ok(purchased(waited).map(|confirmed| (confirmed, seller_id)))
-    }
-}
-
-/// The creation options of a write whose signer agrees to `action_fee_agreement` and needs no
-/// other.
-fn agreeing_to(
-    action_fee_agreement: Option<DocumentActionFeeAgreement>,
-) -> StateTransitionCreationOptions {
-    StateTransitionCreationOptions {
-        action_fee_agreement,
-        ..Default::default()
     }
 }
 
