@@ -103,6 +103,26 @@ public enum ContractDownloader {
         )
     }
 
+    /// Store the version `preview` shows over `saved`, the copy just saved from
+    /// it, when that is older: the node may not have an update made from the
+    /// preview yet, or the update was confirmed while the save was fetching.
+    static func bringUpToDate(
+        _ saved: PersistentDataContract,
+        with preview: PersistentDataContract,
+        in modelContext: ModelContext
+    ) throws {
+        guard (preview.version ?? 0) > (saved.version ?? 0) else { return }
+        _ = try DataContractStore.save(
+            DataContractWithSerialization(
+                json: String(decoding: preview.serializedContract, as: UTF8.self),
+                binarySerialization: preview.binarySerialization
+            ),
+            contractId: preview.id,
+            network: preview.network,
+            in: modelContext
+        )
+    }
+
     /// Store what a token configuration update did to contract `contractId`
     /// (`ManagedPlatformWallet.tokenUpdateConfig`) on `network`.
     ///

@@ -151,6 +151,27 @@ final class ContractPreviewStoreTests: XCTestCase {
         XCTAssertEqual(saved.tokens?.first?.maxSupply, "10000")
     }
 
+    /// The save fetched version 1, and the update to version 2 was confirmed
+    /// before it was stored.
+    func testShouldSaveTheUpdateConfirmedWhileTheSaveWasFetching() throws {
+        let previewed = try preview()
+        XCTAssertNil(try storeUpdate(toVersion: 2, of: XCTUnwrap(previewed.tokens?.first)))
+        let saved = try save(in: app.mainContext, version: 1)
+
+        try ContractDownloader.bringUpToDate(saved, with: previewed, in: app.mainContext)
+
+        XCTAssertEqual(saved.version, 2)
+        XCTAssertEqual(saved.tokens?.first?.maxSupply, "10000")
+    }
+
+    func testShouldKeepASavedCopyNewerThanThePreview() throws {
+        let saved = try save(in: app.mainContext, version: 3)
+
+        try ContractDownloader.bringUpToDate(saved, with: try preview(), in: app.mainContext)
+
+        XCTAssertEqual(saved.version, 3)
+    }
+
     /// A request started from the preview may come back after it was closed,
     /// when nothing but its screen holds the token. SwiftData ends the app
     /// when the token's container is gone by then.
