@@ -24,6 +24,12 @@ function grpcResponse(url: string, status: number, message?: number[]): Response
   return response;
 }
 
+/** A protobuf varint. */
+function varint(value: number): number[] {
+  const low = value % 128;
+  return value < 128 ? [low] : [low + 128, ...varint(Math.floor(value / 128))];
+}
+
 describe('Reads with a contract the client does not hold', () => {
   before(async () => {
     await init();
@@ -50,9 +56,11 @@ describe('Reads with a contract the client does not hold', () => {
       const method = url.slice(url.indexOf(RPC_PATH) + RPC_PATH.length + 1);
       sent.push(method);
       if (method === 'getContestedResourceVoteState') {
-        // A version 0 answer with an empty proof and empty metadata: the contract it is read
-        // with is looked up before the proof is.
-        return grpcResponse(url, 0, [10, 4, 18, 0, 26, 0]);
+        // A version 0 answer with an empty proof and a current block time: the contract it is
+        // read with is looked up before the proof is. A stale answer would be its node's fault.
+        const metadata = [32, ...varint(Date.now()), 40, 16];
+        const answer = [18, 0, 26, metadata.length, ...metadata];
+        return grpcResponse(url, 0, [10, answer.length, ...answer]);
       }
       // The contract is refused as an invalid request, which takes no node out of use either.
       return grpcResponse(url, 3);

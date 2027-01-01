@@ -6,6 +6,7 @@
 //! - `[FetchMany]`: An async trait that fetches multiple items of a specific type from Platform.
 
 use super::fetch::{check_before_sending, ensure_asks_for_proof};
+use super::system_data_contract::UnreadAnswer;
 use super::{FetchUnproved, LimitQuery};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::sdk::ProofResponseMetadata;
@@ -257,16 +258,22 @@ where
         let rich = &owned_rich;
         let wire = &owned_wire;
 
+        let unread = &UnreadAnswer::new();
         let fut = |settings: RequestSettings| async move {
-            let ExecutionResponse {
-                address,
-                retries,
-                inner: response,
-            } = wire
-                .clone()
-                .execute(sdk, settings)
-                .await
-                .map_err(|e| e.inner_into())?;
+            let ask = async {
+                wire.clone()
+                    .execute(sdk, settings)
+                    .await
+                    .map_err(|error| error.inner_into())
+            };
+            let (
+                ExecutionResponse {
+                    address,
+                    retries,
+                    inner: response,
+                },
+                arrival,
+            ) = unread.take_or_ask(sdk, ask).await?;
 
             let object_type = std::any::type_name::<Self>().to_string();
             tracing::trace!(
@@ -280,10 +287,12 @@ where
 
             sdk.parse_proof_with_metadata_and_proof::<<Self as FetchMany<K, O>>::Query, O>(
                 rich.clone(),
-                response,
+                response.clone(),
                 wire.method_name(),
+                arrival,
             )
             .await
+            .inspect_err(|error| unread.keep_if_unread(error, &address, &response, arrival))
             .and_then(|parsed| {
                 sdk.ensure_answer_serves(required_protocol_version, &parsed.1)?;
                 Ok(parsed)
@@ -305,8 +314,8 @@ where
             .dapi_client_settings
             .override_by(request_settings.unwrap_or_default());
 
-        // An answer verified with a data contract the context provider does not hold is asked for
-        // again once the provider was given the contract.
+        // An answer verified with a data contract the context provider does not hold is verified
+        // once the provider was given the contract.
         sdk.with_data_contracts_held(request_settings, || async {
             retry(sdk.address_list(), retry_settings, fut)
                 .await

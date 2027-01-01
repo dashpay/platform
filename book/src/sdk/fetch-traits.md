@@ -155,11 +155,13 @@ the result of a state transition on a contract. The verifier takes it from the c
 
 When the provider holds no such contract, no node is at fault and no other node can help. The
 verifier reports `ContextProviderError::DataContractsNotHeld`, which bans no node. The SDK then
-fetches the contract, gives it to the provider, and sends the request again, so the caller
-needs no preparing step. What the caller can still see:
+fetches the contract, gives it to the provider, and verifies the answer it already has, so the
+caller needs no preparing step and the node that answered is still judged for its answer. What
+the caller can still see:
 
 - `Error::MissingDependency("data contract", id)`: the network proves that it has no such
-  contract.
+  contract. A node asked about a contest of a contract that does not exist usually refuses the
+  request itself (an `INVALID_ARGUMENT` status), and the SDK returns that refusal.
 - `Error::ContextProviderError(DataContractsNotHeld { contract_ids })`: the provider does not
   keep the contracts it is given (`ContextProvider::register_data_contract` does nothing by
   default).

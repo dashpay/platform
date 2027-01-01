@@ -150,6 +150,7 @@ async fn verify_through_sdk(sdk: &Sdk, response: GetEpochsInfoResponse) -> Exten
             epochs_request(),
             response.clone(),
             "get_epochs_info",
+            sdk.metadata_arrival(),
         )
         .await
         .expect("the response verifies once the quorum key is proven");

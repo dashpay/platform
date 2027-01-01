@@ -1109,7 +1109,9 @@ mod tests {
         };
         assert_eq!(classify(not_held()), DashSDKErrorCode::InvalidState);
         let error = DashSDKError::from(FFIError::sdk_call_failed("Failed to fetch", not_held()));
-        assert_eq!(error.code, DashSDKErrorCode::InvalidState);
+        let code = error.code;
+        unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
+        assert_eq!(code, DashSDKErrorCode::InvalidState);
     }
 
     /// A node behind the network answered a request with stale metadata: another node

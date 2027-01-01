@@ -2,7 +2,9 @@
 //! against the recorded, signed answers of the contest reads.
 
 use super::{Sdk, SdkBuilder, SdkInstance};
-use crate::platform::transition::broadcast::{default_wait_request, BroadcastStateTransition};
+use crate::platform::transition::broadcast::{
+    default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification,
+};
 use crate::platform::{ContextProvider, DataContract, FetchMany, Identifier};
 use crate::Error;
 use dapi_grpc::mock::Mockable;
@@ -15,10 +17,10 @@ use dapi_grpc::platform::v0::get_contested_resource_vote_state_response::{
     Version as VoteStateVersion,
 };
 use dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, GetContestedResourceIdentityVotesRequest,
-    GetContestedResourceIdentityVotesResponse, GetContestedResourceVoteStateRequest,
-    GetContestedResourceVoteStateResponse, GetContestedResourceVotersForIdentityRequest,
-    GetContestedResourcesRequest, GetDataContractRequest, WaitForStateTransitionResultResponse,
+    GetContestedResourceIdentityVotesRequest, GetContestedResourceIdentityVotesResponse,
+    GetContestedResourceVoteStateRequest, GetContestedResourceVoteStateResponse,
+    GetContestedResourceVotersForIdentityRequest, GetContestedResourcesRequest,
+    GetDataContractRequest, WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::Message;
 use dash_context_provider::{ContextProviderError, MockContextProvider};
@@ -222,7 +224,8 @@ fn assert_not_held<T: std::fmt::Debug>(result: Result<T, Error>) {
 }
 
 /// Each contest read works on a client that has not loaded the contract: the SDK fetches the
-/// contract once, asks again, and takes no node out of use. The next read has the contract.
+/// contract once, reads the answer it has, and takes no node out of use. The next read has the
+/// contract.
 #[tokio::test]
 async fn should_fetch_the_contract_a_contest_read_needs_and_ban_no_node() {
     macro_rules! check {
@@ -239,13 +242,13 @@ async fn should_fetch_the_contract_a_contest_read_needs_and_ban_no_node() {
                 .unwrap_or_else(|error| panic!("{}: {error:?}", $namespace));
             assert!(provider.holds_contract(), "{}", $namespace);
             assert_eq!(times_sent(&sdk, &contract_request).await, 1);
-            assert_eq!(times_sent(&sdk, &request).await, 2, "{}", $namespace);
+            assert_eq!(times_sent(&sdk, &request).await, 1, "{}", $namespace);
 
             <$item>::fetch_many(&sdk, request.clone())
                 .await
                 .expect("the contract is held now");
             assert_eq!(times_sent(&sdk, &contract_request).await, 1);
-            assert_eq!(times_sent(&sdk, &request).await, 3, "{}", $namespace);
+            assert_eq!(times_sent(&sdk, &request).await, 2, "{}", $namespace);
             assert_eq!(banned_nodes(&sdk), 0, "{}", $namespace);
         }};
     }
@@ -297,8 +300,8 @@ async fn should_name_the_contract_and_ban_no_node_when_the_provider_keeps_none()
     assert_eq!(times_sent(&sdk, &contract_request).await, 1);
     assert_eq!(
         times_sent(&sdk, &request).await,
-        2,
-        "once before and once after the fetch, with no retry on another node"
+        1,
+        "neither this node nor another is asked again"
     );
     assert_eq!(banned_nodes(&sdk), 0);
 }
@@ -332,9 +335,10 @@ async fn should_not_blame_the_node_of_the_read_for_a_contract_that_cannot_be_fet
     assert_eq!(settings.retries, Some(2));
 }
 
-/// A contract the network proves absent is a missing dependency, and no node's fault.
+/// A contract the network proves absent, although a node answered a read of it, is a missing
+/// dependency. An honest node refuses such a read itself, as an invalid request.
 #[tokio::test]
-async fn should_report_a_contract_the_network_does_not_have_as_missing() {
+async fn should_report_a_contract_the_network_proves_absent_as_missing() {
     let mut sdk = sdk_with(StartsWithoutContracts::new(VOTE_STATE, true));
     sdk.mock()
         .expect_fetch::<DataContract, _>(CONTRACT, None)
@@ -355,30 +359,44 @@ async fn should_report_a_contract_the_network_does_not_have_as_missing() {
     assert_eq!(banned_nodes(&sdk), 0);
 }
 
-/// The result of a transition is read with its contract too. A wait for the result of a
-/// document create fetches the contract the client does not hold and returns the result, and
-/// the node that proved it stays in use.
+/// The result of a transition is read with its contract too. From protocol version 16 the
+/// answer to a wait holds the state before the transition's block, which only a node that
+/// watched for the transition can give. So the client reads the answer it has once it fetched
+/// the contract, and does not wait again; the node that proved the result stays in use.
 #[tokio::test]
-async fn should_fetch_the_contract_a_wait_needs_and_ban_no_node() {
-    let vector = |file: &str| {
-        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../rs-drive-proof-verifier/tests/vectors/document-outcome");
-        std::fs::read(directory.join(file)).expect("read the recorded outcome")
+async fn should_read_the_answer_of_a_wait_once_its_contract_is_fetched() {
+    let vectors: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../wasm-sdk/tests/fixtures/state-transition-waits/signed-responses.json"),
+        )
+        .expect("read the recorded waits"),
+    )
+    .expect("the recorded waits");
+    let bytes = |value: &serde_json::Value| -> Vec<u8> {
+        serde_json::from_value(value.clone()).expect("an array of bytes")
     };
-    let version = PlatformVersion::get(14).expect("protocol version 14");
-    let request = BroadcastStateTransitionRequest::decode(vector("pv14-request.bin").as_slice())
-        .expect("the request");
+    let version = PlatformVersion::get(16).expect("protocol version 16");
+    let pair = &vectors["pair"];
+    let transition =
+        StateTransition::deserialize_from_bytes_untrusted(&bytes(&pair["transition_bytes"]))
+            .expect("the transition");
     let response =
-        WaitForStateTransitionResultResponse::decode(vector("pv14-response.bin").as_slice())
+        WaitForStateTransitionResultResponse::decode(bytes(&pair["response_bytes"]).as_slice())
             .expect("the answer");
-    let transition = StateTransition::deserialize_from_bytes_untrusted(&request.state_transition)
-        .expect("the transition");
-    let contract =
-        DataContract::versioned_deserialize_trusted(&vector("pv14-contract.bin"), true, version)
-            .expect("the contract");
+    let contract = DataContract::versioned_deserialize_trusted(
+        &bytes(&vectors["contract_bytes"]),
+        false,
+        version,
+    )
+    .expect("the contract");
 
     let mut provider = StartsWithoutContracts::new(VOTE_STATE, true);
-    provider.only_key = Some(vector("quorum-key.bin").try_into().expect("a quorum key"));
+    provider.only_key = Some(
+        bytes(&vectors["quorum_public_key"])
+            .try_into()
+            .expect("a quorum key"),
+    );
     let mut sdk = with_three_nodes(
         SdkBuilder::new_mock()
             .with_version(version)
@@ -392,14 +410,21 @@ async fn should_fetch_the_contract_a_wait_needs_and_ban_no_node() {
     let wait = default_wait_request(transition.transaction_id().expect("its id"), version);
     answer(&sdk, &wait, response).await;
 
-    let outcome = transition
+    let waited = transition
         .wait_for_outcome(&sdk, StateTransitionProofGuarantee::ExecutionProved, None)
         .await
         .expect("the result is read once the contract is held");
 
-    assert!(outcome.is_execution_proved());
+    assert!(waited.receipt.is_some());
+    assert!(
+        matches!(
+            waited.state_before_block,
+            StateBeforeBlockVerification::Verified(_)
+        ),
+        "the state before the block is kept"
+    );
     assert!(provider.holds_contract());
-    assert_eq!(times_sent(&sdk, &wait).await, 2);
+    assert_eq!(times_sent(&sdk, &wait).await, 1);
     assert_eq!(banned_nodes(&sdk), 0);
 }
 
@@ -430,7 +455,8 @@ fn with_bad_identity_votes_signature(
 }
 
 /// An answer whose signature is wrong still bans its node, also when the client did not hold
-/// the contract at first: the gap is closed, and the answer is then judged.
+/// the contract at first: once the contract is held, the answer is judged, not one that
+/// another node would give to the same request.
 #[tokio::test]
 async fn should_ban_the_node_of_a_wrong_answer_although_the_contract_was_not_held() {
     let (contract_request, contract) = recorded::<GetDataContractRequest>(VOTE_STATE, "");
@@ -439,12 +465,45 @@ async fn should_ban_the_node_of_a_wrong_answer_although_the_contract_was_not_hel
     answer(&sdk, &request, with_bad_vote_state_signature(response)).await;
     answer(&sdk, &contract_request, contract).await;
 
-    let error = ContenderWithSerializedDocument::fetch_many(&sdk, request)
-        .await
-        .expect_err("the signature is wrong");
+    let error = ContenderWithSerializedDocument::fetch_many_with_metadata_and_proof(
+        &sdk,
+        request.clone(),
+        Some(RequestSettings {
+            retries: Some(0),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("the signature is wrong");
 
     assert!(matches!(error, Error::Proof(_)), "{error:?}");
+    assert_eq!(times_sent(&sdk, &request).await, 1);
     assert_eq!(banned_nodes(&sdk), 1);
+}
+
+/// Nothing is fetched for an answer the network has left behind: it is refused as stale, and
+/// its node banned, before its contracts are asked for.
+#[tokio::test]
+async fn should_fetch_no_contract_for_a_stale_answer() {
+    let (contract_request, contract) = recorded::<GetDataContractRequest>(IDENTITY_VOTES, "");
+    let sdk = with_three_nodes(
+        SdkBuilder::new_mock()
+            .with_height_tolerance(Some(1))
+            .with_trusted_initial_height(1_000_000),
+        StartsWithoutContracts::new(IDENTITY_VOTES, true),
+    );
+    let (request, response) =
+        recorded::<GetContestedResourceIdentityVotesRequest>(IDENTITY_VOTES, "a2b9");
+    answer(&sdk, &request, response).await;
+    answer(&sdk, &contract_request, contract).await;
+
+    let error = ResourceVoteWithCount::fetch_many(&sdk, request)
+        .await
+        .expect_err("the answer is stale");
+
+    assert!(matches!(error, Error::StaleNode(_)), "{error:?}");
+    assert_eq!(banned_nodes(&sdk), 1);
+    assert_eq!(times_sent(&sdk, &contract_request).await, 0);
 }
 
 /// The answer to an identity's votes names their contracts itself. One whose signature is

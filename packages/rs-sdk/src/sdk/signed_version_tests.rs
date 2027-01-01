@@ -149,6 +149,7 @@ async fn observed_table(
             request,
             response,
             "get_epochs_info",
+            sdk.metadata_arrival(),
         )
         .await
         .expect("mock verifier double")
@@ -158,6 +159,7 @@ async fn observed_table(
             response,
             &NoKeys,
             "get_epochs_info",
+            sdk.metadata_arrival(),
         )
         .await
         .expect("verifier double")
@@ -189,6 +191,7 @@ async fn should_start_an_unpinned_devnet_at_14_and_learn_15_from_a_response() {
                 request,
                 response,
                 "get_epochs_info",
+                sdk.metadata_arrival(),
             )
             .await
             .expect("verifier double");
@@ -337,6 +340,7 @@ async fn should_read_a_recorded_pv14_contract_first_with_an_sdk_seeded_at_13() {
             request,
             response,
             "get_data_contract",
+            sdk.metadata_arrival(),
         )
         .await
         .expect("recorded first contract read succeeds");
@@ -562,6 +566,7 @@ async fn should_keep_the_selected_table_while_fetching_a_quorum_key() {
         response,
         &provider,
         "get_epochs_info",
+        sdk.metadata_arrival(),
     )
     .await
     .expect("key retry");
@@ -594,6 +599,7 @@ async fn should_reject_metadata_tampering_with_the_signed_version() {
         request,
         response,
         "get_epochs_info",
+        sdk.metadata_arrival(),
     )
     .await
     .expect("unaltered signature verifies");
@@ -603,6 +609,7 @@ async fn should_reject_metadata_tampering_with_the_signed_version() {
             request,
             response,
             "get_epochs_info",
+            sdk.metadata_arrival(),
         )
         .await
         .expect_err("altering the signed app_version invalidates the signature");
@@ -638,6 +645,7 @@ async fn should_not_warn_about_unauthenticated_protocol_versions() {
             request,
             response,
             "get_epochs_info",
+            sdk.metadata_arrival(),
         )
         .await
         .expect_err("tampered metadata must fail authentication");
@@ -713,6 +721,7 @@ where
         request,
         response,
         "get_epochs_info",
+        sdk.metadata_arrival(),
     )
     .await
     .expect_err("the answer is refused")
@@ -989,7 +998,7 @@ async fn should_verify_signed_document_outcome_layouts_without_lowering_security
             .build()
             .unwrap();
             let (request, response) = document_outcome_response(producer);
-            let (outcome, _, _) = sdk.verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(request, response, &provider, "wait_for_state_transition_result").await.expect("signed producer layout with retained current security");
+            let (outcome, _, _) = sdk.verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(request, response, &provider, "wait_for_state_transition_result", sdk.metadata_arrival(),).await.expect("signed producer layout with retained current security");
             let outcome = outcome.unwrap();
             assert!(outcome.is_execution_proved());
             assert_eq!(outcome.owner_balance().is_some(), producer >= 14);
@@ -1024,7 +1033,7 @@ async fn should_not_learn_document_outcome_versions_from_stale_or_tampered_respo
             };
             v0.metadata.as_mut().unwrap().protocol_version = 12;
         }
-        let error = sdk.verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(request, response, &provider, "wait_for_state_transition_result").await.unwrap_err();
+        let error = sdk.verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(request, response, &provider, "wait_for_state_transition_result", sdk.metadata_arrival(),).await.unwrap_err();
         if stale {
             assert!(matches!(error, Error::StaleNode(_)), "{error}");
         } else {
@@ -1058,6 +1067,7 @@ async fn should_learn_document_outcome_versions_monotonically_from_signed_produc
         newer_response,
         &newer_provider,
         "wait_for_state_transition_result",
+        sdk.metadata_arrival(),
     )
     .await
     .unwrap();
@@ -1067,6 +1077,7 @@ async fn should_learn_document_outcome_versions_monotonically_from_signed_produc
         older_response,
         &older_provider,
         "wait_for_state_transition_result",
+        sdk.metadata_arrival(),
     )
     .await
     .unwrap();
@@ -1095,6 +1106,7 @@ async fn should_verify_document_outcomes_signed_by_an_unknown_newer_version() {
             response,
             &provider,
             "wait_for_state_transition_result",
+            sdk.metadata_arrival(),
         )
         .await
         .expect("newest known rules verify the newer producer's outcome");
@@ -1138,6 +1150,7 @@ async fn verify_document_outcome_signed_at(sdk: &Sdk, version: u32) {
         response,
         &DocumentOutcomeProvider::new(version),
         "wait_for_state_transition_result",
+        sdk.metadata_arrival(),
     )
     .await
     .expect("signed document outcome verifies");
@@ -1218,6 +1231,7 @@ where
                 response,
                 &DocumentOutcomeProvider::new(14),
                 "get_documents",
+                sdk.metadata_arrival(),
             )
             .await
         }
@@ -1226,6 +1240,7 @@ where
                 query,
                 response,
                 "get_documents",
+                sdk.metadata_arrival(),
             )
             .await
         }

@@ -31,6 +31,7 @@ use rs_dapi_client::{ExecutionError, ExecutionResponse, InnerInto, IntoInner};
 use std::fmt::Debug;
 
 use super::identities_contract_keys_query::asks_about_no_identity;
+use super::system_data_contract::UnreadAnswer;
 use super::types::identity::IdentityRequest;
 use super::types::identity_with_keys::{
     fetch_whole_identity_with_proof, fetch_whole_identity_within, IdentityKeysPageQuery,
@@ -265,16 +266,22 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
     let rich = &owned_rich;
     let wire = &owned_wire;
 
+    let unread = &UnreadAnswer::new();
     let fut = |settings: RequestSettings| async move {
-        let ExecutionResponse {
-            address,
-            retries,
-            inner: response,
-        } = wire
-            .clone()
-            .execute(sdk, settings)
-            .await
-            .map_err(|execution_error| execution_error.inner_into())?;
+        let ask = async {
+            wire.clone()
+                .execute(sdk, settings)
+                .await
+                .map_err(|error| error.inner_into())
+        };
+        let (
+            ExecutionResponse {
+                address,
+                retries,
+                inner: response,
+            },
+            arrival,
+        ) = unread.take_or_ask(sdk, ask).await?;
 
         let object_type = std::any::type_name::<T>().to_string();
         tracing::trace!(request = ?wire, response = ?response, ?address, retries, object_type, "fetched object from platform");
@@ -282,10 +289,12 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
         let (object, response_metadata, proof): (Option<T>, ResponseMetadata, Proof) = sdk
             .parse_proof_with_metadata_and_proof::<<T as Fetch>::Query, T>(
                 rich.clone(),
-                response,
+                response.clone(),
                 wire.method_name(),
+                arrival,
             )
             .await
+            .inspect_err(|error| unread.keep_if_unread(error, &address, &response, arrival))
             .and_then(|parsed| {
                 sdk.ensure_answer_serves(required_protocol_version, &parsed.1)?;
                 Ok(parsed)
@@ -312,8 +321,8 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
         .dapi_client_settings
         .override_by(request_settings.unwrap_or_default());
 
-    // An answer verified with a data contract the context provider does not hold is asked for
-    // again once the provider was given the contract.
+    // An answer verified with a data contract the context provider does not hold is verified
+    // once the provider was given the contract.
     sdk.with_data_contracts_held(request_settings, || async {
         retry(sdk.address_list(), retry_settings, fut)
             .await

@@ -16,9 +16,9 @@ use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
 use dapi_grpc::platform::VersionedGrpcResponse;
 #[cfg(not(target_arch = "wasm32"))]
 use dapi_grpc::tonic::transport::Certificate;
-use dash_context_provider::ContextProvider;
 #[cfg(feature = "mocks")]
 use dash_context_provider::MockContextProvider;
+use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::bincode;
 use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
@@ -704,6 +704,10 @@ impl Sdk {
     /// An answer naming no protocol version is malformed, whatever the network runs: it stays
     /// [`Error::Proof`] and its node is banned.
     ///
+    /// An answer that needs data contracts the client does not hold
+    /// ([`ContextProviderError::DataContractsNotHeld`]) is no fault of its node, unless it is
+    /// outside the height or time tolerance: then it fails as stale.
+    ///
     /// An answer this build could not read is classified by whether it can be expected to
     /// read it ([`Self::classify_unverified_answer`]): on a network proven to run a protocol
     /// version newer than this build knows, its node is not banned.
@@ -757,6 +761,22 @@ impl Sdk {
                     received_protocol_version: signed,
                 }
                 .into();
+            }
+        }
+        if matches!(
+            error,
+            drive_proof_verifier::Error::ContextProviderError(
+                ContextProviderError::DataContractsNotHeld { .. }
+            )
+        ) {
+            // The answer is verified once its contracts were fetched, and it is refused then if
+            // it is stale. So it is refused now: nothing is fetched for an answer the network
+            // has left behind, and another node is asked.
+            if let Some(metadata) = metadata {
+                if let Err(stale) = self.check_unverified_freshness(method_name, metadata, arrival)
+                {
+                    return stale;
+                }
             }
         }
         match error.into() {
@@ -1012,6 +1032,7 @@ impl Sdk {
         request: O::Request,
         response: O::Response,
         method_name: &'static str,
+        arrival: MetadataArrival,
     ) -> Result<(Option<O>, ResponseMetadata, Proof), Error>
     where
         O::Request: Mockable + Clone,
@@ -1023,13 +1044,18 @@ impl Sdk {
 
         match self.inner {
             SdkInstance::Dapi { .. } => {
-                self.verify_fetching_quorum_key::<R, O>(request, response, &provider, method_name)
-                    .await
+                self.verify_fetching_quorum_key::<R, O>(
+                    request,
+                    response,
+                    &provider,
+                    method_name,
+                    arrival,
+                )
+                .await
             }
             #[cfg(feature = "mocks")]
             SdkInstance::Mock { ref mock, .. } => {
                 let metadata = response.response_metadata().ok().cloned();
-                let arrival = self.metadata_arrival();
                 // The mock is released before the error is classified, which may ask it
                 // for the network's version.
                 let parsed = lock_mock(mock).await.parse_proof_with_metadata(
@@ -1055,7 +1081,7 @@ impl Sdk {
                 } else {
                     // Proof and signature verification (the `?`) must precede this
                     // call; see `accept_verified_metadata`.
-                    self.accept_verified_metadata(method_name, &verified.1, None)?;
+                    self.accept_verified_metadata(method_name, &verified.1, Some(arrival))?;
                 }
                 Ok(verified)
             }

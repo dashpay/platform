@@ -12,6 +12,7 @@ use super::put_settings::PutSettings;
 use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 #[cfg(feature = "mocks")]
 use crate::mock::MockDashPlatformSdk;
+use crate::platform::system_data_contract::UnreadAnswer;
 use crate::platform::ProtocolRequirement;
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::sdk::{verifier_version, MetadataArrival};
@@ -1895,19 +1896,25 @@ impl TransitionSubmission<'_> {
         let v1 = policy.v1;
         let wait_request = policy.wait_request(self, settings.as_ref());
         let wait_request = &wait_request;
+        let unread = &UnreadAnswer::new();
         let factory = |request_settings: RequestSettings| async move {
             trace!("wait: executing request");
-            let response = wait_request
-                .clone()
-                .execute(sdk, request_settings)
-                .await
-                .inner_into()?;
-            trace!("wait: received response");
+            let ask = async {
+                wait_request
+                    .clone()
+                    .execute(sdk, request_settings)
+                    .await
+                    .inner_into()
+            };
             // The answer is judged as fresh as it was when it arrived, not after the quorum key
-            // of its receipt was fetched, which other requests may outrun
-            let arrival = sdk.metadata_arrival();
+            // of its receipt or a data contract was fetched, which other requests may outrun
+            let (response, arrival) = unread.take_or_ask(sdk, ask).await?;
+            trace!("wait: received response");
 
             let grpc_response: &WaitForStateTransitionResultResponse = &response.inner;
+            let keep_if_unread = |error: &Error| {
+                unread.keep_if_unread(error, &response.address, grpc_response, arrival)
+            };
             // A valid RPC reply ends transport retries. Its payload is still a
             // Result so that a refusal can only reach the caller as an error.
             let completed = |inner| {
@@ -2020,6 +2027,7 @@ impl TransitionSubmission<'_> {
                 let state_around_block = self
                     .verified_refusal_state(sdk, grpc_response, receipt.clone())
                     .await
+                    .inspect_err(keep_if_unread)
                     .wrap_to_execution_result(&response)?
                     .inner;
                 return completed(Err(WaitRefusal {
@@ -2043,6 +2051,7 @@ impl TransitionSubmission<'_> {
                 receipt,
             } = verify(state_request, grpc_response.clone(), receipt, arrival)
                 .await
+                .inspect_err(keep_if_unread)
                 .wrap_to_execution_result(&response)?
                 .inner;
 
@@ -2066,8 +2075,8 @@ impl TransitionSubmission<'_> {
         };
 
         let factory = &factory;
-        // A result verified with a data contract the context provider does not hold is waited
-        // for again once the provider was given the contract.
+        // An answer verified with a data contract the context provider does not hold is verified
+        // once the provider was given the contract.
         let future = sdk.with_data_contracts_held(
             settings.map(|settings| settings.request_settings),
             || async move {

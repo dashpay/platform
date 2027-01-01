@@ -625,36 +625,46 @@ fn with_contract_lookup<T>(
     }
 }
 
-/// Runs `verify` with a lookup in `provider` of data contracts that the answer names, not the
-/// request.
+/// Runs `verify` with the data contracts of `provider` that the answer names, not the request.
 ///
-/// A node can name any contract there, so one the provider does not give is the client's gap
-/// only once the answer's signature verified: `verify` authenticates the root Drive reports
-/// with such contracts ([`MapClientRefusalError`]) and then fails with
-/// [`ContextProviderError::DataContractsNotHeld`]. Any other failure of `verify` is the answer's. Drive is
-/// told that a contract the provider failed to look up is not held, and the provider's error
-/// is reported in place of that gap.
+/// A node can name any contract there, so nothing is asked of the provider before the answer's
+/// signature verified. `verify` runs without any contract first: Drive then reports the
+/// contracts the proof names with the root it reconstructs, and `verify` authenticates that
+/// root ([`MapClientRefusalError`]) before it fails with
+/// [`ContextProviderError::DataContractsNotHeld`]. Any other failure of `verify` is the
+/// answer's, and an answer that names no contract is read by then. The contracts are looked up
+/// next, and `verify` runs again with them.
 fn with_proved_contract_lookup<T>(
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
-    verify: impl FnOnce(&ContractLookupFn) -> Result<T, Error>,
+    verify: impl Fn(&ContractLookupFn) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let failure = RefCell::new(None);
-    let lookup = |id: &Identifier| {
-        Ok(provider
-            .get_data_contract(id, platform_version)
-            .unwrap_or_else(|error| {
-                failure
-                    .borrow_mut()
-                    .get_or_insert(contract_lookup_failure(error));
-                None
-            }))
+    let named = match verify(&|_| Ok(None)) {
+        Err(Error::ContextProviderError(ContextProviderError::DataContractsNotHeld {
+            contract_ids,
+        })) => contract_ids,
+        result => return result,
     };
-    let result = verify(&lookup);
-    match (result, failure.into_inner()) {
-        (Err(error), Some(failure)) if is_contracts_not_held(&error) => Err(failure),
-        (result, _) => result,
+    let mut contracts = BTreeMap::new();
+    let mut not_held = Vec::new();
+    for contract_id in named {
+        match provider
+            .get_data_contract(&contract_id, platform_version)
+            .map_err(contract_lookup_failure)?
+        {
+            Some(contract) => {
+                contracts.insert(contract_id, contract);
+            }
+            None => not_held.push(contract_id),
+        }
     }
+    if !not_held.is_empty() {
+        return Err(ContextProviderError::DataContractsNotHeld {
+            contract_ids: not_held,
+        }
+        .into());
+    }
+    verify(&|contract_id| Ok(contracts.get(contract_id).cloned()))
 }
 
 impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identity {
@@ -4541,41 +4551,36 @@ mod tests {
     }
 
     /// A contract the answer names is no excuse for an answer that fails on its own: a node
-    /// that names a made-up contract stays at fault. Only the gap the verification reports
-    /// itself, after it checked the signature, is the client's, and a provider that failed to
-    /// look the contract up is then named as the reason.
+    /// that names a made-up contract stays at fault, and the provider is not asked about it.
+    /// Only for an answer whose signature verified is the provider asked, and a contract it
+    /// does not hold, or fails to look up, is then the client's gap.
     #[test]
-    fn should_not_excuse_a_bad_answer_that_names_a_contract_the_provider_does_not_hold() {
+    fn should_ask_the_provider_only_for_contracts_a_signed_answer_names() {
         let named = Identifier::new([1; 32]);
-        let forged = |lookup: &ContractLookupFn| {
-            assert!(lookup(&named)?.is_none());
+        let version = PlatformVersion::latest();
+        let forged = |_: &ContractLookupFn| {
             Err::<(), _>(Error::InvalidSignature {
                 error: "not the quorum's".to_string(),
             })
         };
-        let signed = |lookup: &ContractLookupFn| {
-            assert!(lookup(&named)?.is_none());
-            Err::<(), Error>(
-                ContextProviderError::DataContractsNotHeld {
-                    contract_ids: vec![named],
-                }
-                .into(),
-            )
+        let result = with_proved_contract_lookup(&UnreachableContextProvider, version, forged);
+        assert!(
+            matches!(result, Err(Error::InvalidSignature { .. })),
+            "{result:?}"
+        );
+
+        let signed = |lookup: &ContractLookupFn| match lookup(&named)? {
+            Some(contract) => Ok(contract.id()),
+            None => Err(Error::from(ContextProviderError::DataContractsNotHeld {
+                contract_ids: vec![named],
+            })),
         };
-        let version = PlatformVersion::latest();
-        let failing = FailingContractProvider(no_contract_source);
-        for provider in [&NoDataContractProvider as &dyn ContextProvider, &failing] {
-            let result = with_proved_contract_lookup(provider, version, forged);
-            assert!(
-                matches!(result, Err(Error::InvalidSignature { .. })),
-                "{result:?}"
-            );
-        }
         let gap = with_proved_contract_lookup(&NoDataContractProvider, version, signed);
         assert!(
             matches!(&gap, Err(error) if is_contracts_not_held(error)),
             "{gap:?}"
         );
+        let failing = FailingContractProvider(no_contract_source);
         let failure = with_proved_contract_lookup(&failing, version, signed);
         assert!(
             matches!(

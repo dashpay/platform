@@ -2,13 +2,16 @@
 //! charters), and any data contract the context provider should hold to verify a proof.
 
 use crate::platform::{DataContract, Fetch, Identifier};
+use crate::sdk::MetadataArrival;
 use crate::{Error, Sdk};
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::version::ProtocolVersion;
-use rs_dapi_client::RequestSettings;
+use rs_dapi_client::{
+    Address, ExecutionError, ExecutionResponse, ExecutionResult, RequestSettings,
+};
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 impl Sdk {
     /// Fails unless the network runs `initial_protocol_version` or later, the version
@@ -86,11 +89,13 @@ impl Sdk {
     /// provider the data contracts the answer is verified with when it holds no copy of them.
     ///
     /// An answer that needs such a contract fails as
-    /// [`ContextProviderError::DataContractsNotHeld`], which bans no node and asks no other.
-    /// The contracts are then fetched and proved under `request_settings`, registered with the
-    /// provider ([`Sdk::held_or_fetched_data_contract`]), and `request` runs again. A contract
-    /// fetched already for this request is not fetched again: when the provider still does
-    /// not hold it, as one that keeps no contracts does not, the error is returned.
+    /// [`ContextProviderError::DataContractsNotHeld`], which bans no node and asks no other,
+    /// and `request` keeps it ([`UnreadAnswer`]). The contracts are then fetched and proved
+    /// under `request_settings`, registered with the provider
+    /// ([`Sdk::held_or_fetched_data_contract`]), and `request` runs again on the answer it
+    /// kept: no node is asked a second time. A contract fetched already for this request is
+    /// not fetched again: when the provider still does not hold it, as one that keeps no
+    /// contracts does not, the error is returned.
     ///
     /// `request` holds the request's own retries, so a failure to fetch a contract is not
     /// counted against the node that answered the request. A contract the network proves
@@ -111,10 +116,7 @@ impl Sdk {
                 Err(error) => error,
                 answer => return answer,
             };
-            let Error::ContextProviderError(ContextProviderError::DataContractsNotHeld {
-                contract_ids,
-            }) = &error
-            else {
+            let Some(contract_ids) = contracts_not_held(&error) else {
                 return Err(error);
             };
             let missing: Vec<Identifier> = contract_ids
@@ -140,6 +142,74 @@ impl Sdk {
                     })?;
             }
         }
+    }
+}
+
+/// The data contracts an answer could not be verified without, when that is how it failed.
+fn contracts_not_held(error: &Error) -> Option<&[Identifier]> {
+    match error {
+        Error::ContextProviderError(ContextProviderError::DataContractsNotHeld {
+            contract_ids,
+        }) => Some(contract_ids),
+        _ => None,
+    }
+}
+
+/// The answer a request could not verify for want of a data contract, kept so that the same
+/// answer is verified once the context provider holds the contract
+/// ([`Sdk::with_data_contracts_held`]).
+///
+/// Asking again would not do. Another node may answer, and the first one would never be judged
+/// for what it sent; and the answer of a wait can hold the state around the transition's block,
+/// which a node that did not watch for the transition cannot give later. The answer keeps the
+/// node that sent it, and is judged as fresh as it was when it arrived.
+pub(crate) struct UnreadAnswer<R>(Mutex<Option<(ExecutionResponse<R>, MetadataArrival)>>);
+
+impl<R> UnreadAnswer<R> {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// The answer kept, which is then kept no more, or the one `ask` gets, as it arrives.
+    pub(crate) async fn take_or_ask(
+        &self,
+        sdk: &Sdk,
+        ask: impl Future<Output = ExecutionResult<R, Error>>,
+    ) -> Result<(ExecutionResponse<R>, MetadataArrival), ExecutionError<Error>> {
+        if let Some(kept) = self.slot().take() {
+            return Ok(kept);
+        }
+        let response = ask.await?;
+        Ok((response, sdk.metadata_arrival()))
+    }
+
+    /// Keep `response`, which `address` sent and which arrived at `arrival`, when `error` says
+    /// that only data contracts the context provider does not hold kept it from being verified.
+    pub(crate) fn keep_if_unread(
+        &self,
+        error: &Error,
+        address: &Address,
+        response: &R,
+        arrival: MetadataArrival,
+    ) where
+        R: Clone,
+    {
+        if contracts_not_held(error).is_some() {
+            *self.slot() = Some((
+                ExecutionResponse {
+                    inner: response.clone(),
+                    address: address.clone(),
+                    // The attempt that got the answer counted them.
+                    retries: 0,
+                },
+                arrival,
+            ));
+        }
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Option<(ExecutionResponse<R>, MetadataArrival)>> {
+        // Nothing panics while the lock is held, and an answer is whole or absent.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
