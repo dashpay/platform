@@ -1224,24 +1224,47 @@ async fn should_complete_a_drain_whatever_used_its_lock() {
 }
 
 /// Whatever changed since a shield was priced, the place that signs refuses it: another version of
-/// the SDK, one of the network alone that a pinned SDK does not follow, a proof the price does not
-/// hold for, and less for the recipient than was confirmed.
+/// the SDK or of the network, which a pinned SDK does not follow, a proof the price does not hold
+/// for, and less for the recipient than was confirmed.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_sign_only_the_shield_that_was_priced_and_confirmed() {
     let latest = latest();
-    let pinned = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .with_version(PlatformVersion::get(latest - 1).unwrap())
-        .build()
-        .unwrap();
-    for (sdk, upgrades) in [
+    let pinned = || {
+        dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::get(latest - 1).unwrap())
+            .build()
+            .unwrap()
+    };
+    // The SDK, whether it moves too, the network's version at the price, and who moved from what.
+    for (sdk, refreshes, network, whose, from, to) in [
         (
             fixtures::sdk_behind_its_network(latest - 1, latest).await,
             true,
+            latest - 1,
+            "network",
+            latest - 1,
+            latest,
         ),
-        (pinned, false),
+        (pinned(), false, latest - 1, "network", latest - 1, latest),
+        (
+            pinned(),
+            false,
+            latest - 2,
+            "network",
+            latest - 2,
+            latest - 1,
+        ),
+        (
+            fixtures::sdk_behind_its_network(latest - 2, latest - 1).await,
+            true,
+            latest - 1,
+            "SDK",
+            latest - 2,
+            latest - 1,
+        ),
     ] {
-        sdk.mock_verified_protocol_version(latest - 1).unwrap();
+        sdk.mock_verified_protocol_version(network).unwrap();
         let fixture = Fixture::on(sdk.clone(), Arc::default()).await;
         fixture.instant_send_lock().await;
         let proof = fixture.proof().await;
@@ -1257,7 +1280,8 @@ async fn should_sign_only_the_shield_that_was_priced_and_confirmed() {
             )
         };
 
-        assert_eq!(sign(Unproved::default()).await, (Ok(()), vec![latest - 1]));
+        let (signed, signed_at) = sign(Unproved::default()).await;
+        assert_eq!((signed, signed_at.len()), (Ok(()), 1));
         for (bundles, reason) in [
             (
                 Unproved {
@@ -1279,15 +1303,18 @@ async fn should_sign_only_the_shield_that_was_priced_and_confirmed() {
             assert!(signed_at.is_empty());
         }
 
-        if upgrades {
-            assert_eq!(sdk.refresh_protocol_version().await.unwrap(), latest);
+        sdk.mock_verified_protocol_version(to).unwrap();
+        if refreshes {
+            assert_eq!(sdk.refresh_protocol_version().await.unwrap(), to);
         } else {
-            sdk.mock_verified_protocol_version(latest).unwrap();
             assert_eq!(sdk.protocol_version_number(), latest - 1);
         }
         let (refused, signed_at) = sign(Unproved::default()).await;
-        let moved = format!("protocol version moved from {} to {latest}", latest - 1);
-        assert!(refused.unwrap_err().contains(&moved));
+        let (refused, moved) = (
+            refused.unwrap_err(),
+            format!("the {whose}'s protocol version moved from {from} to {to} "),
+        );
+        assert!(refused.contains(&moved), "{refused}");
         assert!(signed_at.is_empty());
     }
 }
@@ -1343,6 +1370,35 @@ async fn should_send_no_shield_priced_for_the_version_before_an_upgrade() {
             AMOUNT - Credits::from(latest)
         );
     }
+}
+
+/// The network is upgraded after a node refused the first shield of a call for its proof, before the
+/// second one is signed. The first may have been sent, and nothing in the error denies it.
+#[tokio::test(start_paused = true)]
+async fn should_not_deny_an_earlier_send_when_a_further_attempt_is_refused() {
+    let latest = latest();
+    let sdk = fixtures::sdk_behind_its_network(latest - 1, latest).await;
+    sdk.mock_verified_protocol_version(latest - 1).unwrap();
+    let fixture = Fixture::on(sdk.clone(), Arc::default()).await;
+    let transaction = fixture.instant_send_lock().await;
+    fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+    let mut bundles = Unproved::default();
+
+    let (shielded, ()) = tokio::join!(fixture.shield(&mut bundles), async {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        sdk.mock_verified_protocol_version(latest).unwrap();
+        fixture
+            .chain_lock_after(Duration::from_secs(30), transaction)
+            .await;
+    });
+
+    let error = shielded.unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let error = error.to_string();
+    assert!(error.contains("this attempt was not sent"), "{error}");
+    assert!(!error.contains("nothing was"), "{error}");
+    assert_eq!(bundles.signed_at, [latest - 1]);
+    assert_eq!(fixture.wallet.pending_operation().attempts.len(), 1);
 }
 
 /// A lock that is final already is priced like any other: an SDK pinned to a version with another

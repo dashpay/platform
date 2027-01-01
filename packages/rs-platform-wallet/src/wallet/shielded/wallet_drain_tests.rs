@@ -2696,6 +2696,119 @@ async fn check_repriced_drain_resume(restart: bool) {
     }
 }
 
+/// The lock of a drain is final, and a resume asks for something else than the user confirmed.
+/// Whatever that is, its shield is held to the confirmed amount, and nothing is signed for less. A
+/// resume with no fillers pays that amount.
+#[tokio::test]
+async fn should_hold_a_final_lock_to_the_same_amount_whatever_a_resume_asks_for() {
+    const AMOUNT: u64 = 10_000_000;
+    let confirmed = PlatformWallet::solve_lock(
+        AMOUNT * CREDITS_PER_DUFF,
+        2,
+        &PlatformWallet::fallback_proof(),
+        None,
+        PlatformVersion::latest(),
+    )
+    .unwrap()
+    .amount;
+    let (mut fixture, keys) = drain_lock_fixture();
+    fixture.operation_id = None;
+    fixture.minimum_recipient_credits = Some(confirmed);
+    let own = OrchardAddress::from(keys[&0].default_address);
+    let other = orchard_address_fixture(0x56);
+    let (wallet, persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture_with(&fixture, keys, false).await;
+    let out_point = track_shield(
+        &wallet,
+        &persistence,
+        &fixture,
+        own,
+        AMOUNT,
+        AssetLockStatus::ChainLocked,
+        Some(OPERATION_ID),
+    )
+    .await
+    .out_point;
+    let coordinator = Arc::new(coordinator);
+    let reads = ScriptedReads::in_block(0, 100);
+    let resume = async |funding, recipient, surplus_output, fillers| {
+        Box::pin(wallet.shielded_fund_from_asset_lock_from(
+            &reads,
+            &coordinator,
+            funding,
+            vec![(recipient, None)],
+            &signer,
+            &CachedOrchardProver,
+            surplus_output,
+            fillers,
+            None,
+            Some(Duration::from_secs(1)),
+            None,
+        ))
+        .await
+    };
+    let by_out_point = || AssetLockFunding::FromExistingAssetLock {
+        out_point,
+        consume_invitation_voucher: false,
+    };
+    let by_operation = |minimum| AssetLockFunding::DrainWalletBalance {
+        account_index: 0,
+        operation: Arc::new(AssetLockOperationContext::new(OPERATION_ID)),
+        minimum_lock_duffs: None,
+        minimum_recipient_credits: minimum,
+    };
+    let surplus = Some(POST_QUANTUM_SURPLUS_OUTPUT);
+
+    for (funding, recipient, surplus_output, fillers) in [
+        (by_out_point(), own, None, 2),
+        (by_out_point(), own, None, 5),
+        (by_out_point(), own, surplus, 2),
+        (by_operation(None), own, None, 2),
+        (by_operation(Some(1)), own, None, 2),
+        (by_out_point(), other, None, 2),
+    ] {
+        if recipient != own {
+            // The row of a lock tracked before recipients were recorded names none.
+            let mut info = wallet.core().write_info().await.unwrap();
+            let lock = info.tracked_asset_locks.get_mut(&out_point).unwrap();
+            lock.shielded_recipient = None;
+        }
+        let error = resume(funding, recipient, surplus_output, fillers)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(out_point),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("less than the {confirmed} ")),
+            "{error}"
+        );
+        assert!(wallet.open_operations().is_empty());
+        assert_eq!(
+            live_status(&wallet, &out_point).await,
+            AssetLockStatus::ChainLocked
+        );
+    }
+
+    resume(by_operation(Some(1)), own, surplus, 0)
+        .await
+        .unwrap();
+    let paid: Vec<_> = wallet
+        .outbox()
+        .summaries(wallet.wallet_id())
+        .unwrap()
+        .iter()
+        .flat_map(|summary| wallet.stored_operation(summary.id).attempts)
+        .map(|attempt| attempt.transition().unwrap())
+        .collect();
+    assert_matches!(paid.as_slice(), [StateTransition::ShieldFromAssetLock(shield)]
+        if shield.value_balance() >= confirmed);
+}
+
 /// A drain whose lock is `ChainLocked`, for which Platform proves the state given; a read given no
 /// answer fails. Its Orchard proofs fail, so a resume that gets as far as proving says so.
 struct ResumableDrain {

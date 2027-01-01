@@ -102,13 +102,15 @@ async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
 }
 
 /// The place that signs holds the shield to what the user confirmed, and a lock that is final to what
-/// it can still pay where prices rose since.
+/// it can still pay where prices rose since. Neither moves with the fillers or the surplus address
+/// of the call.
 #[test]
 fn should_hold_a_shield_to_the_confirmed_minimum_as_far_as_its_lock_can_pay_it() {
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
     use dpp::tests::fixtures::{
         instant_asset_lock_is_lock_fixture, instant_asset_lock_proof_transaction_fixture,
     };
+    const LOCK: Credits = 5_000_000_000;
     let tx = instant_asset_lock_proof_transaction_fixture(None, None);
     let instant = AssetLockProof::Instant(InstantAssetLockProof::new(
         instant_asset_lock_is_lock_fixture(tx.txid()),
@@ -128,43 +130,48 @@ fn should_hold_a_shield_to_the_confirmed_minimum_as_far_as_its_lock_can_pay_it()
         .unwrap(),
     );
     let version = PlatformVersion::latest();
-    let previewed = PlatformWallet::solve_lock(
-        5_000_000_000,
-        2,
-        &PlatformWallet::fallback_proof(),
-        None,
-        version,
-    )
-    .unwrap()
-    .amount;
-    for (confirmed_minimum, instant_is_enough) in [
-        (None, true),
-        (Some(previewed), false),
-        (Some(previewed + 1_000_000_000), false),
-    ] {
-        let bundles = PricedBundles {
-            lock_value: 5_000_000_000,
-            dummy_outputs: 0,
-            wallet_drain: false,
-            confirmed_minimum,
-            surplus_output: None,
-            fresh_lock: false,
-            prove: |_: OutPoint,
-                    _: Credits,
-                    _: &'static PlatformVersion|
-             -> AbortOnDropHandle<
-                Result<ProvedShieldFromAssetLockBundle, ProtocolError>,
-            > { unreachable!("nothing is proved") },
-            begun: None,
-            ready: None,
-            path: DerivationPath::master(),
-            signer: &signer,
-        };
-        assert!(bundles.check_confirmed_minimum(&chain, version).is_ok());
-        assert_eq!(
-            bundles.check_confirmed_minimum(&instant, version).is_ok(),
-            instant_is_enough
-        );
+    let previewed =
+        PlatformWallet::solve_lock(LOCK, 2, &PlatformWallet::fallback_proof(), None, version)
+            .unwrap()
+            .amount;
+    for surplus_output in [None, Some(PlatformAddress::P2pqkh([7; 32]))] {
+        for (dummy_outputs, pays_enough) in [(0, true), (1, true), (2, false), (9, false)] {
+            for confirmed_minimum in [None, Some(previewed), Some(previewed + 1_000_000_000)] {
+                let bundles = PricedBundles {
+                    lock_value: LOCK,
+                    dummy_outputs,
+                    wallet_drain: false,
+                    confirmed_minimum,
+                    surplus_output,
+                    fresh_lock: false,
+                    prove: |_: OutPoint,
+                            _: Credits,
+                            _: &'static PlatformVersion|
+                     -> AbortOnDropHandle<
+                        Result<ProvedShieldFromAssetLockBundle, ProtocolError>,
+                    > { unreachable!("nothing is proved") },
+                    begun: None,
+                    ready: None,
+                    path: DerivationPath::master(),
+                    signer: &signer,
+                };
+                for (proof, passes) in [
+                    (&chain, confirmed_minimum.is_none() || pays_enough),
+                    (&instant, confirmed_minimum.is_none()),
+                ] {
+                    let checked = bundles.check_confirmed_minimum(proof, version);
+                    assert_eq!(checked.is_ok(), passes, "{dummy_outputs} fillers");
+                    if let Err(error) = checked {
+                        let error = error.to_string();
+                        assert!(
+                            error.contains(&format!("less than the {previewed} "))
+                                && error.contains("A resume with no fillers pays that much"),
+                            "{error}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

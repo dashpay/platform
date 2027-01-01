@@ -749,6 +749,23 @@ impl PlatformWallet {
         }
     }
 
+    /// The most a shield from a lock of `value` credits can pay at `version`: one with no fillers,
+    /// over a ChainLock proof.
+    ///
+    /// Takes nothing that a caller asks for. A shield is held to the minimum the user confirmed or,
+    /// where that is out of reach, to this. Worked out from the fillers or the address of a resume,
+    /// it would let the resume lower what its shield is held to.
+    fn most_a_lock_can_pay(value: Credits, version: &PlatformVersion) -> Credits {
+        Self::solve_lock(
+            value,
+            shield_from_asset_lock_num_actions(0),
+            &Self::fallback_proof(),
+            None,
+            version,
+        )
+        .map_or(0, |quote| quote.amount)
+    }
+
     /// The encoded amount shrinks as its byte charge grows. Solve within each
     /// bincode varint class so a boundary cannot make the price oscillate.
     pub(super) fn solve_lock(
@@ -1023,16 +1040,16 @@ where
             return Ok(());
         };
         // Prices can have risen since the user confirmed, and a lock that is final pays no more
-        // later. So no more is asked of it than the proof it was priced with leaves.
-        let attainable = self
-            .quote(&PlatformWallet::fallback_proof(), version)
-            .map_or(0, |quote| quote.amount);
-        let least = confirmed.min(attainable);
+        // later. So no more is asked of it than it can still pay.
+        let least = confirmed.min(PlatformWallet::most_a_lock_can_pay(
+            self.lock_value,
+            version,
+        ));
         let amount = self.quote(proof, version)?.amount;
         if amount < least {
             return Err(PlatformWalletError::ShieldedBuildError(format!(
-                "the shield would pay {amount} credits, less than the {least} it was confirmed \
-                 for; nothing was signed"
+                "the shield would pay {amount} credits, less than the {least} its asset lock is \
+                 held to; this attempt was not sent. A resume with no fillers pays that much"
             )));
         }
         Ok(())

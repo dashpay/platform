@@ -758,7 +758,7 @@ impl PlatformWallet {
         if bundles.needs_a_chain_lock_proof(proof, version) {
             return Err(PlatformWalletError::ShieldedBuildError(
                 "the shield was priced for the ChainLock proof of its asset lock, which it does \
-                 not have; nothing was signed. Resume the lock"
+                 not have; this attempt was not sent"
                     .into(),
             ));
         }
@@ -774,14 +774,16 @@ impl PlatformWallet {
     fn ensure_still_priced_at(&self, priced_at: PricedAt) -> WalletResult<()> {
         let version = self.sdk().version().protocol_version;
         let network = self.sdk().query_settings().verified_protocol_version;
-        if (version, network) == (priced_at.version.protocol_version, priced_at.network) {
+        let (whose, from, to) = if network != priced_at.network {
+            ("network", priced_at.network, network)
+        } else if version != priced_at.version.protocol_version {
+            ("SDK", priced_at.version.protocol_version, version)
+        } else {
             return Ok(());
-        }
+        };
         Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
-            "protocol version moved from {} to {} since the shield was priced; nothing was sent. \
-             Resume its asset lock to sign it at the new price",
-            priced_at.version.protocol_version,
-            version.max(network),
+            "the {whose}'s protocol version moved from {from} to {to} since the shield was priced; \
+             this attempt was not sent"
         ))))
     }
 
