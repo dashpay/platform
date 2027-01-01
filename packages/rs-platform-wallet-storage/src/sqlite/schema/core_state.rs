@@ -1392,11 +1392,15 @@ fn coin_from_row(
 
 /// A coin that the store has as spent, as [`load_state`] would return it unspent. `None` without a
 /// funded row, and while a sweep holds the coin for the transaction that took it.
+///
+/// `funding` is the stored record of the transaction that made the coin. As in [`load_state`], its
+/// height counts before the column, which can differ under Recovery.
 pub(super) fn spent_coin(
     conn: &Connection,
     wallet_id: &WalletId,
     network: dashcore::Network,
     outpoint: &dashcore::OutPoint,
+    funding: Option<&TransactionRecord>,
     outpoint_locks: &BTreeMap<dashcore::OutPoint, bool>,
 ) -> Result<Option<(Utxo, Option<OwningAccount>)>, WalletStorageError> {
     let mut stmt = conn.prepare_cached(
@@ -1413,9 +1417,17 @@ pub(super) fn spent_coin(
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    coin_from_row(conn, wallet_id, network, row, outpoint_locks, |_| {
-        height_column_u32("core_transactions.height", row.get(5)?)
-    })
+    coin_from_row(
+        conn,
+        wallet_id,
+        network,
+        row,
+        outpoint_locks,
+        |_| match funding {
+            Some(record) => Ok(record.block_info().map(|block| block.height())),
+            None => height_column_u32("core_transactions.height", row.get(5)?),
+        },
+    )
     .map(Some)
 }
 

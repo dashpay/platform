@@ -157,8 +157,15 @@ impl UnconfirmedSends {
         }
 
         for outpoint in come_back.into_iter().filter(|c| !stay_spent.contains(c)) {
-            let Some((coin, owner)) =
-                core_state::spent_coin(conn, wallet_id, network, &outpoint, &state.outpoint_locks)?
+            let funding = records.get(&outpoint.txid).copied();
+            let Some((coin, owner)) = core_state::spent_coin(
+                conn,
+                wallet_id,
+                network,
+                &outpoint,
+                funding,
+                &state.outpoint_locks,
+            )?
             else {
                 continue;
             };
@@ -200,15 +207,16 @@ impl UnconfirmedSends {
     }
 }
 
-/// When the store first had each transaction outside a block, oldest first. A row from before V037
-/// has no time and is not among them.
+/// When the store first had each transaction, oldest first. A row from before V037 has no time and is
+/// not among them. Whether a transaction is in a block is for its record to say: the height column
+/// can differ from it under Recovery.
 fn first_seen(
     conn: &Connection,
     wallet_id: &WalletId,
 ) -> Result<Vec<(Txid, u64)>, WalletStorageError> {
     let mut stmt = conn.prepare_cached(
         "SELECT length(txid), txid, first_seen FROM core_transactions \
-         WHERE wallet_id = ?1 AND height IS NULL AND first_seen IS NOT NULL \
+         WHERE wallet_id = ?1 AND first_seen IS NOT NULL \
          ORDER BY first_seen, rowid",
     )?;
     let mut rows = stmt.query(params![wallet_id.as_slice()])?;

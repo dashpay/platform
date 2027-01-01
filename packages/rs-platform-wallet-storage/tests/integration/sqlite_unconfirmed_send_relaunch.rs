@@ -8,6 +8,7 @@ use crate::sqlite_asset_lock_spend_relaunch::{
     asset_lock, change_of, child_lock, instant_lock, store_row, transaction, wait_for_row, App,
     Funded, COIN, CREDIT, FEE,
 };
+use crate::sqlite_dashpay_backfill_relaunch::open;
 
 use dashcore::{Address, Block, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
 use key_wallet::account::{AccountType, StandardAccountType};
@@ -15,9 +16,11 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
+use platform_wallet_storage::{LoadPolicy, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::{params, Connection};
 
 /// How long the shared rule applies a payment without an InstantSend lock again.
@@ -43,8 +46,8 @@ fn pay(coins: &[OutPoint], value: u64, change: Option<&Address>) -> Transaction 
 }
 
 /// Every stored row of the wallet's coins and transactions.
-fn rows_on_disk(app: &App) -> Vec<String> {
-    let conn = app.persister.lock_conn_for_test();
+fn rows_on_disk(persister: &SqlitePersister) -> Vec<String> {
+    let conn = persister.lock_conn_for_test();
     let mut all = Vec::new();
     for table in ["core_utxos", "core_transactions"] {
         let mut stmt = conn
@@ -138,12 +141,19 @@ impl App {
 
     /// The next two launches, each of which must show the same coins and balance and write nothing.
     async fn relaunch_twice_with(self, coins: &[OutPoint], balance: u64, case: &str) -> Self {
-        let mut app = self.relaunch().await;
-        let stored = rows_on_disk(&app);
+        let (path, wallet_id) = (self.path.clone(), self.wallet_id);
+        self.close().await;
+        // Before the first launch, so that a write of that one shows too.
+        let stored = rows_on_disk(&open(&path));
+        let mut app = Self::launch(&path, wallet_id).await;
         for launch in [1, 2] {
             assert_eq!(app.held().await, coins, "{case}: coins, launch {launch}");
             assert_eq!(app.balance().await, balance, "{case}: balance, {launch}");
-            assert_eq!(rows_on_disk(&app), stored, "{case}: store, {launch}");
+            assert_eq!(
+                rows_on_disk(&app.persister),
+                stored,
+                "{case}: store, {launch}"
+            );
             if launch == 1 {
                 app = app.relaunch().await;
             }
@@ -536,4 +546,53 @@ async fn should_not_give_back_a_coin_that_a_sweep_holds() {
 
     assert_eq!(app.sends_again(), []);
     app.close().await;
+}
+
+/// Under Recovery a record counts before the height column beside it. A payment whose column names a
+/// block is still not in one, and a coin is as confirmed as the record of what made it says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_read_the_records_and_not_the_height_columns_under_recovery() {
+    for (age, sent_again) in [(0, true), (TWO_WEEKS + 60, false)] {
+        let Funded {
+            app,
+            coins,
+            change,
+            _tmp,
+        } = Funded::with(1).await;
+        let payment = pay(&coins, COIN, Some(&change));
+        app.send(&payment).await;
+        app.age(&payment, age);
+        for (txid, height) in [(payment.txid(), Some(101)), (coins[0].txid, None)] {
+            let changed = app
+                .persister
+                .lock_conn_for_test()
+                .execute(
+                    "UPDATE core_transactions SET height = ?1 WHERE txid = ?2",
+                    params![height, AsRef::<[u8]>::as_ref(&txid)],
+                )
+                .expect("change the column");
+            assert_eq!(changed, 1);
+        }
+        let (path, wallet_id) = (app.path.clone(), app.wallet_id);
+        app.close().await;
+
+        let recovery = SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery);
+        let persister = SqlitePersister::open(recovery).expect("open under recovery");
+        let state = persister.load().expect("the store loads");
+
+        let wallet = &state.wallets[&wallet_id];
+        let sends: Vec<Txid> = wallet
+            .unconfirmed_outgoing_txs
+            .iter()
+            .map(Transaction::txid)
+            .collect();
+        assert_eq!(sends, Vec::from_iter(sent_again.then(|| payment.txid())));
+        let spent = wallet
+            .wallet_info
+            .utxos()
+            .into_iter()
+            .find(|coin| coin.outpoint == coins[0])
+            .expect("the coin of the payment comes back");
+        assert_eq!((spent.is_confirmed, spent.height), (true, 100), "{age}");
+    }
 }
