@@ -37,16 +37,23 @@ const SECONDS_BETWEEN_PASSES: u64 = 60;
 /// A send that goes to the network again.
 pub(super) struct Resend {
     transaction: Transaction,
-    /// When the store first had it, in Unix seconds, or `0` if that is not known.
-    first_seen: u64,
+    /// When its age starts, in Unix seconds.
+    since: u64,
     _watched: WatchedSend,
 }
 
 impl Resend {
+    /// `first_seen` is when the store first had it, in Unix seconds, or `0` if that is not known.
+    /// An unknown age starts now: a process can be suspended for weeks and go on, and it would
+    /// then still send a payment that has no age.
     pub(super) fn new(transaction: Transaction, first_seen: u64, watched: WatchedSend) -> Self {
+        let since = match first_seen {
+            0 => now_secs(),
+            known => known,
+        };
         Self {
             transaction,
-            first_seen,
+            since,
             _watched: watched,
         }
     }
@@ -89,7 +96,7 @@ impl PendingResends {
         let mut given_up = BTreeSet::new();
         self.sends().retain(|send| {
             let mut inputs = send.transaction.input.iter();
-            let too_old = is_past_replay_limit(send.first_seen, now);
+            let too_old = is_past_replay_limit(send.since, now);
             if !too_old && !inputs.any(|input| given_up.contains(&input.previous_output.txid)) {
                 return true;
             }
@@ -97,7 +104,7 @@ impl PendingResends {
             tracing::warn!(
                 wallet_id = %hex::encode(self.ledger.wallet_id()),
                 %txid,
-                first_seen = send.first_seen,
+                since = send.since,
                 "an unconfirmed send is too old to be sent again, or spends the change of one"
             );
             given_up.insert(txid);

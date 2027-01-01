@@ -146,7 +146,7 @@ async fn should_not_send_a_payment_that_became_too_old_while_it_waited() {
     for wallet in process.resends().queue().iter() {
         for send in wallet.sends().iter_mut() {
             if send.transaction.txid() == old.txid() {
-                send.first_seen = 1;
+                send.since = 1;
             }
         }
     }
@@ -159,6 +159,35 @@ async fn should_not_send_a_payment_that_became_too_old_while_it_waited() {
         process.has_recorded(&old.txid()).await,
         "the next load decides"
     );
+    process.end().await;
+}
+
+/// The load has no time for a payment the store has a record of, so its age starts there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_let_a_recorded_payment_wait_for_longer_than_it_is_replayed_for() {
+    const LIMIT: u64 = 14 * 24 * 60 * 60;
+    let phone = Phone::with_coins(&[10_000_000]).await;
+    let first = phone.launch([Answer::Unanswered]).await;
+    let payment = first.sign(1_000_000).await.unwrap();
+    let txid = payment.transaction().txid();
+    first.send(&payment).await.unwrap_err();
+    eventually("the record is stored", async || first.rows().is_empty()).await;
+    first.end().await;
+    let process = phone.process([]);
+    process.network.set_offline(true);
+    process.manager.load_from_persistor().await.unwrap();
+    let give_up = |now| {
+        for wallet in process.resends().queue().iter() {
+            wallet.give_up_too_old(now);
+        }
+        process.resends().waiting()
+    };
+
+    assert_eq!(give_up(now_secs() + LIMIT - 60), 1);
+    assert_eq!(give_up(now_secs() + LIMIT + 60), 0);
+
+    assert!(process.has_recorded(&txid).await, "the next load decides");
+    assert!(process.network.handed().is_empty());
     process.end().await;
 }
 
