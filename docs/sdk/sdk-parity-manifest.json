@@ -203,6 +203,7 @@
     "platform_wallet_top_up_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_topup_identity_with_existing_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
     "platform_wallet_acknowledge_unfinished_asset_lock": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
+    "platform_wallet_give_up_unsent_asset_lock": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "platform_wallet_refresh_unfinished_asset_locks": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "platform_wallet_asset_lock_stuck_reason": "packages/rs-platform-wallet-ffi/src/asset_lock/stuck_reason.rs",
     "platform_wallet_tracked_asset_locks_free": "packages/rs-platform-wallet-ffi/src/manager_diagnostics.rs",
@@ -496,18 +497,25 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": null
+          "reason": "KotlinExampleApp's Signed Core Payment developer screen (TEST_PLAN CORE-40) builds and signs a payment, then broadcasts or releases it, gives the reservation back when the screen is left and holds after a broadcast that may have gone out. Partial because it has not been run on a device."
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-40",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
@@ -571,6 +579,21 @@
           "id": "double_broadcast_is_a_stale_token_error",
           "command": "cargo test -p platform-wallet double_broadcast_is_a_stale_token_error",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/SignedCorePaymentViewModelTest.kt",
+          "id": "should hold the form after a broadcast that may have gone out",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "CORE-40",
+          "covers_restart": false
         }
       ]
     },
@@ -588,18 +611,25 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": null
+          "reason": "KotlinExampleApp's Signed Core Payment developer screen (TEST_PLAN CORE-40) offers the OP_RETURN text, the kept output order and the change to the first input, and copies the signed bytes. Partial because it has not been run on a device."
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-39",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "integration",
@@ -638,6 +668,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/BuildSignedPaymentMayaOptionsTest.kt",
           "id": "oversizeMemoFailsBeforeSelectionAndWalletSurvives",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/SignedCorePaymentViewModelTest.kt",
+          "id": "should ask for what the form says",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "CORE-40",
           "covers_restart": false
         }
       ]
@@ -1453,7 +1498,8 @@
         "platform_wallet_unfinished_asset_locks_free",
         "platform_wallet_refresh_unfinished_asset_locks",
         "platform_wallet_asset_lock_stuck_reason",
-        "platform_wallet_acknowledge_unfinished_asset_lock"
+        "platform_wallet_acknowledge_unfinished_asset_lock",
+        "platform_wallet_give_up_unsent_asset_lock"
       ],
       "required_persistence_capabilities": [
         "asset_lock_funding_indices",
@@ -1465,13 +1511,14 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "The example app lists the registration and top-up locks Rust returns as unfinished (platform_wallet_unfinished_asset_locks, after a refresh against Platform), Built ones and ones to load or assign an identity for among them, and resumes each as Rust's action says; it filters none itself, except the registrations it is running. A new Core-funded registration or top-up that Rust refuses beside such locks (code 132) shows a warning that names them, with a resume and a way to pay anyway (platform_wallet_acknowledge_unfinished_asset_lock). Rust sends a lock left Built or Broadcast by an earlier run and waits for its proof by itself after the wallet is loaded, and each row shows the reason it could not (platform_wallet_asset_lock_stuck_reason). Remaining gate: the interrupted runs across process death of ID-40 and ID-49 to ID-51, and ID-16, have not been recorded."
+          "reason": "The example app lists the registration and top-up locks Rust returns as unfinished (platform_wallet_unfinished_asset_locks, after a refresh against Platform), Built ones and ones to load or assign an identity for among them, and resumes each as Rust's action says; it filters none itself, except the registrations it is running. A new Core-funded registration or top-up that Rust refuses beside such locks (code 132) shows a warning that names them, with a resume and a way to pay anyway (platform_wallet_acknowledge_unfinished_asset_lock). Rust sends a lock left Built or Broadcast by an earlier run and waits for its proof by itself after the wallet is loaded, and each row shows the reason it could not (platform_wallet_asset_lock_stuck_reason). Remaining gate: the interrupted runs across process death of ID-40 and ID-49 to ID-51, and ID-16, have not been recorded.",
+          "caller": "platform_wallet_give_up_unsent_asset_lock: SwiftExampleApp, as Take Coins Back on a lock in its list of resumable registrations (UnfinishedAssetLocksList)."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. Rust sends a lock left Built or Broadcast by an earlier run by itself after the wallet is loaded, here too; the reason a lock is stuck (platform_wallet_asset_lock_stuck_reason) is not bridged. A new Core-funded registration or top-up refused beside unfinished locks (code 132) reaches Kotlin as an untyped error, and nothing calls platform_wallet_acknowledge_unfinished_asset_lock, so the app offers no way to pay anyway; it needs both before a release that contains the refusal. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
+          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. Rust sends a lock left Built or Broadcast by an earlier run by itself after the wallet is loaded, here too; the reason a lock is stuck (platform_wallet_asset_lock_stuck_reason) and the way to give up one that is too small to send (platform_wallet_give_up_unsent_asset_lock) are not bridged. A new Core-funded registration or top-up refused beside unfinished locks (code 132) reaches Kotlin as an untyped error, and nothing calls platform_wallet_acknowledge_unfinished_asset_lock, so the app offers no way to pay anyway; it needs both before a release that contains the refusal. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
         }
       },
       "verification": [
@@ -1767,13 +1814,13 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a snapshot conflicting with a row terminal (consumed or drain-completed) before the round skipped whole, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller as soon as the lock is built, as Kotlin does, with a post-return fallback and never twice), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. The example app resumes an interrupted top-up through the recorded recipient and assigns an unassigned lock behind an acknowledgement that it may already be spent (ID-49), but has no screen for the external top-up itself. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a snapshot conflicting with a row terminal (consumed or drain-completed) before the round skipped whole, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller as soon as the lock is built, as Kotlin does, with a post-return fallback and never twice), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. The example app resumes an interrupted top-up through the recorded recipient and assigns an unassigned lock behind an acknowledgement that it may already be spent (ID-49), and starts an external top-up from the Identities tab (TopUpExternalIdentityView, ID-25), not run on a simulator yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Room v23 keeps the identity-recipient sidecar next to the operation-UUID and shielded-recipient ones (32 bytes only, immutable, carried through upserts and onto consumed rows, assignment rounds refused on terminal rows, fail-closed loads) and the handler attests bit 18 (0x40000); JNI binds the external top-up, the recorded-recipient resume and the assignment, and TrackedAssetLock carries the recipient and the unassigned flag; assignment takes an explicit acknowledgement that the lock may already be spent. The Top Up from Core screen resumes through the recorded recipient and assigns unassigned locks behind that acknowledgement, but has no screen for the external top-up itself. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+          "reason": "Room v23 keeps the identity-recipient sidecar next to the operation-UUID and shielded-recipient ones (32 bytes only, immutable, carried through upserts and onto consumed rows, assignment rounds refused on terminal rows, fail-closed loads) and the handler attests bit 18 (0x40000); JNI binds the external top-up, the recorded-recipient resume and the assignment, and TrackedAssetLock carries the recipient and the unassigned flag; assignment takes an explicit acknowledgement that the lock may already be spent. The Top Up from Core screen resumes through the recorded recipient and assigns unassigned locks behind that acknowledgement, and the Top Up Another Identity screen makes the external top-up, with an optional limit on the Core fee, and resumes the lock a failure holds (TEST_PLAN ID-25). Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         }
       },
       "verification": [
@@ -1872,6 +1919,28 @@
           "id": "should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
           "command": "cargo test -p platform-wallet-storage --test integration should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
           "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-25",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/credits/PaymentFormViewModelTest.kt",
+          "id": "should run only the resume of the lock a failed payment holds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-25",
+          "covers_restart": false
         }
       ]
     },
@@ -1896,7 +1965,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "SwiftData keeps the opaque recipient record on PersistentAssetLock.platformAddressRecipients (written with its row in the atomic changeset, never changed, carried through later snapshots, fail-closed loads) and the handler attests bit 19; ManagedPlatformWallet binds the recipients read, ManagedPlatformAddressWallet the recorded-recipients resume, and both tracked-lock lists flag such a lock. The example app lists an unfinished payment to someone else apart from the wallet's own top-ups and resumes it only to the recorded recipients, shown before submit; it has no form that starts one. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
+          "reason": "SwiftData keeps the opaque recipient record on PersistentAssetLock.platformAddressRecipients (written with its row in the atomic changeset, never changed, carried through later snapshots, fail-closed loads) and the handler attests bit 19; ManagedPlatformWallet binds the recipients read, ManagedPlatformAddressWallet the recorded-recipients resume, and both tracked-lock lists flag such a lock. The example app lists an unfinished payment to someone else apart from the wallet's own top-ups and resumes it only to the recorded recipients, shown before submit; Top Up from Core starts one (ADDR-20), not run on a simulator yet. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
         },
         "kotlin": {
           "sdk": "partial",
@@ -2017,6 +2086,13 @@
           "id": "should_preserve_platform_address_recipients_and_reject_a_change",
           "command": "cargo test -p platform-wallet-storage --test integration should_preserve_platform_address_recipients_and_reject_a_change",
           "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ADDR-20",
+          "covers_restart": false
         }
       ]
     },
@@ -2291,9 +2367,9 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
-          "id": "a_child_sharing_its_parents_second_is_replayed_after_it",
-          "command": "cargo test -p platform-wallet-ffi --lib a_child_sharing_its_parents_second_is_replayed_after_it",
+          "file": "packages/rs-platform-wallet/src/changeset/client_wallet_start_state.rs",
+          "id": "should_order_a_reversed_chain_parents_first",
+          "command": "cargo test -p platform-wallet --lib should_order_a_reversed_chain_parents_first",
           "covers_restart": false
         },
         {
@@ -2386,9 +2462,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Sdk.dpns.contestFundToJoin(name) bridges dash_sdk_dpns_get_contest_fund_to_join through one JNI export (DpnsContestsNative, rs-unified-sdk-jni/src/dpns_contests.rs) and decodes its {\"contestFund\": credits|null} payload as Swift's decodeContestFundToJoin does, refusing a payload without the key and a fund beyond a Long (unit-tested); the JNI refusals are covered only by the instrumented FfiSmokeTest. KotlinExampleApp shows no fund before a registration yet."
+          "reason": "Sdk.dpns.contestFundToJoin(name) bridges dash_sdk_dpns_get_contest_fund_to_join through one JNI export (DpnsContestsNative, rs-unified-sdk-jni/src/dpns_contests.rs) and decodes its {\"contestFund\": credits|null} payload as Swift's decodeContestFundToJoin does, refusing a payload without the key and a fund beyond a Long (unit-tested); the JNI refusals are covered only by the instrumented FfiSmokeTest. KotlinExampleApp's Register Name screen shows the fund, keeps Register off until it is shown and states it as maxContestFund (TEST_PLAN DPNS-14). Partial because it has not been run on a device."
         }
       },
       "verification": [
@@ -2469,6 +2545,21 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/DpnsContestCodecTest.kt",
           "id": "shouldRefuseAContestFundPayloadWithoutTheKeyOrOfAnotherShape",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/identity/RegisterNameAvailabilityTest.kt",
+          "id": "should register a contested name only with the fund shown for it",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DPNS-14",
           "covers_restart": false
         }
       ]
@@ -3007,9 +3098,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "IdentityCredits.topUpIdentityFromAddresses bridges the export through JNI; the example app has no screen that pays to someone else's identity."
+          "reason": "IdentityCredits.topUpIdentityFromAddresses bridges the export through JNI; KotlinExampleApp's Top Up Another Identity screen pays someone else's identity from a Platform account through topUpIdentityFromAccountAddresses, which lets Rust choose the inputs (TEST_PLAN ID-51); nothing in the app calls the form that takes the inputs. Partial because it has not been run on a device."
         }
       },
       "verification": [
@@ -3027,6 +3118,21 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/credits/IdentityAddressTopUpTest.kt",
           "id": "top up of any identity marshals to its own bridge and returns its balance",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/credits/ExternalTopUpTest.kt",
+          "id": "should read the id as base58 or hex and the amount in the source's unit",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-51",
           "covers_restart": false
         }
       ]
@@ -4954,15 +5060,15 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest, the selected notes' nullifiers) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp does not plan its shielded spends."
+          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest, the selected notes' nullifiers) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp plans every transfer, unshield and withdrawal of its Send form, shows the exact fee, total and note count, and spends only against that plan (SendViewModelSpendPlanTests); it plans the move of a private balance and a tip too. It is partial because the identity top-up from the pool still shows the minimum fee and passes no plan."
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, Core fee rate, amount, recipient amount, exact fee, total input and debited, note count, digest copied in and out; not the selected notes' nullifiers, which only Swift's plan carries) for ShieldedSpendAmount.Exact or SweepAll, shieldedPlanWithdrawal plans a withdrawal priced for its Core address's script (the generic planner assumes P2PKH) through the plan_withdrawal export as Swift's does, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, as Swift's do, whose digest goes through FundingNative to the _with_plan export, beside their unchanged original signatures; a zero amount or withdrawal rate on a plan spend is left to Rust. Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to ShieldedSpendTooManyNotes, code 79 to ShieldedWithdrawalAmountOutOfRange and code 81 to NetworkProtocolVersionUnsupported (DashSdkErrorTest pins). A plan is read-only, so there is nothing to resume after a restart. KotlinExampleApp does not plan its shielded spends, like SwiftExampleApp."
+          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, Core fee rate, amount, recipient amount, exact fee, total input and debited, note count, digest copied in and out; not the selected notes' nullifiers, which only Swift's plan carries) for ShieldedSpendAmount.Exact or SweepAll, shieldedPlanWithdrawal plans a withdrawal priced for its Core address's script (the generic planner assumes P2PKH) through the plan_withdrawal export as Swift's does, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, as Swift's do, whose digest goes through FundingNative to the _with_plan export, beside their unchanged original signatures; a zero amount or withdrawal rate on a plan spend is left to Rust. Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to ShieldedSpendTooManyNotes, code 79 to ShieldedWithdrawalAmountOutOfRange and code 81 to NetworkProtocolVersionUnsupported (DashSdkErrorTest pins). A plan is read-only, so there is nothing to resume after a restart. KotlinExampleApp plans the shielded spends of the Send flow, the shielded top-up and a tip, shows the exact fee and spends that plan only (TEST_PLAN SH-36). Partial because it has not been run on a device."
         }
       },
       "verification": [
@@ -5068,6 +5174,28 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
           "id": "shouldForwardTheWalletIdToTheWithdrawalPlanWalletSlot",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-36",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/shielded/ShieldedPlanStateTest.kt",
+          "id": "should offer a plan for its own request only",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-36",
           "covers_restart": false
         }
       ]
@@ -5259,9 +5387,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.contractFeeClaimEligibility and claimContractFees (wallet/ManagedPlatformWalletContractFeeClaims.kt) bridge the two FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a claim's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live claim is recorded. No KotlinExampleApp control yet: port the SwiftExampleApp ContractFeePotsSection, reusing its contractModeration.feePots.* accessibility identifiers as testTags."
+          "reason": "ManagedPlatformWallet.contractFeeClaimEligibility and claimContractFees (wallet/ManagedPlatformWalletContractFeeClaims.kt) bridge the two FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a claim's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live claim is recorded. KotlinExampleApp's Fee Pots section claims a pot as any identity Rust names for it (ContractFeePotsSection, TEST_PLAN DC-12)."
         }
       },
       "verification": [
@@ -5326,6 +5454,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
           "id": "shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/contracts/moderation/ContractModerationOffersTest.kt",
+          "id": "should list who may claim each pot and what a fee share holding is owed",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContractModerationOffersTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DC-12",
           "covers_restart": false
         }
       ]
@@ -5431,9 +5574,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.contractModerationOffer, moderateContractUser, deleteContractDocument, restoreContractDocument, changeContractDocumentFields, proposeSettledContractDocumentDeletion and approveContractTeamAction (wallet/ManagedPlatformWalletContractModeration.kt) bridge the seven FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a write's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live moderation is recorded. No KotlinExampleApp control yet: port the SwiftExampleApp ContractModeration views (ContractModerationOfferStore, ContractUserModerationSheet, ContractDocumentModerationView, the restore and approve controls), reusing their accessibility identifiers as testTags."
+          "reason": "ManagedPlatformWallet.contractModerationOffer, moderateContractUser, deleteContractDocument, restoreContractDocument, changeContractDocumentFields, proposeSettledContractDocumentDeletion and approveContractTeamAction (wallet/ManagedPlatformWalletContractModeration.kt) bridge the seven FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a write's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live moderation is recorded. KotlinExampleApp's moderation hub moderates identities and documents, restores a document it deleted and approves team actions, each offered only to the identities Rust names (ContractModerationWrites.kt, ContractModerationOffers.kt, TEST_PLAN DC-11)."
         }
       },
       "verification": [
@@ -5498,6 +5641,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
           "id": "shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/contracts/moderation/ContractModerationWritesTest.kt",
+          "id": "should send nothing more from a place whose request may have gone through until it is released",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContractModerationWritesTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DC-11",
           "covers_restart": false
         }
       ]
@@ -5790,7 +5948,7 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
@@ -5802,6 +5960,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-46",
+          "covers_restart": false
+        },
         {
           "host": "shared",
           "kind": "unit",
@@ -6169,9 +6334,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote (PlatformWalletManagerMasternodeVote.kt, port of the Swift file of the same name) bridges platform_wallet_manager_masternode_cast_contested_resource_vote through one JNI export (MasternodeVoteNative, rs-unified-sdk-jni/src/masternode_vote.rs) with the manager's mnemonic resolver, so no voting private key reaches Kotlin; a choice outside a byte or a key index hint outside a u32 is refused at the JNI boundary. Partial: the JNI refusals are covered only by the instrumented FfiSmokeTest (shouldBindTheDpnsContestSymbolsAndRejectInvalidInput), no JVM test can reach the call, and no gate casts such a vote. KotlinExampleApp has no control for it yet; port the SwiftExampleApp WalletMasternodeVoteSheet, reusing its walletMasternodeVote.* identifiers."
+          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote (PlatformWalletManagerMasternodeVote.kt, port of the Swift file of the same name) bridges platform_wallet_manager_masternode_cast_contested_resource_vote through one JNI export (MasternodeVoteNative, rs-unified-sdk-jni/src/masternode_vote.rs) with the manager's mnemonic resolver, so no voting private key reaches Kotlin; a choice outside a byte or a key index hint outside a u32 is refused at the JNI boundary. Partial: the JNI refusals are covered only by the instrumented FfiSmokeTest (shouldBindTheDpnsContestSymbolsAndRejectInvalidInput), no JVM test can reach the call, and no gate casts such a vote. KotlinExampleApp's WalletMasternodeVoteDialog casts it from the contest screen (TEST_PLAN VOTE-28), as the SwiftExampleApp WalletMasternodeVoteSheet does, and holds after an outcome that is not known until the person releases it; it has not been run on a device."
         }
       },
       "verification": [
@@ -6196,6 +6361,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
           "id": "shouldBindTheDpnsContestSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/voting/HeldVoteViewModelTest.kt",
+          "id": "should hold a vote that may have been recorded until the person releases it",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "VOTE-28",
           "covers_restart": false
         }
       ]
@@ -6696,7 +6876,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "ManagedPlatformWallet's P2PQKH calls (ManagedPlatformWalletP2pqkh.kt: p2pqkhAddresses, p2pqkhBalance, p2pqkhAddressesAwaitingStorage, p2pqkhReceiveAddress, p2pqkhAddressesToDerive, deriveP2pqkhAddresses, refreshP2pqkhAddresses) copy what Rust returns through rs-unified-sdk-jni platform_address_p2pqkh.rs. The storage is off unless the host asks for it (PlatformWalletManager or WalletManagerStore with storesP2pqkhAddresses = true); KotlinExampleApp does. That declares PLATFORM_P2PQKH_ADDRESSES and stores the rows in Room (platform_p2pqkh_addresses, schema 24) through onPersistP2pqkhAddresses and onLoadWalletP2pqkhAddresses. The store's rules and its load are unit-tested; no device run of the bindings, of a native restore of the addresses, or of a protocol version 16 network is recorded, PostQuantumAddressesScreen and the Receive sheet (TEST_PLAN ADDR-13, ADDR-06) included."
+          "reason": "ManagedPlatformWallet's P2PQKH calls (ManagedPlatformWalletP2pqkh.kt: p2pqkhAddresses, p2pqkhAddressForms, p2pqkhBalance, p2pqkhAddressesAwaitingStorage, p2pqkhReceiveAddress, p2pqkhAddressesToDerive, deriveP2pqkhAddresses, refreshP2pqkhAddresses) copy what Rust returns through rs-unified-sdk-jni platform_address_p2pqkh.rs. The storage is off unless the host asks for it (PlatformWalletManager or WalletManagerStore with storesP2pqkhAddresses = true); KotlinExampleApp does. That declares PLATFORM_P2PQKH_ADDRESSES and stores the rows in Room (platform_p2pqkh_addresses, schema 24) through onPersistP2pqkhAddresses and onLoadWalletP2pqkhAddresses. The store's rules and its load are unit-tested; no device run of the bindings, of a native restore of the addresses, or of a protocol version 16 network is recorded, PostQuantumAddressesScreen and the Receive sheet (TEST_PLAN ADDR-13, ADDR-06) included."
         }
       },
       "verification": [
@@ -7291,9 +7471,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.preflightWithdrawal(accountIndex, amountCredits, coreFeePerByte) and withdrawCredits(coreAddress, amountCredits, coreFeePerByte, signerHandle, accountIndex) (ManagedPlatformWalletAmounts.kt) wrap the two FFI entry points through rs-unified-sdk-jni platform_address_amounts.rs, and code 92 maps to DashSdkError.PlatformWallet.WithdrawalAmountOutOfRange. Partial because the binding has no recorded device run and no withdrawal of a requested amount has been run against a network. KotlinExampleApp has no amount field yet; port it from the SwiftExampleApp WithdrawPlatformAddressView, reusing its withdrawPlatform.* accessibility identifiers as testTags."
+          "reason": "ManagedPlatformWallet.preflightWithdrawal(accountIndex, amountCredits, coreFeePerByte) and withdrawCredits(coreAddress, amountCredits, coreFeePerByte, signerHandle, accountIndex) (ManagedPlatformWalletAmounts.kt) wrap the two FFI entry points through rs-unified-sdk-jni platform_address_amounts.rs, and code 92 maps to DashSdkError.PlatformWallet.WithdrawalAmountOutOfRange. Partial because the binding has no recorded device run and no withdrawal of a requested amount has been run against a network. KotlinExampleApp's WithdrawPlatformAddressScreen has the amount field and shows the fee, the number of addresses and the range Rust reports (TEST_PLAN ADDR-05), through the calls that count the post-quantum addresses too (addresses.own_p2pqkh_spend)."
         }
       },
       "verification": [
@@ -7351,6 +7531,21 @@
           "id": "shouldBindThePlatformAddressAmountSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/credits/PlannedWithdrawalTest.kt",
+          "id": "should ask again when the fee of an amount changed or it is refused",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ADDR-05",
+          "covers_restart": false
         }
       ]
     },
@@ -7375,7 +7570,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedShieldFromIdentity, shieldedIdentityDebitRecoveryRecords and abandonShieldedIdentityDebit bridge the FFI through JNI (FfiSmokeTest and ShieldedIdentityFlowsFfiTest bind them); code 58 maps to IdentityBalanceUnavailable. KotlinExampleApp's Send flow offers Send From > Identity for the wallet's own shielded address, runs the shield on an application-scoped coordinator so a rotation or tab switch can neither drop its outcome nor start a second one, reports a returned shield as submitted and one that may have gone through as not confirmed, and Shielded Activity lists In-Progress Identity Shields, read from Rust on open, on resume and after each shielded sync of the wallet, with Check Now and Stop Retrying after the warning (TEST_PLAN SH-21, SH-23; ShieldedIdentityFlowsTest). Unlike Swift the Send button does not compare amount plus fee with the identity's local balance; the wallet refuses a shortfall against the proved balance before saving anything. Partial because no emulator, network or process-death run is recorded; the records live only in Rust's store, whose reopen is covered by the shared test."
+          "reason": "PlatformWalletManager.shieldedShieldFromIdentity, shieldedIdentityDebitRecoveryRecords and abandonShieldedIdentityDebit bridge the FFI through JNI (FfiSmokeTest and ShieldedIdentityFlowsFfiTest bind them); code 58 maps to IdentityBalanceUnavailable. KotlinExampleApp's Send flow offers Send From > Identity for the wallet's own shielded address, runs the shield on an application-scoped coordinator so a rotation or tab switch can neither drop its outcome nor start a second one, reports a returned shield as submitted and one that may have gone through as not confirmed, and the shield is a pending operation (wallet.pending_operations) listed under Pending Operations until its outcome is proved. Shielded Activity still lists the records an older build left as In-Progress Identity Shields, read from Rust on open, on resume and after each shielded sync of the wallet, with Check Now and Stop Retrying after the warning (TEST_PLAN SH-21, SH-23; ShieldedIdentityFlowsTest). Unlike Swift the Send button does not compare amount plus fee with the identity's local balance; the wallet refuses a shortfall against the proved balance before saving anything. Partial because no emulator, network or process-death run is recorded; the records live only in Rust's store, whose reopen is covered by the shared test."
         }
       },
       "verification": [
@@ -9443,7 +9638,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip and shieldedIdentityBalance (PlatformWalletManagerShieldedTips.swift) marshal the four exports other than the plan-bound send (the review takes the paying source as the send does: tip baselines and holds are kept per paying identity or account) and decode the review and balance blobs, unit-tested in ShieldedTipDecodingTests; an overload of sendShieldedTip taking an explicit plan: (a ShieldedSpendPlan from shieldedPlanSpend) sends through platform_wallet_manager_send_shielded_tip_with_plan beside the unchanged original, its digest length checked before the FFI (ShieldedSpendPlanTests); SwiftExampleApp does not send a tip against a plan; the wallet decides the amount, the recipient, its change and every refusal. SwiftExampleApp tips a contact from its detail screen (the username this device knows for it) and any username from the own profile's Shielded tips section (ShieldedTipSheet): the amount parsed by the wallet, an optional memo, a review showing the recipient identity and address, the change (a changed recipient as a warning with the previous one; maybePaid, an earlier tip from this identity to the same recipient that may have been paid, as a warning with its recipient) and an unresolved earlier payment (Send off, with a caution that it may pay the recipient and a shielded sync), then a send from .identity of the acting identity; a tip from a contact passes the contact's identity id to the review and the send, and a name that now belongs to another identity (86) is refused with an explanation that a tip to the new owner starts from the name; sends that may have gone through (18, 20) or met an unresolved earlier payment (85) are never offered again and offer only a shielded sync, since the app cannot tell what became of that payment, and every other error, the typed refusals of a missing name (95), a missing shielded address (96) and a recipient that changed since the review (97) among them, reads not sent with the wallet's message. The paying identity's balance shows unverified (with Prepare through prepareShieldedIdentityAddress), unavailable and available; a busy store (shieldedBalanceBusy, code 87) keeps the last balance with a busy note and reads again every 2 seconds, every other read error (walletOperation included) shows as a failure without a retry, and only the latest read applies. ShieldedTipFlowTests pin that mapping with closures in place of the native calls. The app is partial and restart is required because none of TEST_PLAN DP-33 to DP-38 has been driven on a simulator: the unresolved tip that survives a relaunch (DP-35) is read from the wallet's saved payment, which only the Rust tests exercise, and the app keeps no record of its own."
+          "reason": "PlatformWalletManager.parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip and shieldedIdentityBalance (PlatformWalletManagerShieldedTips.swift) marshal the four exports other than the plan-bound send (the review takes the paying source as the send does: tip baselines and holds are kept per paying identity or account) and decode the review and balance blobs, unit-tested in ShieldedTipDecodingTests; an overload of sendShieldedTip taking an explicit plan: (a ShieldedSpendPlan from shieldedPlanSpend) sends through platform_wallet_manager_send_shielded_tip_with_plan beside the unchanged original, its digest length checked before the FFI (ShieldedSpendPlanTests); SwiftExampleApp plans the reviewed amount and sends the tip against that plan, or without one where the wallet could not make it (DP-54); the wallet decides the amount, the recipient, its change and every refusal. SwiftExampleApp tips a contact from its detail screen (the username this device knows for it) and any username from the own profile's Shielded tips section (ShieldedTipSheet): the amount parsed by the wallet, an optional memo, a review showing the recipient identity and address, the change (a changed recipient as a warning with the previous one; maybePaid, an earlier tip from this identity to the same recipient that may have been paid, as a warning with its recipient) and an unresolved earlier payment (Send off, with a caution that it may pay the recipient and a shielded sync), then a send from .identity of the acting identity; a tip from a contact passes the contact's identity id to the review and the send, and a name that now belongs to another identity (86) is refused with an explanation that a tip to the new owner starts from the name; sends that may have gone through (18, 20) or met an unresolved earlier payment (85) are never offered again and offer only a shielded sync, since the app cannot tell what became of that payment, and every other error, the typed refusals of a missing name (95), a missing shielded address (96) and a recipient that changed since the review (97) among them, reads not sent with the wallet's message. The paying identity's balance shows unverified (with Prepare through prepareShieldedIdentityAddress), unavailable and available; a busy store (shieldedBalanceBusy, code 87) keeps the last balance with a busy note and reads again every 2 seconds, every other read error (walletOperation included) shows as a failure without a retry, and only the latest read applies. ShieldedTipFlowTests pin that mapping with closures in place of the native calls. The app is partial and restart is required because none of TEST_PLAN DP-33 to DP-38 has been driven on a simulator: the unresolved tip that survives a relaunch (DP-35) is read from the wallet's saved payment, which only the Rust tests exercise, and the app keeps no record of its own."
         },
         "kotlin": {
           "sdk": "supported",
@@ -9884,6 +10079,13 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "DP-35",
           "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-54",
+          "covers_restart": false
         }
       ]
     },
@@ -10075,15 +10277,15 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedShieldFromIdentityToRecipient bridges the export; the example app has no screen that pays an identity's credits to another wallet's shielded address."
+          "reason": null
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedShieldFromIdentityToRecipient bridges the export through FundingNative.shieldedShieldFromIdentityToRecipient; the example app has no screen that pays an identity's credits to another wallet's shielded address."
+          "reason": "PlatformWalletManager.shieldedShieldFromIdentityToRecipient bridges the export through FundingNative.shieldedShieldFromIdentityToRecipient; KotlinExampleApp's Send flow pays an identity's credits to another wallet's shielded address (TEST_PLAN SH-35). Partial because it has not been run on a device."
         }
       },
       "verification": [
@@ -10101,6 +10303,28 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldFromIdentityToRecipientBindingTest.kt",
           "id": "shouldReachTheFfiInvalidHandlePathForWellFormedCalls",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-35",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/ShieldRecipientTest.kt",
+          "id": "should send only what the form showed at the tap",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-35",
           "covers_restart": false
         }
       ]
@@ -10392,9 +10616,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.masternodeProTxHashes(votingKeyId) (PlatformWalletManagerMasternodes.kt) wraps WalletManagerNative.masternodesByVotingKey and splits the proTxHashes, a port of Swift's masternodeProTxHashes. Partial because no device run of the binding is recorded; KotlinExampleApp has no control for it."
+          "reason": "PlatformWalletManager.masternodeProTxHashes(votingKeyId) (PlatformWalletManagerMasternodes.kt) wraps WalletManagerNative.masternodesByVotingKey and splits the proTxHashes, a port of Swift's masternodeProTxHashes. Partial because no device run of the binding is recorded; KotlinExampleApp's WalletMasternodeDetailScreen has the control (TEST_PLAN CORE-25), not run on a device either."
         }
       },
       "verification": [
@@ -10427,6 +10651,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
           "id": "shouldBindTheMasternodeSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/WalletMasternodeDetailViewModelTest.kt",
+          "id": "should show no count after a failed voting key lookup",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "CORE-25",
           "covers_restart": false
         }
       ]
@@ -10768,16 +11007,23 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. SDK.emergencySwitches returns an EmergencySwitchSnapshot: the height, time and protocol version of the block that answered, and the switches of that version (rs-sdk Sdk::emergency_switch_snapshot), each paused or off as rs-dpp's EmergencySwitchStatus::effect_at decides at that block's time. The decoding tests pass; no test reads the switches from a network or casts a vote. SwiftExampleApp's Emergency Switches screen (EmergencySwitchesView.swift, from Platform Queries, Voting & Contested Resources) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and names the block the list describes, also while a refresh runs; its wording is unit-tested (EmergencySwitchPresentationTests, TEST_PLAN VOTE-13) and it has not been run against a network at protocol version 16. The app neither lists a switch's flips nor casts a vote. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. SDK.emergencySwitches returns an EmergencySwitchSnapshot: the height, time and protocol version of the block that answered, and the switches of that version (rs-sdk Sdk::emergency_switch_snapshot), each paused or off as rs-dpp's EmergencySwitchStatus::effect_at decides at that block's time. The decoding tests pass; no test reads the switches from a network or casts a vote. SwiftExampleApp's Emergency Switches screen (EmergencySwitchesView.swift, from Platform Queries, Voting & Contested Resources) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and names the block the list describes, also while a refresh runs; its wording is unit-tested (EmergencySwitchPresentationTests, TEST_PLAN VOTE-13) and it has not been run against a network at protocol version 16. A row opens the switch's flips and an evonode's vote on it (EmergencySwitchVoteView, TEST_PLAN VOTE-27); no vote has been cast from it yet. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Sdk.emergencySwitches (EmergencySwitches.kt) wraps the reads and the vote through rs-unified-sdk-jni's EmergencySwitchesNative, one JNI export per FFI function, and decodes the FFI's JSON one to one: snapshot() returns the protocol version, height and time of the block that answered and every switch that exists at that protocol version (the switches of the newest version the SDK knows when the network's is newer), including whether each is paused, which Rust decides for that block. The SDK compiles with them and their JVM decoding tests pass, but the native library was not rebuilt with the new exports and no device test checks the symbols or casts a vote, so the JNI path itself is unexercised. KotlinExampleApp's Emergency Switches screen (EmergencySwitchesScreen.kt, the port of EmergencySwitchesView.swift, from the Platform Queries list) lists every switch the snapshot holds with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and shows the block the read describes, kept on screen with the list while a refresh runs; its load states and wording are JVM-tested (EmergencySwitchesViewModelTest, TEST_PLAN VOTE-23) and it has not been run on a device. The app neither lists a switch's flips nor casts a vote. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+          "reason": "Sdk.emergencySwitches (EmergencySwitches.kt) wraps the reads and the vote through rs-unified-sdk-jni's EmergencySwitchesNative, one JNI export per FFI function, and decodes the FFI's JSON one to one: snapshot() returns the protocol version, height and time of the block that answered and every switch that exists at that protocol version (the switches of the newest version the SDK knows when the network's is newer), including whether each is paused, which Rust decides for that block. The SDK compiles with them and their JVM decoding tests pass, but the native library was not rebuilt with the new exports and no device test checks the symbols or casts a vote, so the JNI path itself is unexercised. KotlinExampleApp's Emergency Switches screen (EmergencySwitchesScreen.kt, the port of EmergencySwitchesView.swift, from the Platform Queries list) lists every switch the snapshot holds with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and shows the block the read describes, kept on screen with the list while a refresh runs; its load states and wording are JVM-tested (EmergencySwitchesViewModelTest, TEST_PLAN VOTE-23) and it has not been run on a device. EmergencySwitchVoteScreen, reached from it, lists the evonodes that flipped a switch and casts an evonode's vote with its stored voting key, each vote confirmed with its effect first (TEST_PLAN VOTE-27); no vote has been cast with it. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "VOTE-27",
+          "covers_restart": false
+        },
         {
           "host": "shared",
           "kind": "unit",
@@ -10960,6 +11206,21 @@
           "id": "shouldWordTheBlockTheSnapshotDescribes",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*EmergencySwitchesViewModelTest'",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/voting/EmergencySwitchVoteViewModelTest.kt",
+          "id": "should page after the last flip shown",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "VOTE-27",
+          "covers_restart": false
         }
       ]
     },
@@ -10983,9 +11244,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.syncPlatformAddressNow, isPlatformAddressSyncing and lastPlatformAddressSyncUnixSeconds wrap the FFI entry points through JNI (rs-unified-sdk-jni wallet_manager.rs). KotlinExampleApp's manual sync (PlatformBalanceSyncService.manualSync) still calls startPlatformAddressSync, because it is also what restarts a stopped loop; Swift's performSync runs one pass instead."
+          "reason": "PlatformWalletManager.syncPlatformAddressNow, isPlatformAddressSyncing and lastPlatformAddressSyncUnixSeconds wrap the FFI entry points through JNI (rs-unified-sdk-jni wallet_manager.rs). KotlinExampleApp's manual sync (PlatformBalanceSyncService.manualSync) still calls startPlatformAddressSync, because it is also what restarts a stopped loop; Swift's performSync runs one pass instead. Beside it, Run One Pass on the Sync tab runs one (TEST_PLAN ADDR-15). Partial because it has not been run on a device."
         }
       },
       "verification": [
@@ -11019,6 +11280,21 @@
           "id": "shouldStampTheLastSyncTimeWithoutStartingTheLoop",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PlatformAddressSyncNowBindingTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/sync/PlatformAddressPassTextTest.kt",
+          "id": "should say that no pass ran when one was in flight",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ADDR-15",
+          "covers_restart": false
         }
       ]
     },
@@ -11037,15 +11313,15 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedFundFromAssetLock and ManagedPlatformAddressWallet.fundFromAssetLock / fundFromAssetLockExternal (recipients: and destinations: overloads) take maxFeeDuffs:, and code 94 decodes to PlatformWalletError.assetLockFeeAboveCeiling(feeDuffs:maxFeeDuffs:payment:). SwiftExampleApp passes no ceiling and shows no Core miner fee before funding."
+          "reason": "PlatformWalletManager.shieldedFundFromAssetLock and ManagedPlatformAddressWallet.fundFromAssetLock / fundFromAssetLockExternal (recipients: and destinations: overloads) take maxFeeDuffs:, and code 94 decodes to PlatformWalletError.assetLockFeeAboveCeiling(feeDuffs:maxFeeDuffs:payment:). SwiftExampleApp takes an optional ceiling for the top-up of any identity (ID-25) only, and shows no Core miner fee before funding."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.fundFromAssetLock, fundFromAssetLockExternal, fundFromAssetLockToDestinations and fundFromAssetLockExternalToDestinations take maxFeeDuffs (null for no ceiling), passed through rs-unified-sdk-jni to the four Platform-address funding exports, and code 94 decodes to DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling. Partial because the shielded funding (PlatformWalletManager.shieldedFundFromAssetLock) still passes no ceiling, and no funding with a ceiling has a recorded device run. KotlinExampleApp passes no ceiling."
+          "reason": "ManagedPlatformWallet.fundFromAssetLock, fundFromAssetLockExternal, fundFromAssetLockToDestinations and fundFromAssetLockExternalToDestinations take maxFeeDuffs (null for no ceiling), passed through rs-unified-sdk-jni to the four Platform-address funding exports, and code 94 decodes to DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling. Partial because the shielded funding (PlatformWalletManager.shieldedFundFromAssetLock) still passes no ceiling, and no funding with a ceiling has a recorded device run. KotlinExampleApp passes no ceiling to these calls."
         }
       },
       "verification": [
@@ -11161,9 +11437,9 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "not-applicable",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. The three are SDK calls for host wallets; SwiftExampleApp does not call the profile read. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. SwiftExampleApp reserves a contact's address for a withdrawal of identity credits (DP-53) and does not call the profile read, which is for host wallets. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
         },
         "kotlin": {
           "sdk": "partial",
@@ -11210,6 +11486,13 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
           "id": "dashPayHostWalletSymbolsBindAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-53",
           "covers_restart": false
         }
       ]
@@ -11448,18 +11731,25 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "not-applicable",
-          "restart": "not_applicable",
-          "reason": null
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "KotlinExampleApp's App Transition developer screen (Settings > Platform, TEST_PLAN ID-44) reviews pasted bytes, signs and submits them over PlatformWalletManager.appTransitions, and keeps the signed bytes until their result is known, also across a relaunch. It has no App Connect URI handling. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-44",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
@@ -11507,6 +11797,21 @@
           "id": "should_look_up_a_refusal_when_a_copy_may_have_been_sent",
           "command": "cargo test -p platform-wallet --lib app_transition",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/transitions/AppTransitionViewModelTest.kt",
+          "id": "should send the same bytes again after a pending result, also after a relaunch",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AppTransitionViewModelTest*'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-44",
+          "covers_restart": false
         }
       ]
     },
@@ -11533,7 +11838,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. An identity credit transfer is recorded and listed as Unknown(16), one to Platform addresses as Unknown(17), a Platform address transfer as Unknown(19) and a Platform address withdrawal to Core as Unknown(20): they have no case or label of their own yet, and the recipient of the transfer to an identity (counterparty_id) is not in the row the JNI bridge encodes. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
+          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. The kinds with a case and a label of their own are those of Swift, with the identities the row holds, the recipient of a credit transfer included (PendingOperationDecodingTest, PendingOperationTextTest). KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         }
       },
       "verification": [
@@ -11643,7 +11948,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "tested",
-          "reason": "Sdk.subscribeToEvents (subscriptions/EventSubscription.kt) bridges dash_sdk_subscription_open, _next, _cancel, _resume_height and _destroy through rs-unified-sdk-jni's SubscriptionNative, one JNI export per C function. The filter JSON, the config flags, event decoding above 2^53 and the flow's cancel, error and destroy behaviour are JVM-tested through a fake of the native calls. EventSubscriptionFfiTest checks the symbols and argument refusals on a device but has not run yet, and no subscription has been opened against a network at protocol version 16. KotlinExampleApp's Live Events screen (LiveEventsScreen.kt, the port of LiveEventsView.swift) has a JVM-tested view model, including resuming after a restart against a fake store, but the screen has not run on a device. For the active wallet it watches the post-quantum addresses as well as the P2PKH ones, split into filters of the size a node takes, and keeps the resume height per address list."
+          "reason": "Sdk.subscribeToEvents (subscriptions/EventSubscription.kt) bridges dash_sdk_subscription_open, _next, _cancel, _resume_height and _destroy through rs-unified-sdk-jni's SubscriptionNative, one JNI export per C function. The filter JSON, the config flags, event decoding above 2^53 and the flow's cancel, error and destroy behaviour are JVM-tested through a fake of the native calls. EventSubscriptionFfiTest checks the symbols and argument refusals on a device but has not run yet, and no subscription has been opened against a network at protocol version 16. KotlinExampleApp's Live Events screen (LiveEventsScreen.kt, the port of LiveEventsView.swift) has a JVM-tested view model, including resuming after a restart against a fake store, but the screen has not run on a device. For the active wallet it watches every stored post-quantum address as well as the P2PKH ones, split into filters of the size a node takes, and keeps the resume height per address list."
         }
       },
       "verification": [
@@ -12011,9 +12316,9 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "not-applicable",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.createWallet(mnemonic:passphrase:) and unlockWallet(_:mnemonic:passphrase:), WalletStorage's passphrase item and the resolver's passphrase callback are wrapped, and MnemonicPassphraseTests pins the create call, the resolver and the Keychain item. No test loads a passphrase wallet again after a restart and derives its keys. The example app has no passphrase field."
+          "reason": "PlatformWalletManager.createWallet(mnemonic:passphrase:) and unlockWallet(_:mnemonic:passphrase:), WalletStorage's passphrase item and the resolver's passphrase callback are wrapped, and MnemonicPassphraseTests pins the create call, the resolver and the Keychain item. No test loads a passphrase wallet again after a restart and derives its keys. The example app creates and imports a wallet with one (CORE-28); nobody has restarted it with such a wallet yet."
         },
         "kotlin": {
           "sdk": "supported",
@@ -12023,6 +12328,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-28",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
@@ -12535,9 +12847,9 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it: sending a contact request writes the exchange it needs (dashpay.key_exchange_contact_requests)."
+          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. SwiftExampleApp reads, lists and sends them on PrivateKeyExchangesView (DP-58, DP-59), labelled apart from contact requests, which write the exchange they need by themselves (dashpay.key_exchange_contact_requests). It is partial because neither row was run on a protocol version 16 network."
         },
         "kotlin": {
           "sdk": "partial",
@@ -12569,6 +12881,20 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeyExchangeWrappingKeysTest.kt",
           "id": "should give back the key it kept, for its wallet only",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeWrappingKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-58",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-59",
           "covers_restart": false
         }
       ]

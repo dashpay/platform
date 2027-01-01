@@ -225,7 +225,7 @@ pub(crate) async fn remove_tracked_asset_locks_for_swept(
         .copied()
         .collect();
     for out_point in dead {
-        info.tracked_asset_locks.remove(&out_point);
+        info.untrack_lock(&out_point);
         cs.removed.insert(out_point);
         tracing::info!(
             outpoint = %out_point,

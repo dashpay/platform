@@ -373,7 +373,13 @@ cache-size = {{= it.platform.drive.tenderdash.mempool.cacheSize }}
 # Do not remove invalid transactions from the cache (default: false)
 # Set to true if it's not possible for any invalid transaction to become valid
 # again in the future.
-keep-invalid-txs-in-cache = true
+#
+# Platform refuses some transactions only for a while: a paused transition type,
+# a shielded pool that holds too few notes, an asset lock proof ahead of this
+# node's view of Core. With true, this node would keep answering the same bytes
+# with the old refusal. Committed transactions, including those that failed in
+# their block, are remembered apart from this cache.
+keep-invalid-txs-in-cache = false
 
 # Timeout of check TX operations received from other nodes, using p2p protocol.
 # Use 0 to disable.

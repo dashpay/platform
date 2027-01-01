@@ -204,13 +204,20 @@ group of the fee schedule).
 | Text | Pattern | Charge (credits) |
 |---|---|---|
 | 63 bytes | `^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$` | 70,912 |
-| 1,500 bytes | `^[a-z]*$` | 198,132 |
-| 1,500 bytes | `^[a-z]{0,2000}$` | 48,206,116 |
+| 1,000 bytes | `^[a-z]*$` | 132,132 |
+| 1,000 bytes | `^[a-z]{0,1000}$` | 16,132,116 |
 
 The count is the most the match can take. Most patterns match far faster, and
 are charged for it all the same, because which ones do cannot be read from their
 syntax. So bound a length with `maxLength`, not with a repetition: the last two
-rows admit the same texts when the property declares `"maxLength": 2000`.
+rows admit the same texts when the property declares `"maxLength": 1000`.
+
+A much longer repetition cannot be registered at all. A contract is refused when
+one of its patterns compiles to more than 128 KiB
+(`max_schema_pattern_compiled_size`, `InvalidContractStructure`, 10231), as
+`^[a-z]{0,2000}$` does. See
+[Strings](../contract-keywords/property-schemas.md#strings) for all the limits on
+patterns.
 
 The charge is made before anything is matched, so a document the pattern
 refuses pays it too. A create, a replace, an indexOnly delete and a moderator's

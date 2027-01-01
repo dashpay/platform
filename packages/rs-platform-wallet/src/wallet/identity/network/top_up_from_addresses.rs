@@ -572,6 +572,7 @@ impl IdentityWallet {
                         operation,
                         &raw,
                         settings,
+                        || {},
                         version,
                     )
                     .await

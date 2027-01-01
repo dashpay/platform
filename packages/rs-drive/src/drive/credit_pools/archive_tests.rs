@@ -72,7 +72,7 @@ fn should_read_epoch_infos_descending_past_genesis() {
     let version = PlatformVersion::latest();
     let drive = started_epochs(version);
     fund_archive(&drive);
-    for (start, count, expected) in [(0, 2, vec![0]), (1, 5, vec![0, 1])] {
+    for (start, count, expected) in [(0, 2, vec![0]), (1, 5, vec![1, 0])] {
         let infos = drive
             .get_epochs_infos(start, count, false, None, version)
             .unwrap();
@@ -575,7 +575,8 @@ fn should_never_displace_an_epoch_with_the_aggregate() {
     fund_archive(&with_pool);
     let last = STARTED_EPOCHS - 1;
     for count in 1..=STARTED_EPOCHS {
-        // Descending queries select the newest epochs, returned in key order.
+        // Descending queries select the newest epochs. The protocol versions come back in key
+        // order, the infos newest first.
         let expected = (STARTED_EPOCHS - count..STARTED_EPOCHS).collect::<Vec<_>>();
         let read = |drive: &Drive| {
             let infos = drive
@@ -585,7 +586,11 @@ fn should_never_displace_an_epoch_with_the_aggregate() {
                 .get_epochs_protocol_versions(last, Some(count), false, None, version)
                 .unwrap();
             assert_eq!(
-                infos.iter().map(|info| info.index()).collect::<Vec<_>>(),
+                infos
+                    .iter()
+                    .rev()
+                    .map(|info| info.index())
+                    .collect::<Vec<_>>(),
                 expected
             );
             assert_eq!(versions.keys().copied().collect::<Vec<_>>(), expected);

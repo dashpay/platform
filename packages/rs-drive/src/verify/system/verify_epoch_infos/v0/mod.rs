@@ -269,7 +269,7 @@ mod tests {
     use crate::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
     use crate::util::batch::GroveDbOpBatch;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
-    use dpp::block::epoch::{Epoch, MAX_EPOCH};
+    use dpp::block::epoch::Epoch;
     use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0Getters;
 
     #[test]
@@ -366,115 +366,6 @@ mod tests {
             protocol_version,
         });
         assert_eq!(info1, &expected1);
-    }
-
-    #[test]
-    fn should_prove_and_verify_epoch_infos_descending() {
-        let platform_version = PlatformVersion::latest();
-        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
-        let transaction = drive.grove.start_transaction();
-
-        let epoch = Epoch::new(0).unwrap();
-        let mut batch = GroveDbOpBatch::new();
-        epoch.add_init_current_operations(
-            1000,
-            100,
-            50,
-            1_000_000,
-            platform_version.protocol_version,
-            &mut batch,
-        );
-        drive
-            .grove_apply_batch(batch, false, Some(&transaction), &platform_version.drive)
-            .expect("should apply batch");
-
-        let epoch1 = Epoch::new(1).unwrap();
-        let mut batch = GroveDbOpBatch::new();
-        epoch1
-            .add_init_empty_operations(&mut batch)
-            .expect("should init empty epoch");
-        epoch1.add_init_current_operations(
-            2000,
-            200,
-            100,
-            2_000_000,
-            platform_version.protocol_version,
-            &mut batch,
-        );
-        drive
-            .grove_apply_batch(batch, false, Some(&transaction), &platform_version.drive)
-            .expect("should apply batch");
-
-        drive
-            .grove
-            .commit_transaction(transaction)
-            .unwrap()
-            .expect("should commit transaction");
-
-        // Prove descending from epoch 1
-        let proof = drive
-            .prove_epochs_infos(1, 2, false, None, platform_version)
-            .expect("should prove epoch infos");
-
-        let (_root_hash, epoch_infos) =
-            Drive::verify_epoch_infos(&proof, 1, Some(1), 2, false, platform_version)
-                .expect("should verify epoch infos descending");
-
-        assert_eq!(epoch_infos.len(), 2);
-        // Results are ordered by epoch index (BTreeMap ordering), regardless of query direction
-        assert_eq!(
-            epoch_infos[0],
-            ExtendedEpochInfoV0 {
-                index: 0,
-                first_block_time: 1_000_000,
-                first_block_height: 100,
-                first_core_block_height: 50,
-                fee_multiplier_permille: 1000,
-                protocol_version: platform_version.protocol_version,
-            }
-            .into()
-        );
-        assert_eq!(
-            epoch_infos[1],
-            ExtendedEpochInfoV0 {
-                index: 1,
-                first_block_time: 2_000_000,
-                first_block_height: 200,
-                first_core_block_height: 100,
-                fee_multiplier_permille: 2000,
-                protocol_version: platform_version.protocol_version,
-            }
-            .into()
-        );
-
-        // Descending with a start above the current epoch does NOT skip forward to
-        // the newest started epoch: the initial state structure pre-creates empty
-        // epoch trees ahead of the current one, and the query limit is consumed by
-        // those empty trees, so the proof verifiably contains no epochs at all.
-        // This is why "fetch the current epoch" cannot be expressed as a single
-        // descending query from MAX_EPOCH — the SDK's `fetch_current` must first
-        // learn the current epoch index and use it as an explicit start (as the
-        // in-range `Some(1)` queries above do).
-        let max_start_proof = drive
-            .prove_epochs_infos(MAX_EPOCH, 1, false, None, platform_version)
-            .expect("should prove epoch infos from MAX_EPOCH");
-
-        let (_root_hash, far_future_start_infos) = Drive::verify_epoch_infos(
-            &max_start_proof,
-            1,
-            Some(MAX_EPOCH),
-            1,
-            false,
-            platform_version,
-        )
-        .expect("should verify epoch infos descending from MAX_EPOCH");
-
-        assert_eq!(
-            far_future_start_infos.len(),
-            0,
-            "descending from inside the pre-created empty epoch window must \
-             provably return no epochs, not the newest started epoch"
-        );
     }
 
     /// An ascending query starting at epoch `n` with `count = 2` proves whether

@@ -46,6 +46,9 @@ import kotlinx.serialization.Serializable
 /** One core address and its gated private-key reveal (← `CoreAddressDetailView`, `StorageRecordDetailViews.swift`). */
 @Serializable data class CoreAddressDetail(val walletIdHex: String, val address: String)
 
+/** Sign a message with the key of an address of this wallet; [address] prefills the form. */
+@Serializable data class SignMessage(val walletIdHex: String, val address: String)
+
 /**
  * Send form (← `SendTransactionView.swift` + `SendViewModel.swift`). From a
  * contact's page, [contactIdHex] is the contact of this wallet's identity
@@ -106,6 +109,15 @@ import kotlinx.serialization.Serializable
 /** Re-scan a wallet's identity tree (← `SearchWalletsForIdentitiesView.swift`). */
 @Serializable object SearchWalletsForIdentities
 
+/** The masternodes the loaded wallets own (← the Masternodes segment of `IdentitiesContentView.swift`). */
+@Serializable object WalletMasternodes
+
+/**
+ * One masternode of one loaded wallet (← `MasternodeDetailView.swift`).
+ * [proTxHashHex] is the proTxHash in wire order, as the SDK's records carry it.
+ */
+@Serializable data class WalletMasternodeDetail(val walletIdHex: String, val proTxHashHex: String)
+
 /** The masternodes followed without owning them (← `TrackedMasternodesView.swift`, dashpay/platform#7743). */
 @Serializable object TrackedMasternodes
 
@@ -162,6 +174,9 @@ import kotlinx.serialization.Serializable
 
 /** Top up an identity from a new Core asset lock (ID-05). */
 @Serializable data class TopUpIdentityFromCore(val identityIdHex: String)
+
+/** Top up an identity no wallet here manages, from Core or from Platform addresses. */
+@Serializable object TopUpExternalIdentity
 
 /** Transfer credits identity → identity (← `TransferCreditsView.swift`). */
 @Serializable data class TransferCredits(val identityIdHex: String)
@@ -405,6 +420,8 @@ import kotlinx.serialization.Serializable
     val contractIdHex: String,
     val typeName: String,
     val documentId: String = "",
+    /** The document as the search returned it: an index-only type is deleted by its values. */
+    val documentJson: String = "",
 )
 
 /**
@@ -551,6 +568,9 @@ import kotlinx.serialization.Serializable
  */
 @Serializable object EmergencySwitchesList
 
+/** An evonode's vote on an emergency switch, and who flipped it. Reached from [EmergencySwitchesList]. */
+@Serializable object EmergencySwitchVote
+
 /**
  * Multiple choice proposal listings: a local identity's and the newest
  * (← `MultipleChoiceProposalsView.swift`). Reached from the Platform Queries list, beside
@@ -610,6 +630,12 @@ import kotlinx.serialization.Serializable
 
 /** Query test-runner + environment snapshot (← `DiagnosticsView.swift`). */
 @Serializable object Diagnostics
+
+/** Review, sign and submit a state transition an app built (ID-44). */
+@Serializable object AppTransition
+
+/** Sign a Core payment now and broadcast or release it later: a developer screen, reached from Settings. */
+@Serializable object SignedCorePayment
 
 /** Live wallet-manager memory state (← `WalletMemoryExplorerView.swift`). */
 @Serializable object WalletMemoryExplorer

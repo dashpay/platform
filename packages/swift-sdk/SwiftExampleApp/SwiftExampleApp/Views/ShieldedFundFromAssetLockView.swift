@@ -1,7 +1,7 @@
 // ShieldedFundFromAssetLockView.swift
 // SwiftExampleApp
 //
-// Hosts TWO shield-into-pool entry points behind one sheet, chosen
+// Hosts THREE shield-into-pool entry points behind one sheet, chosen
 // with an in-view "Source" segmented picker (fresh-build flow only):
 //
 //   * Core Balance  → the Type 18 asset-lock flow described below
@@ -14,6 +14,11 @@
 //     preflight (`shieldedShieldPreflightWithP2pqkh`) gives the fee
 //     reserve and the maximum. Single awaited FFI call, no asset-lock
 //     controller/coordinator — Halo 2 proof (~30s) runs inside.
+//   * CoinJoin Balance → the Type 18 flow with a lock that takes every
+//     final mixed coin of the CoinJoin account
+//     (`shieldedFundFromCoinJoinDrain(...)`), so that none of them
+//     passes through a transparent address. Same controller, progress
+//     and resume as Core Balance.
 //
 // The resume-from-asset-lock path is Core-only and never shows the
 // Source picker.
@@ -110,7 +115,17 @@ struct ShieldedFundFromAssetLockView: View {
     private enum ShieldSource: String, CaseIterable, Identifiable {
         case coreBalance = "Core Balance"
         case platformBalance = "Platform Balance"
+        case coinJoinBalance = "CoinJoin Balance"
         var id: String { rawValue }
+
+        /// Short, as three segments share the row.
+        var segmentLabel: String {
+            switch self {
+            case .coreBalance: return "Core"
+            case .platformBalance: return "Platform"
+            case .coinJoinBalance: return "CoinJoin"
+            }
+        }
     }
     @State private var source: ShieldSource = .coreBalance
 
@@ -140,6 +155,9 @@ struct ShieldedFundFromAssetLockView: View {
     @State private var drainMax = false
     /// The estimate with the wallet and account index it was read for.
     @State private var drainQuote: WalletDrainQuote? = nil
+
+    /// The user is asked before every mixed coin goes into one lock.
+    @State private var confirmingCoinJoinDrain = false
 
     // MARK: - Submit state
 
@@ -222,6 +240,9 @@ struct ShieldedFundFromAssetLockView: View {
                         platformAccountSection
                         platformAmountSection
                         platformRecipientSection
+                    case .coinJoinBalance:
+                        coinJoinSection
+                        recipientSection
                     }
                     if canSubmit {
                         submitSection
@@ -281,6 +302,7 @@ struct ShieldedFundFromAssetLockView: View {
         switch source {
         case .coreBalance: return "Shield from Core Balance"
         case .platformBalance: return "Shield from Platform Balance"
+        case .coinJoinBalance: return "Shield from CoinJoin Balance"
         }
     }
 
@@ -374,22 +396,62 @@ struct ShieldedFundFromAssetLockView: View {
             + "a Max transfer as finished from an unverified \"already consumed\" report. "
             + "Unfinished Max transfers can still be resumed from the wallet screen."
 
-    /// Segmented Core/Platform source toggle (fresh-build flow only).
+    /// The CoinJoin account the drain takes: the one that holds mixed coins,
+    /// by Rust's in-memory balances.
+    private var coinJoinAccount: PlatformWalletManager.AccountBalance? {
+        walletManager.accountBalances(for: wallet.walletId)
+            .filter { $0.typeTag == 1 && $0.confirmed > 0 }
+            .min { $0.index < $1.index }
+    }
+
+    /// The mixed coins the drain takes. There is no amount to type: the wallet
+    /// takes every final one.
+    private var coinJoinSection: some View {
+        Section {
+            if let account = coinJoinAccount {
+                LabeledContent("CoinJoin account #\(account.index)", value: formatDuffs(account.confirmed))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("shieldFromCoinJoin.balance")
+            } else {
+                Text("This wallet has no mixed coins. This app does not mix; restore a wallet that holds some.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("shieldFromCoinJoin.empty")
+            }
+            Text(Self.coinJoinLimitText)
+                .font(.caption)
+                .foregroundColor(.orange)
+                .accessibilityIdentifier("shieldFromCoinJoin.limit")
+        } header: {
+            Text("CoinJoin Source")
+        } footer: {
+            Text("Every final mixed coin goes into one asset lock, with no change and without passing through "
+                + "a transparent address. The ordinary Core balance is not touched. What arrives is the locked "
+                + "amount less the shielded pool fee.")
+        }
+    }
+
+    static let coinJoinLimitText = "With more than 100 mixed coins this never completes: the network refuses the "
+        + "lock, and the coins stay held by it (issue #5478)."
+
+    /// Segmented source toggle (fresh-build flow only).
     /// Switching it re-renders the funding sections below and flips
     /// the navigation title via `navTitle`.
     private var sourcePickerSection: some View {
         Section {
             Picker("Source", selection: $source) {
                 ForEach(ShieldSource.allCases) { src in
-                    Text(src.rawValue).tag(src)
+                    Text(src.segmentLabel).tag(src)
                 }
             }
             .pickerStyle(.segmented)
+            .accessibilityIdentifier("shield.sourcePicker")
         } footer: {
             Text(
                 "Core Balance locks L1 DASH into an asset lock (Type 18). "
                     + "Platform Balance spends existing Platform credits straight "
-                    + "into your shielded pool (Type 15)."
+                    + "into your shielded pool (Type 15). "
+                    + "CoinJoin Balance locks every mixed coin (Type 18)."
             )
         }
     }
@@ -736,7 +798,11 @@ struct ShieldedFundFromAssetLockView: View {
     private var submitSection: some View {
         Section {
             Button {
-                submit()
+                if isCoinJoinDrain {
+                    confirmingCoinJoinDrain = true
+                } else {
+                    submit()
+                }
             } label: {
                 HStack {
                     Text(submitTitle)
@@ -747,12 +813,25 @@ struct ShieldedFundFromAssetLockView: View {
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.accentColor)
             .accessibilityIdentifier("shieldFromCore.submitButton")
+            .confirmationDialog(
+                "Every mixed coin goes into one lock. \(Self.coinJoinLimitText)",
+                isPresented: $confirmingCoinJoinDrain,
+                titleVisibility: .visible
+            ) {
+                Button("Shield all mixed coins") { submit() }
+                    .accessibilityIdentifier("shieldFromCoinJoin.confirm")
+            }
         }
     }
 
     private var submitTitle: String {
         if resumeFromLock != nil { return "Resume Shield" }
+        if isCoinJoinDrain { return "Shield All Mixed Coins" }
         return isDrainMax ? "Shield Max" : "Shield"
+    }
+
+    private var isCoinJoinDrain: Bool {
+        resumeFromLock == nil && source == .coinJoinBalance
     }
 
     /// Max applies to the fresh-build Core branch only.
@@ -1021,6 +1100,21 @@ struct ShieldedFundFromAssetLockView: View {
                     recipients: [
                         ShieldedFundFromAssetLockRecipient(recipientRaw43: recipient)
                     ]
+                )
+            }
+        } else if isCoinJoinDrain {
+            guard let account = coinJoinAccount else { return }
+            operationId = "shield:\(UUID().uuidString)"
+            let recorder = BuiltOutPointRecorder()
+            builtOutPoint = recorder
+            body = {
+                try await manager.shieldedFundFromCoinJoinDrain(
+                    walletId: walletId,
+                    coinJoinAccountIndex: account.index,
+                    recipients: [
+                        ShieldedFundFromAssetLockRecipient(recipientRaw43: recipient)
+                    ],
+                    onAssetLockBuilt: { recorder.record($0.outPointHex) }
                 )
             }
         } else {
@@ -1311,6 +1405,9 @@ struct ShieldedFundFromAssetLockView: View {
                 && activeController == nil
                 && credits > 0
                 && quote.refusal(forAmount: credits) == nil
+        }
+        if source == .coinJoinBalance {
+            return coinJoinAccount != nil && recipientRaw43 != nil && activeController == nil
         }
         // Max: only a quote read for this wallet and account index gates
         // submit. The recipient is not checked here: it is always the

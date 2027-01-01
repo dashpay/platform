@@ -196,8 +196,9 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
             ),
-            // A registration paid by an asset lock has no value of its own here yet.
+            // What an asset lock pays for has no value of its own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
+            | PendingOperationKind::ShieldFromAssetLock { .. }
             | PendingOperationKind::Unknown { .. }) => {
                 (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
@@ -428,6 +429,7 @@ fn store_status(status: PendingOperationStoreStatus) -> PendingOperationStoreSta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dashcore::OutPoint;
     use dpp::prelude::Identifier;
     use platform_wallet::FailedAttempt;
 
@@ -652,6 +654,20 @@ mod tests {
 
         assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
         assert_eq!(row.kind_tag, 3);
+        assert_eq!(row.identity_id, [0; 32]);
+        assert!(row.can_abandon);
+    }
+
+    #[test]
+    fn should_carry_a_shield_paid_by_an_asset_lock_as_unknown_with_its_tag() {
+        let shield = PendingOperationKind::ShieldFromAssetLock {
+            out_point: OutPoint::null(),
+        };
+
+        let row = PendingOperationFFI::from(&info(shield, PendingOperationStatus::Dispatched));
+
+        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+        assert_eq!(row.kind_tag, 22);
         assert_eq!(row.identity_id, [0; 32]);
         assert!(row.can_abandon);
     }

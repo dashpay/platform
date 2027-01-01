@@ -17,6 +17,7 @@ use crate::wallet::address_pool_restore::{
 use crate::wallet::asset_lock::catch_up::interrupted_locks;
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::TrackedAssetLock;
+use crate::wallet::asset_lock::unsent_locks::{keep_coins_of, small_unsent_locks, UnsentLocks};
 use crate::wallet::asset_lock::unsettled_spends::replay_unsettled_lock_spends;
 use crate::wallet::core::{send, WalletGeneration, WatchedSend};
 use crate::wallet::identity::network::{
@@ -198,19 +199,22 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // After the sends, so a payment that took a lock's input first keeps it. The locks are
             // not added to `pending_resends`: the catch-up loop sends them.
             let mut replayed_lock_spends = BTreeMap::new();
+            let mut unsent_locks = UnsentLocks::new();
             if !tracked_asset_locks.is_empty() {
-                let replay = replay_unsettled_lock_spends(
-                    &mut wallet,
-                    &mut wallet_info,
-                    &tracked_asset_locks,
-                )
-                .await;
+                let small = small_unsent_locks(&wallet_info, &tracked_asset_locks);
+                let (may_stay_unsent, others): (Vec<_>, Vec<_>) = tracked_asset_locks
+                    .values()
+                    .partition(|lock| small.contains(&lock.out_point));
+                let replay =
+                    replay_unsettled_lock_spends(&mut wallet, &mut wallet_info, others).await;
+                unsent_locks = keep_coins_of(&mut wallet_info, may_stay_unsent);
                 tracing::info!(
                     wallet_id = %hex::encode(expected_wallet_id),
                     replayed = replay.replayed.len(),
                     settled = replay.settled,
                     inputs_gone = replay.inputs_gone,
                     contested = replay.contested,
+                    may_stay_unsent = unsent_locks.len(),
                     "load: replayed unsettled asset lock spends"
                 );
                 replayed_lock_spends = replay.replayed;
@@ -285,6 +289,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 dashpay_backfill,
                 funding_issuance_floors,
                 replayed_lock_spends,
+                unsent_locks,
                 ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
             // A marker suppresses the startup rebuild. Discard it if any pooled address is not

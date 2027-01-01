@@ -1231,6 +1231,8 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     /**
      * `PlatformWalletManager.executeBatch(walletId, identityId, items, userFeeIncrease)`.
+     * A batch that went through resolves with its result, or with the reason
+     * its outcome could not be read ([BatchMarshal.outcome]).
      * A failure is the SDK's `BatchException`, whose signed batch and
      * `mayStillExecute` the rejection carries ([ErrorInfo.ofBatch]).
      */
@@ -1243,12 +1245,12 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             val feeIncrease = given.optUInt16("userFeeIncrease")
             val manager = manager(managerId)
             // An omitted fee increase leaves the Kotlin SDK's own default.
-            val result = if (feeIncrease == null) {
+            val outcome = if (feeIncrease == null) {
                 manager.executeBatch(walletBytes, identity, items)
             } else {
                 manager.executeBatch(walletBytes, identity, items, feeIncrease.toUShort())
             }
-            map(BatchMarshal.result(result))
+            map(BatchMarshal.outcome(outcome))
         }
 
     /** `PlatformWalletManager.listPendingBatches(walletId, identityId)`. */

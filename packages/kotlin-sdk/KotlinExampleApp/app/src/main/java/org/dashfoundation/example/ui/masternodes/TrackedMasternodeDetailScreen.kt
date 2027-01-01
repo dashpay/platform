@@ -462,7 +462,7 @@ private fun WithdrawalKeyPicker(model: TrackedMasternodeDetailViewModel) {
 
 /** A public value shown in full, selectable so it can be copied. */
 @Composable
-private fun CopyableValue(label: String, value: String) {
+internal fun CopyableValue(label: String, value: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
         SelectionContainer {

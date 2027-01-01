@@ -1160,6 +1160,62 @@ fn should_leave_room_for_every_attempt_in_a_new_lock_for_classical_keys() {
     }
 }
 
+/// The resume sends a lock only while nothing proves an earlier send of it final.
+#[tokio::test]
+async fn should_not_refuse_a_small_lock_proved_final_while_the_network_is_asked() {
+    let (wallet, _signer) = wallet_where_platform_answers(Identifier::default(), None).await;
+    let latest = PlatformVersion::latest().protocol_version;
+    let keys = new_identity_keys(&[0x5A; 64], Network::Testnet, 0, latest)
+        .unwrap()
+        .keys
+        .into_iter()
+        .map(|key| (key.key.id(), key.key))
+        .collect();
+    let lock = {
+        let mut wm = wallet.wallet_manager().write().await;
+        let info = wm.info_mut(&wallet.wallet_id());
+        let mut lock = fixtures::asset_lock_of(
+            &info.core_wallet,
+            AssetLockFundingType::IdentityRegistration,
+            AssetLockStatus::Broadcast,
+            1,
+        );
+        lock.amount = 1;
+        info.tracked_asset_locks
+            .insert(lock.out_point, lock.clone());
+        lock
+    };
+    let refusal_when =
+        async |network_version: futures::future::BoxFuture<'_, WalletResult<u32>>| {
+            wallet
+                .identity()
+                .refuse_to_send_a_lock_below_the_keys_minimum(
+                    &lock.out_point,
+                    &keys,
+                    0,
+                    network_version,
+                )
+                .await
+        };
+
+    let refused = refusal_when(Box::pin(async { Ok(latest) })).await;
+    assert_matches!(
+        refused.unwrap_err().dispatched_source(),
+        PlatformWalletError::IdentityFundingBelowMinimum {
+            funding_duffs: 1,
+            ..
+        }
+    );
+
+    let proved_meanwhile = async {
+        let mut wm = wallet.wallet_manager().write().await;
+        let info = wm.info_mut(&wallet.wallet_id());
+        fixtures::see_instant_lock(&mut info.core_wallet, lock.transaction.clone());
+        Ok(latest)
+    };
+    assert_matches!(refusal_when(Box::pin(proved_meanwhile)).await, Ok(()));
+}
+
 #[test]
 fn is_instant_lock_timeout_only_matches_finality_timeout() {
     let timeout = PlatformWalletError::FinalityTimeout(OutPoint {
