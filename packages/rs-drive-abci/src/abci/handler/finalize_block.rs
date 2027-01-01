@@ -292,7 +292,7 @@ where
 
     app.platform()
         .committed_block_height_guard
-        .store(block_height, Ordering::Relaxed);
+        .store(block_height, Ordering::Release);
 
     // After the height, by which whoever makes an order knows that they have run.
     for transaction in &ran {
@@ -1696,6 +1696,7 @@ mod tests {
 
     mod state_transition_execution_proofs {
         use super::*;
+        use crate::abci::handler::check_tx;
         use crate::platform_types::platform_state::PlatformStateV0Methods;
         use crate::platform_types::state_transition_execution_proofs::{
             BlockProvingBudget, MAX_PROVED_BYTES_PER_BLOCK,
@@ -1745,7 +1746,11 @@ mod tests {
         use rand::SeedableRng;
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
+        use std::sync::mpsc;
         use std::time::{Duration, Instant};
+
+        /// The code of `IdentityNotFoundError`.
+        const IDENTITY_NOT_FOUND: u32 = 20000;
 
         const FIRST_BLOCK_TIME_MS: u64 = 1_700_000_000_000;
         const SECOND_BLOCK_TIME_MS: u64 = 1_700_000_003_000;
@@ -1862,6 +1867,157 @@ mod tests {
             state_transition
                 .serialize_to_bytes()
                 .expect("expected to serialize")
+        }
+
+        /// An ABCI application that runs `before_commit` when the new platform state is there and
+        /// the block is not committed yet.
+        struct HeldCommitApplication<'a, F> {
+            app: FullAbciApplication<'a, MockCoreRPCLike>,
+            before_commit: F,
+        }
+
+        impl<F> PlatformApplication<MockCoreRPCLike> for HeldCommitApplication<'_, F> {
+            fn platform(&self) -> &Platform<MockCoreRPCLike> {
+                self.app.platform
+            }
+        }
+
+        impl<F> BlockExecutionApplication for HeldCommitApplication<'_, F> {
+            fn block_execution_context(&self) -> &RwLock<Option<BlockExecutionContext>> {
+                &self.app.block_execution_context
+            }
+
+            fn unsigned_withdrawal_txs_by_round(&self) -> &RwLock<UnsignedWithdrawalTxsByRound> {
+                &self.app.unsigned_withdrawal_txs_by_round
+            }
+        }
+
+        impl<'a, F: Fn()> TransactionalApplication<'a> for HeldCommitApplication<'a, F> {
+            fn start_transaction(&self) {
+                self.app.start_transaction()
+            }
+
+            fn transaction(&self) -> &RwLock<Option<Transaction<'a>>> {
+                self.app.transaction()
+            }
+
+            fn commit_transaction(&self, platform_version: &PlatformVersion) -> Result<(), Error> {
+                (self.before_commit)();
+                self.app.commit_transaction(platform_version)
+            }
+        }
+
+        fn check(
+            platform: &Platform<MockCoreRPCLike>,
+            transaction: &[u8],
+            check_tx_type: proto::CheckTxType,
+        ) -> Result<u32, Error> {
+            let request = proto::RequestCheckTx {
+                tx: transaction.to_vec(),
+                r#type: check_tx_type as i32,
+                witness: Default::default(),
+            };
+            check_tx(platform, &platform.core_rpc, request).map(|response| response.code)
+        }
+
+        /// The block creates the sender. A check that begins before the block is committed must not
+        /// say that the sender does not exist.
+        #[tokio::test]
+        async fn should_check_a_transaction_with_the_committed_block_and_not_before() {
+            const TYPES: [proto::CheckTxType; 2] =
+                [proto::CheckTxType::New, proto::CheckTxType::Recheck];
+            let platform_version = PlatformVersion::latest();
+            let mut platform = checkpointing_platform();
+            let recipient = sender(&mut platform, 8);
+            let sender = sender(&mut checkpointing_platform(), 7);
+            let transaction = transfer(&sender, recipient.identity.id(), 1).await;
+            for check_tx_type in TYPES {
+                let code = check(&platform, &transaction, check_tx_type).expect("an answer");
+                assert_eq!(code, IDENTITY_NOT_FOUND, "{check_tx_type:?}");
+            }
+
+            std::thread::scope(|scope| {
+                let (answer, answers) = mpsc::channel();
+                let checks = TYPES.map(|check_tx_type| {
+                    let (begin, begun) = mpsc::channel::<()>();
+                    let (answer, platform) = (answer.clone(), &platform.platform);
+                    let transaction = transaction.as_slice();
+                    scope.spawn(move || {
+                        begun.recv().expect("the block is about to be committed");
+                        let checked = check(platform, transaction, check_tx_type);
+                        answer.send((check_tx_type, checked)).expect("sent");
+                    });
+                    begin
+                });
+                drop(answer);
+                let app = HeldCommitApplication {
+                    app: FullAbciApplication::new(&platform.platform),
+                    before_commit: || {
+                        assert_eq!(platform.state.load().last_committed_block_height(), 1);
+                        for begin in &checks {
+                            begin.send(()).expect("a check waits");
+                        }
+                        let answered = answers.recv_timeout(Duration::from_millis(50));
+                        assert!(answered.is_err(), "answered too early: {answered:?}");
+                    },
+                };
+                app.start_transaction();
+                {
+                    let guard = app.transaction().read().unwrap();
+                    platform
+                        .drive
+                        .add_to_system_credits(
+                            sender.identity.balance(),
+                            guard.as_ref(),
+                            platform_version,
+                        )
+                        .expect("expected to add to system credits");
+                    platform
+                        .drive
+                        .add_new_identity(
+                            sender.identity.clone(),
+                            false,
+                            &BlockInfo::default(),
+                            true,
+                            guard.as_ref(),
+                            platform_version,
+                        )
+                        .expect("expected to add the identity");
+                }
+                let state = PlatformState::clone(&platform.state.load());
+                let quorum_hash = state.current_validator_set_quorum_hash().into();
+                let block_time_ms = block_times_around_a_checkpoint_interval()[0];
+                app.block_execution_context()
+                    .write()
+                    .unwrap()
+                    .replace(block_execution_context(state, 1, block_time_ms, None));
+                let chain_id = platform.config.abci.chain_id.clone();
+                let request = finalize_block_request(chain_id, quorum_hash, 1, block_time_ms);
+                finalize_block::<_, MockCoreRPCLike>(&app, request)
+                    .expect("the block must finalize");
+
+                for _ in TYPES {
+                    // A slow machine may take longer to commit than a check waits
+                    match answers.recv().expect("an answer") {
+                        (_, Ok(0)) => {}
+                        (check_tx_type, Err(error)) => assert!(
+                            matches!(
+                                error,
+                                Error::Execution(ExecutionError::CheckTxStateNotCommitted)
+                            ),
+                            "{check_tx_type:?}: {error}"
+                        ),
+                        (check_tx_type, Ok(code)) => {
+                            panic!("{check_tx_type:?}: refused with {code}")
+                        }
+                    }
+                }
+            });
+
+            for check_tx_type in TYPES {
+                let code = check(&platform, &transaction, check_tx_type).expect("an answer");
+                assert_eq!(code, 0, "{check_tx_type:?}");
+            }
         }
 
         /// Runs a block that holds `raw_state_transitions` through `finalize_block` on `app`,

@@ -19,6 +19,7 @@ use drive::drive::credit_pools::operations::update_unpaid_epoch_index_operation;
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use drive::util::batch::GroveDbOpBatch;
 use platform_version::version::PlatformVersion;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub(crate) fn fast_forward_to_block(
@@ -63,6 +64,9 @@ pub(crate) fn fast_forward_to_block(
     ));
 
     platform.state.store(Arc::new(platform_state.clone()));
+    platform
+        .committed_block_height_guard
+        .store(height, Ordering::Relaxed);
 
     if should_process_epoch_change {
         process_epoch_change(

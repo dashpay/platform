@@ -570,14 +570,24 @@ impl Kept {
 }
 
 impl Bills {
-    pub(crate) fn insert(&self, transaction: [u8; 32], mut bill: Bill) -> Arc<Bill> {
+    /// Keeps a bill, unless it `is_current` no more. A block that is committed after that answer
+    /// forgets the bills of what it ran.
+    pub(crate) fn insert(
+        &self,
+        transaction: [u8; 32],
+        mut bill: Bill,
+        is_current: impl FnOnce() -> bool,
+    ) -> Option<Arc<Bill>> {
         if let Some(earlier) = self.get(&transaction) {
             bill.keep(&earlier);
         }
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_current() {
+            return None;
+        }
         let bill = Arc::new(bill);
         kept.insert(transaction, bill.clone());
-        bill
+        Some(bill)
     }
 
     pub(crate) fn get(&self, transaction: &[u8; 32]) -> Option<Arc<Bill>> {
@@ -797,11 +807,12 @@ mod tests {
             }
         };
         let bills = Bills::default();
-        bills.insert([1; 32], bill(1, [5, 7]));
-        assert_eq!(*bills.insert([1; 32], bill(1, [4, 5])), bill(1, [4, 7]));
-        assert_eq!(*bills.insert([1; 32], bill(1, [4, 9])), bill(1, [4, 9]));
+        let insert = |bill| (*bills.insert([1; 32], bill, || true).unwrap()).clone();
+        insert(bill(1, [5, 7]));
+        assert_eq!(insert(bill(1, [4, 5])), bill(1, [4, 7]));
+        assert_eq!(insert(bill(1, [4, 9])), bill(1, [4, 9]));
         let other = bill(2, [1, 1]);
-        assert_eq!(*bills.insert([1; 32], other.clone()), other);
+        assert_eq!(insert(other.clone()), other);
     }
 
     #[test]
@@ -813,7 +824,7 @@ mod tests {
             hash
         };
         for number in 0..5 * MOST_BILLS {
-            bills.insert(hash(number), Bill::default());
+            bills.insert(hash(number), Bill::default(), || true);
             assert!(bills.get(&hash(0)).is_some());
         }
         for number in 4 * MOST_BILLS + 10..5 * MOST_BILLS {

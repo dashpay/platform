@@ -1,8 +1,10 @@
 mod checkpoint_attempt;
+mod committed_state;
 mod consensus_params;
 #[cfg(any(feature = "mocks", test))]
 mod mock;
 
+pub(crate) use self::committed_state::{CommittedStateWait, StateNotCommitted};
 pub(crate) use self::consensus_params::{
     activation_consensus_version, validate_activation_params, validate_consensus_params_record,
 };

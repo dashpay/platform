@@ -11,7 +11,7 @@ use crate::abci::AbciResponseInfoGetter;
 use crate::execution::engine::order_rules::tests::{
     asked, check as check_transaction, choices_from, choose, choose_for, choose_from, cost,
     cost_limit, decoded, first_of, load_of, order_and_run, pick, picks, refusal, run_cost,
-    standing, Few,
+    standing, standing_of, Few,
 };
 use crate::execution::engine::order_rules::{
     Bill, BlockOrder, EarlierOrders, OrderChoice, Party, RanOrder, Standing,
@@ -398,7 +398,7 @@ async fn should_commit_a_build_in_the_round_that_decided_it() {
     let app = ConsensusAbciApplication::new(&p.platform);
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
     for one in &order.txs {
-        p.bills.insert(hash_single(one), Bill::default());
+        p.bills.insert(hash_single(one), Bill::default(), || true);
     }
     let block = RequestProcessProposal {
         round: 2,
@@ -423,6 +423,41 @@ async fn should_commit_a_build_in_the_round_that_decided_it() {
     let has_bill = |one: &Vec<u8>| p.bills.get(&hash_single(one)).is_some();
     let has_bill: Vec<_> = order.txs.iter().map(has_bill).collect();
     assert_eq!(has_bill, [false, true, false], "what ran costs nobody more");
+}
+
+/// Its bill would count for what somebody orders again.
+#[tokio::test]
+async fn should_not_keep_the_bill_of_a_transaction_that_ran_while_it_was_checked() {
+    let mut p = platform();
+    let order = payments(&mut p).await;
+    ready(&mut p, VERSION);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    let height = || p.committed_block_height_guard.load(Ordering::Relaxed);
+    let end_check = |one: &[u8], began: u64| {
+        p.standing(one, Some(Bill::default()), began, PlatformVersion::latest())
+            .unwrap();
+        p.bills.get(&hash_single(one)).is_some()
+    };
+    let [ran, waits] = [&order.txs[0], &order.txs[1]];
+    let began = height();
+    assert!(end_check(ran, began));
+
+    let block = only(&order, &[0, 2]);
+    app.adopt_block(&block).unwrap();
+    app.extend_vote(RequestExtendVote {
+        hash: block.hash.clone(),
+        height: block.height,
+        round: block.round,
+    })
+    .unwrap();
+    app.finalize_block(finalize(&p, &block, built.app_hash))
+        .unwrap();
+
+    assert_ne!(height(), began);
+    assert!(!end_check(ran, began), "the block has forgotten it");
+    assert!(!end_check(waits, began), "it is checked again");
+    assert!(end_check(waits, height()));
 }
 
 fn chain_lock(block_height: u32) -> ChainLock {
@@ -1459,15 +1494,14 @@ fn should_take_the_votes_of_others_when_those_of_one_voter_were_left_out() {
         version,
     );
     let bill = Some(bill.unwrap());
-    let standing = p.standing(&next, bill, version).unwrap();
-    assert_eq!(standing, Standing::Funded);
+    assert_eq!(standing_of(&p, &next, bill), Standing::Funded);
     let poor = Few {
         count: 1,
         is_late: false,
     };
     let sure = vote(5, 1, &other_poll);
     assert_eq!(
-        p.standing(&sure, Some(Bill::default()), version).unwrap(),
+        standing_of(&p, &sure, Some(Bill::default())),
         Standing::Funded
     );
     let open: &[&[u8]] = &[&vote(6, 1, &poll)];

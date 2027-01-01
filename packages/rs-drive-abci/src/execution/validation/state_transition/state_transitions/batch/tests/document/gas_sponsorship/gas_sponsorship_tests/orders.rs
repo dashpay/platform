@@ -213,13 +213,11 @@ async fn should_refuse_what_takes_long_of_a_sponsored_signer_who_cannot_pay_for_
     let mut game = sponsored_game();
     let poor = strangers(&mut game, 10..11, 0).await;
     let rich = strangers(&mut game, 20..21, RICH).await;
-    let version = PlatformVersion::latest();
     let standing_of_long = |one: &[u8]| {
         assert_eq!(tests::check(&game.platform, one, false).0, 0);
         let mut bill = (*game.platform.bills.get(&hash_single(one)).unwrap()).clone();
         bill.is_long = true;
-        let standing = game.platform.standing(one, Some(bill), version);
-        standing.unwrap()
+        tests::standing_of(&game.platform, one, Some(bill))
     };
     let signer = tests::decoded(&poor[0]).owner_id().unwrap();
     let Standing::Refused(Some(missing)) = standing_of_long(&poor[0]) else {
@@ -231,10 +229,8 @@ async fn should_refuse_what_takes_long_of_a_sponsored_signer_who_cannot_pay_for_
     let sponsor = game.contract_owner.id();
     change_balance(&game, sponsor, -((RICH - 1000) as SignedCredits));
     let bill = game.platform.bills.get(&hash_single(&rich[0])).unwrap();
-    let standing = game
-        .platform
-        .standing(&rich[0], Some((*bill).clone()), version);
-    let Standing::Refused(Some(missing)) = standing.unwrap() else {
+    let standing = tests::standing_of(&game.platform, &rich[0], Some((*bill).clone()));
+    let Standing::Refused(Some(missing)) = standing else {
         panic!("nobody might pay for it");
     };
     assert_eq!(
