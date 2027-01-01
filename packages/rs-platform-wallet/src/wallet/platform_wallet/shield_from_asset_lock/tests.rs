@@ -1,6 +1,7 @@
 //! A shield paid by an asset lock, recorded as a pending operation and resolved against a mock
 //! SDK, with bundles made without a proof.
 
+use std::pin::pin;
 use std::sync::atomic::AtomicBool;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
@@ -776,6 +777,45 @@ async fn should_show_a_shield_the_user_gave_up_on_as_unknown() {
     assert!(!sent.record().is_open());
     assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
     assert_eq!(sent.row_statuses().await, [Unknown, Unknown]);
+}
+
+/// A resume proved the shield again and records that attempt while the user stops the retries. The
+/// record keeps both attempts, and neither leaves a row that stays pending.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_settle_the_row_of_an_attempt_recorded_while_the_user_gives_up() {
+    let mut sent = Sent::plain().await;
+    let again = unproved_actions(SHIELDED_ACCOUNT, None, AMOUNT);
+    sent.bundles.push(again);
+    let row = sent.stage_row(SHIELDED_ACCOUNT, 1).await;
+    let outbox = sent.wallet.outbox();
+    // Giving up has read the record once it waits for the rows.
+    let rows = sent.coordinator.store().read().await;
+    let mut giving_up = pin!(outbox.give_up(&sent.wallet, sent.operation));
+    assert!(futures::poll!(giving_up.as_mut()).is_pending());
+
+    outbox
+        .send_further_attempt(
+            &sent.sdk,
+            &sent.wallet,
+            sent.operation,
+            &sent.signed(1, 1),
+            None,
+            || row.hand_to_host(sent.wallet.persister()),
+            sent.sdk.version(),
+        )
+        .await
+        .unwrap();
+    drop(rows);
+    giving_up.await.unwrap();
+
+    assert_eq!(sent.record().state, OperationState::Abandoned);
+    assert_eq!(sent.record().attempts.len(), 2);
+    assert_eq!(sent.row_statuses().await, [Unknown, Unknown]);
+    // The row of the first attempt is written by both turns of giving up.
+    assert_eq!(
+        sent.statuses_on_disk(),
+        [Pending, Pending, Unknown, Unknown, Unknown]
+    );
 }
 
 /// Nothing of the shield was sent: its row, which the host was given as the dispatch was claimed,

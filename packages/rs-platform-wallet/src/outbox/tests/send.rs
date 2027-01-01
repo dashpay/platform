@@ -605,6 +605,10 @@ async fn should_run_the_hook_of_a_further_attempt_between_its_record_and_its_dis
             None,
             || {
                 assert_eq!(store.calls()[before..], ["record_attempt"]);
+                assert!(
+                    outbox.changing.try_lock().is_err(),
+                    "one step with the record beside whoever closes the operation"
+                );
                 seen.lock().unwrap().push("the hook".to_string());
             },
             sdk.version(),

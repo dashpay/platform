@@ -365,10 +365,16 @@ impl Outbox {
         }
     }
 
-    /// Give up on a dispatched operation ([`Self::abandon`]) once what that
-    /// leaves in the wallet's state is written, as every outcome is before its
-    /// record is closed: nothing would write it afterwards, so a stop in
+    /// Give up on a dispatched operation ([`Self::abandon_written`]) once what
+    /// that leaves in the wallet's state is written, as every outcome is before
+    /// its record is closed: nothing would write it afterwards, so a stop in
     /// between would leave the activity row of a shield pending for good.
+    ///
+    /// A call that resumes the operation can record a further attempt while
+    /// that is written, and tell the host of it. The operation is then not
+    /// closed yet: what giving up leaves is written once more, for that attempt
+    /// too. It waits neither for that call nor for a resolver, which can take as
+    /// long as the network does.
     ///
     /// An operation this build cannot read tells nothing to write.
     pub(crate) async fn give_up(
@@ -376,32 +382,47 @@ impl Outbox {
         wallet: &PlatformWallet,
         id: OperationId,
     ) -> Result<(), GiveUpError> {
-        match self.store().get(id) {
-            Ok(Some(mut record)) if record.wallet_id == wallet.wallet_id() => {
-                record
-                    .abandon(now())
-                    .map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
-                let generation = wallet.core().generation_payment_guard().await;
-                if !wallet.core().is_current_generation().await {
-                    return Err(ApplyError::WalletRemoved.into());
-                }
-                record
-                    .kind
-                    .apply(
-                        HandlerContext {
-                            wallet,
-                            executed: None,
-                        },
-                        &record,
-                        &record.state,
-                        &generation,
-                    )
-                    .await?;
+        loop {
+            let written = self.write_given_up(wallet, id).await?;
+            if self.abandon_written(wallet.wallet_id(), id, written)? {
+                return Ok(());
             }
-            Ok(_) | Err(OutboxStoreError::Unreadable(_)) => {}
-            Err(error) => return Err(error.into()),
         }
-        Ok(self.abandon(wallet.wallet_id(), id)?)
+    }
+
+    /// Write what giving up on the operation `id` leaves in the wallet's state.
+    /// Returns how many attempts the record had, or `None` for one that is not
+    /// there to be read, or not the wallet's.
+    async fn write_given_up(
+        &self,
+        wallet: &PlatformWallet,
+        id: OperationId,
+    ) -> Result<Option<usize>, GiveUpError> {
+        let mut record = match self.store().get(id) {
+            Ok(Some(record)) if record.wallet_id == wallet.wallet_id() => record,
+            Ok(_) | Err(OutboxStoreError::Unreadable(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        record
+            .abandon(now())
+            .map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
+        let generation = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(ApplyError::WalletRemoved.into());
+        }
+        record
+            .kind
+            .apply(
+                HandlerContext {
+                    wallet,
+                    executed: None,
+                },
+                &record,
+                &record.state,
+                &generation,
+            )
+            .await?;
+        Ok(Some(record.attempts.len()))
     }
 
     /// Send the stored bytes of a dispatched operation once more, when

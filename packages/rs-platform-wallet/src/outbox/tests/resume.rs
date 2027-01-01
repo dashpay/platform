@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dash_async::WorkerStatus;
@@ -31,7 +31,7 @@ use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
 use crate::manager::WalletWorker;
 use crate::outbox::crash_point::{Stage, CRASH_AT_VARIABLE, CRASH_LOG_PREFIX};
-use crate::outbox::kind::Attribution;
+use crate::outbox::kind::{Attribution, OperationKind, Probe};
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{
     DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
@@ -799,6 +799,43 @@ async fn should_give_up_only_once_what_that_leaves_is_written() {
 
     assert_eq!(fixture.persister.stored().len(), stores + 1);
     assert_eq!(stored(fixture.store(), id).state, OperationState::Abandoned);
+}
+
+/// A resume records a further attempt while what giving up leaves is written: it is written again,
+/// for that attempt too, before the record is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_write_what_giving_up_leaves_for_an_attempt_recorded_meanwhile() {
+    let store = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
+    let fixture = Fixture::over(Arc::clone(&store) as Arc<dyn OutboxStore>).await;
+    let id = dispatched_on_asset_lock(
+        fixture.store(),
+        fixture.wallet_id,
+        OperationKind::Probe(Probe {
+            attribution: Attribution::Unknown,
+            stores: true,
+            further_attempts: true,
+        }),
+        1,
+    );
+    let stores = fixture.persister.stored().len();
+    let is_recorded = AtomicBool::new(false);
+    store.after("get", move |store| {
+        if !is_recorded.swap(true, Ordering::SeqCst) {
+            store.record_attempt(id, asset_lock_attempt(1, 1)).unwrap();
+        }
+    });
+
+    fixture
+        .manager
+        .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+        .await
+        .expect("abandoned");
+
+    assert_eq!(fixture.persister.stored().len(), stores + 2);
+    let record = stored(fixture.store(), id);
+    assert_eq!(record.state, OperationState::Abandoned);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(fixture.events.seen().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
