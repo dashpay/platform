@@ -1167,6 +1167,10 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// signs later on demand.
     /// The `tracing::info!` summary reports `wallets_rehydrated`.
     ///
+    /// The coins and balances of a wallet are right only once the payments in its
+    /// `unconfirmed_outgoing_txs` are applied to it, as `PlatformWalletManager` does: until then
+    /// the coins they spend are unspent here, beside the change of the same payments.
+    ///
     /// # Load policy
     ///
     /// Under [`LoadPolicy::Strict`](crate::LoadPolicy) — the default — any

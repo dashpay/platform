@@ -635,6 +635,50 @@ async fn should_keep_an_instant_locked_transaction_unconfirmed_when_its_block_is
     }
 }
 
+/// The store keeps the time it first had a payment, also when a fork takes the
+/// payment out of its block much later. Only a payment without an InstantSend
+/// lock is given up for its age, and a fork puts none of those back: its row
+/// goes, and the payment gets a new time when the wallet sees it again. A row
+/// from before the store kept times has none.
+#[tokio::test]
+async fn should_not_give_a_payment_up_for_its_age_when_its_block_is_dropped() {
+    for (is_locked, first_seen) in [(false, "1"), (false, "NULL"), (true, "1"), (true, "NULL")] {
+        let case = format!("locked: {is_locked}, first seen: {first_seen}");
+        let mut session = Session::open(Rounds::PerStep).await;
+        let funding = session.chain.funding;
+        let payment = session.chain.spend(funding, FUNDING);
+        let lock = is_locked.then(|| instant_lock(&payment));
+        session.chain.relay(&payment, lock).await;
+        session.chain.mine(vec![payment.clone()]).await;
+        session.chain.sync().await;
+        session.step().await;
+        session
+            .store
+            .persister()
+            .lock_conn_for_test()
+            .execute(
+                &format!("UPDATE core_transactions SET first_seen = {first_seen}"),
+                [],
+            )
+            .unwrap();
+
+        session.chain.fork_at(BASE).await;
+
+        let restored = session.assert_restart_matches_memory().await;
+        let change = OutPoint::new(payment.txid(), 0);
+        assert_eq!(restored.coins.contains_key(&change), is_locked, "{case}");
+        assert_eq!(restored.coins.contains_key(&funding), !is_locked, "{case}");
+        let rows = session.store.transaction_rows(&payment.txid());
+        assert_eq!(rows.len(), usize::from(is_locked), "{case}: {rows:?}");
+
+        session.chain.mine(vec![payment.clone()]).await;
+        session.chain.sync().await;
+        let restored = session.assert_restart_matches_memory().await;
+        assert!(restored.coins.contains_key(&change), "{case}");
+        assert!(!restored.coins.contains_key(&funding), "{case}");
+    }
+}
+
 /// A double spend sweeps the wallet's own unconfirmed payment, then a fork
 /// drops the block that held the winner: the store holds what the wallet
 /// holds, and neither transaction comes back.
