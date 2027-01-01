@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.wallet.PendingOperation
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 
@@ -44,6 +45,13 @@ internal object Events {
         "type" to "dashPaySyncing",
         "managerId" to managerId,
         "syncing" to syncing,
+    )
+
+    /** A `pendingOperationResolved` event for the operation Rust reported closed. */
+    fun pendingOperationResolved(managerId: String, operation: PendingOperation): Map<String, Any?> = mapOf(
+        "type" to "pendingOperationResolved",
+        "managerId" to managerId,
+        "operation" to WalletResults.pendingOperation(operation),
     )
 
     /**
