@@ -12,6 +12,7 @@ pub mod identity_manager_start_state;
 pub mod identity_scan_state;
 pub mod key_exchange;
 pub mod merge;
+pub mod pending_broadcast;
 pub mod persistence_capabilities;
 pub mod platform_address_recipients;
 pub mod platform_address_sync_start_state;
@@ -66,6 +67,7 @@ pub use key_exchange::{
     KeyExchangeTagKeyEntry, PrivateContactRequestV2Record,
 };
 pub use merge::Merge;
+pub use pending_broadcast::{PendingBroadcast, StoredPendingBroadcasts};
 pub use persistence_capabilities::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 pub use platform_address_recipients::{
     PlatformAddressRecipients, PlatformAddressRecipientsDecodeError,

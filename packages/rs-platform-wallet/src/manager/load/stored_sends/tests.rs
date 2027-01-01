@@ -1,0 +1,214 @@
+use dashcore::{OutPoint, Transaction, Txid};
+
+use crate::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
+use crate::test_support::phone::{eventually, Answer, Phone, Process};
+use crate::test_support::prelude::*;
+
+const COIN: u64 = 10_000_000;
+const PAYMENT: u64 = 1_000_000;
+
+/// A payment that spends `inputs` and gives the phone `change`.
+fn payment(phone: &Phone, inputs: &[OutPoint], change: u64) -> Transaction {
+    spend_of(
+        inputs,
+        vec![
+            pay(PAYMENT, &foreign_address(1)),
+            pay(change, &phone.address()),
+        ],
+    )
+}
+
+async fn handed(process: &Process, transactions: &[Txid]) {
+    eventually("the stored payments are sent", async || {
+        process.network.handed() == transactions
+    })
+    .await;
+}
+
+/// The app is killed while it sends. The row is all that is left of the payment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_a_payment_whose_process_ended_during_the_send() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let killed = phone.launch([Answer::Hangs]).await;
+    let signed = killed.sign(PAYMENT).await.unwrap();
+    let txid = signed.transaction().txid();
+    let one = [txid];
+    tokio::select! {
+        _ = killed.send(&signed) => panic!("the send never ends"),
+        () = handed(&killed, &one) => {}
+    }
+    assert_eq!(killed.rows(), [txid]);
+    drop(killed);
+
+    let next = phone.launch([Answer::Unanswered]).await;
+
+    assert!(next.has_recorded(&txid).await);
+    let coins = next.coins().await;
+    assert!(!coins.contains(&phone.coins()[0]), "its coin is taken");
+    assert!(next.rows().is_empty());
+    let changes = next.core_changes();
+    let replaced = changes
+        .iter()
+        .find(|core| core.pending_broadcasts.get(&txid) == Some(&None))
+        .unwrap();
+    let recorded: Vec<Txid> = replaced.records.iter().map(|record| record.txid).collect();
+    assert_eq!(recorded, [txid], "the record comes with the deletion");
+    assert!(!replaced.account_records.is_empty());
+    assert_eq!(replaced.spent_utxos.len(), 1);
+    assert_eq!(replaced.new_utxos.len(), 1, "the change");
+    handed(&next, &[txid]).await;
+    next.end().await;
+
+    // The record is an unconfirmed send like any other.
+    let later = phone.launch([]).await;
+    handed(&later, &[txid]).await;
+    assert!(later.rows().is_empty());
+    later.end().await;
+}
+
+/// The clock may have gone back between the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_a_payment_before_the_one_that_spends_its_change() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let parent = payment(&phone, &phone.coins(), 8_000_000);
+    let change = OutPoint::new(parent.txid(), 1);
+    let child = payment(&phone, &[change], 6_000_000);
+    phone.left_unfinished(&[(&child, 1), (&parent, 2)]);
+
+    let process = phone.launch([]).await;
+
+    let left = OutPoint::new(child.txid(), 1);
+    assert_eq!(process.coins().await, [left]);
+    handed(&process, &[parent.txid(), child.txid()]).await;
+    assert!(process.rows().is_empty());
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_the_older_of_two_payments_with_one_coin() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let older = payment(&phone, &phone.coins(), 8_000_000);
+    let newer = payment(&phone, &phone.coins(), 7_000_000);
+    phone.left_unfinished(&[(&newer, 2), (&older, 1)]);
+
+    let process = phone.launch([]).await;
+
+    handed(&process, &[older.txid()]).await;
+    assert!(!process.has_recorded(&newer.txid()).await);
+    assert!(process.rows().is_empty());
+    process.end().await;
+}
+
+/// One of its coins went to another transaction while the app did not run. The other is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_drop_a_payment_that_lost_a_coin() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let coins = phone.coins();
+    let lost = payment(&phone, &[coins[0], outside(9)], 8_000_000);
+    phone.left_unfinished(&[(&lost, 1)]);
+
+    let process = phone.launch([]).await;
+
+    assert_eq!(process.coins().await, coins);
+    assert!(!process.has_recorded(&lost.txid()).await);
+    assert!(process.rows().is_empty());
+    assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
+    assert!(process.network.handed().is_empty());
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_delete_a_row_it_cannot_read_and_send_the_others() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let readable = payment(&phone, &phone.coins(), 8_000_000);
+    let damaged = payment(&phone, &[outside(9)], 8_000_000);
+    phone.left_unfinished(&[(&readable, 1), (&damaged, 2)]);
+    phone.store().damage_pending_broadcast(damaged.txid());
+
+    let process = phone.launch([]).await;
+
+    handed(&process, &[readable.txid()]).await;
+    assert!(process.rows().is_empty());
+    process.end().await;
+}
+
+/// The store lists the send, so its coin is spent when the row is looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_a_recorded_payment_once_and_delete_its_row() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let first = phone.launch([Answer::Unanswered]).await;
+    let signed = first.sign(PAYMENT).await.unwrap();
+    let txid = signed.transaction().txid();
+    first.send(&signed).await.unwrap_err();
+    eventually("the record is stored", async || first.rows().is_empty()).await;
+    first.end().await;
+    phone.left_unfinished(&[(signed.transaction(), 1)]);
+
+    let process = phone.launch([]).await;
+
+    assert!(process.rows().is_empty());
+    handed(&process, &[txid]).await;
+    assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
+    process.end().await;
+    assert_eq!(phone.store().pending_broadcasts(&phone.wallet_id()), []);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_fail_a_load_that_cannot_read_the_rows_and_keep_them() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let stored = payment(&phone, &phone.coins(), 8_000_000);
+    phone.left_unfinished(&[(&stored, 1)]);
+    let process = phone.process([]);
+
+    process
+        .persister()
+        .fail_next_pending_broadcasts_load(PersistenceErrorKind::Transient);
+    let failed = process.manager.load_from_persistor().await;
+
+    assert!(failed.is_err());
+    assert!(process.manager.list_wallet_ids_blocking().is_empty());
+    assert_eq!(process.rows(), [stored.txid()]);
+    assert!(process.network.handed().is_empty());
+
+    process.manager.load_from_persistor().await.unwrap();
+    handed(&process, &[stored.txid()]).await;
+    assert!(process.rows().is_empty());
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_ask_a_backend_that_keeps_no_rows() {
+    let phone = Phone::with_coins(&[COIN])
+        .await
+        .attesting(PersistenceCapabilities::ATOMIC_CHANGESETS);
+    let process = phone.process([]);
+    process
+        .persister()
+        .fail_next_pending_broadcasts_load(PersistenceErrorKind::Fatal);
+
+    process.manager.load_from_persistor().await.unwrap();
+
+    process.end().await;
+}
+
+/// An app loads again whenever it is activated. The send that runs owns its row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_leave_the_row_of_a_running_send_to_it() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let process = phone.launch([Answer::Hangs]).await;
+    let signed = process.sign(PAYMENT).await.unwrap();
+    let txid = signed.transaction().txid();
+
+    tokio::select! {
+        _ = process.send(&signed) => panic!("the send never ends"),
+        () = async {
+            handed(&process, &[txid]).await;
+            process.manager.load_from_persistor().await.unwrap();
+        } => {}
+    }
+
+    assert_eq!(process.rows(), [txid]);
+    assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
+    assert_eq!(process.network.handed(), [txid]);
+    process.end().await;
+}

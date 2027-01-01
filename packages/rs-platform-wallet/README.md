@@ -22,6 +22,13 @@ The contracts are on the types they bind. These rules span more than one type:
   itself: a transaction that lost an input to an InstantSend-locked one ends as
   `TransactionSuperseded`, not as `MaybeSent`. A winner that is only in a block
   is no proof, because the block can be replaced, and nothing a node answers is.
+- **A Core payment is stored before it is sent.** A new way to pay sends with
+  `CoreWallet::send_stored`. The row goes with the record of its transaction, or
+  once the transaction was not sent or has lost; a load records and sends what
+  is left. A payment that could not be stored is not sent. Without
+  `PersistenceCapabilities::DURABLE_SENDS` nothing is stored, and a process
+  killed during the send forgets the payment. An asset lock has its own row, and
+  the caller of a raw broadcast keeps its transaction itself.
 - **No new lock beside an unfinished one.** A registration is refused while any
   registration lock of the wallet is unfinished, a top-up while an unfinished
   lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may

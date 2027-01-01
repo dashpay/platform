@@ -3,11 +3,11 @@
 //! in-broadcast outpoint pins that fence a mid-dispatch transaction's inputs
 //! against concurrent re-selection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dashcore::{OutPoint, Transaction};
+use dashcore::{OutPoint, Transaction, Txid};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, RwLockReadGuard};
 use zeroize::Zeroizing;
 
@@ -41,6 +41,10 @@ pub struct WalletGeneration {
     lifecycle: Arc<RwLock<()>>,
     in_broadcast: Arc<InBroadcastFences>,
     sends_in_flight: Arc<SendsInFlight>,
+    /// The transactions this session stored before sending them, or loaded as such rows. None is
+    /// taken out: deleting a row twice is harmless, and a record that a store refused the first
+    /// time then still takes the row with it.
+    stored_sends: Mutex<HashSet<Txid>>,
     /// This session's key exchange wrapping key: per generation, so a wallet re-created under
     /// the same id asks the host's secure store again.
     key_exchange_wrapping_key: KeyExchangeWrappingKeySlot,
@@ -166,6 +170,7 @@ impl WalletGeneration {
             lifecycle: Arc::new(RwLock::new(())),
             in_broadcast: fences,
             sends_in_flight: Arc::default(),
+            stored_sends: Mutex::default(),
             key_exchange_wrapping_key: KeyExchangeWrappingKeySlot::default(),
             key_exchange_reads: tokio::sync::Mutex::new(()),
             #[cfg(test)]
@@ -175,6 +180,34 @@ impl WalletGeneration {
 
     pub(crate) fn sends_in_flight(&self) -> &Arc<SendsInFlight> {
         &self.sends_in_flight
+    }
+
+    /// The store has, or is about to have, a row of `txid` (`CoreChangeSet::pending_broadcasts`).
+    /// Called before the wallet can record the transaction.
+    pub(crate) fn note_stored_send(&self, txid: Txid) {
+        self.stored_sends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(txid);
+    }
+
+    /// Those of `txids` whose row may be in the store.
+    pub(crate) fn stored_sends_among<'a>(
+        &self,
+        txids: impl IntoIterator<Item = &'a Txid>,
+    ) -> Vec<Txid> {
+        let stored = self
+            .stored_sends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if stored.is_empty() {
+            return Vec::new();
+        }
+        txids
+            .into_iter()
+            .filter(|txid| stored.contains(*txid))
+            .copied()
+            .collect()
     }
 
     /// The key exchange wrapping key this session holds, if the host's secure store gave it.

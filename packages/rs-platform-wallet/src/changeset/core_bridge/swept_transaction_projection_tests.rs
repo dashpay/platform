@@ -209,3 +209,19 @@ async fn a_later_sweep_that_keeps_a_coin_spent_outlives_an_earlier_release() {
     assert_eq!(cs.sweeps[0].released_outpoints, vec![freed]);
     assert!(cs.sweeps[1].released_outpoints.is_empty());
 }
+
+/// A payment that loses later than its send leaves the store with its row, in one changeset.
+#[tokio::test]
+async fn should_delete_the_stored_send_a_sweep_removes() {
+    let (manager, wallet_id, generation, _) = fixtures::funded_bip44().await;
+    let lost = txid(1);
+    generation.note_stored_send(lost);
+    let event = super::sent_payment_verdict_tests::sweep_of(wallet_id, lost);
+    let mut batch = BTreeMap::new();
+
+    project_event_into_batch(&manager, &DurableCursors::default(), &event, &mut batch).await;
+
+    let core = &batch[&wallet_id].core;
+    assert_eq!(core.sweeps[0].txids, vec![lost]);
+    assert_eq!(core.pending_broadcasts, BTreeMap::from([(lost, None)]));
+}

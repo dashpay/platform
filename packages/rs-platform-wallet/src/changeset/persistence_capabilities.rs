@@ -154,12 +154,26 @@ impl PersistenceCapabilities {
     /// owned one, so the wallet builds no external funding for it.
     pub const ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Self = Self(1 << 19);
 
+    /// Signed transactions are stored before they are sent: a stored `CoreChangeSet`'s
+    /// `pending_broadcasts` are durably applied, and a restart hands every stored row back through
+    /// [`load_pending_broadcasts`](crate::changeset::PlatformWalletPersistence::load_pending_broadcasts).
+    /// Only with [`Self::ATOMIC_CHANGESETS`] does the wallet rely on it ([`Self::DURABLE_SENDS`]).
+    /// Without it a send is what it was before: a process killed between the send and the first
+    /// record of the transaction forgets it.
+    pub const PENDING_BROADCASTS: Self = Self(1 << 20);
+
     /// Index of the highest bit declared above. It lives here, beside the constants, so adding a
     /// bit and bumping this is one edit in one place — and `every_declared_bit_has_a_stable_name`
     /// walks up to it, so a new bit that never reaches `KNOWN` fails a test instead of gating
     /// behaviour invisibly. The same test asserts nothing above it is named, which is what catches
     /// a bit added without bumping this.
-    const HIGHEST_DECLARED_BIT: u32 = 19;
+    const HIGHEST_DECLARED_BIT: u32 = 20;
+
+    /// Capabilities required for a transaction to be stored before it is sent. Atomic changesets,
+    /// because the row goes in the changeset that brings the transaction's record: a backend that
+    /// kept only the deletion would lose the transaction, and one that kept only the record would
+    /// send it again after a restart.
+    pub const DURABLE_SENDS: Self = Self(Self::ATOMIC_CHANGESETS.0 | Self::PENDING_BROADCASTS.0);
 
     /// Capabilities required before funding an invitation voucher and exporting its key: the
     /// invitation's record, the funding lock's row it belongs to and the funding indices, stored
@@ -330,6 +344,10 @@ impl PersistenceCapabilities {
                 PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
                 "asset_lock_platform_address_recipients",
             ),
+            (
+                PersistenceCapabilities::PENDING_BROADCASTS,
+                "pending_broadcasts",
+            ),
         ];
 
         KNOWN
@@ -340,7 +358,7 @@ impl PersistenceCapabilities {
 }
 
 const _: () = assert!(
-    PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS.bits()
+    PersistenceCapabilities::PENDING_BROADCASTS.bits()
         == 1u64 << PersistenceCapabilities::HIGHEST_DECLARED_BIT,
     "HIGHEST_DECLARED_BIT must name the highest declared capability bit"
 );
@@ -393,6 +411,7 @@ mod tests {
             PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS.bits(),
             0x80000
         );
+        assert_eq!(PersistenceCapabilities::PENDING_BROADCASTS.bits(), 0x100000);
         assert_eq!(PersistenceCapabilities::WALLET_DRAIN.bits(), 0x2285);
         assert_eq!(
             PersistenceCapabilities::ASSET_LOCK_RECONCILIATION.bits(),

@@ -34,6 +34,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 
 use crate::changeset::merge::Merge;
+use crate::changeset::pending_broadcast::PendingBroadcast;
 use crate::changeset::platform_address_recipients::PlatformAddressRecipients;
 use crate::wallet::identity::state::managed_identity::{
     BlockTime, DpnsNameInfo, IdentityStatus, ManagedIdentity,
@@ -167,6 +168,14 @@ pub struct CoreChangeSet {
     /// `true` locks the outpoint, `false` unlocks it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub outpoint_locks: BTreeMap<OutPoint, bool>,
+
+    /// Changes to the signed transactions stored before they are sent: `Some` stores the row,
+    /// `None` deletes it, if there is one. On merge the later change of a transaction wins.
+    ///
+    /// A record or a sweep of such a transaction carries the deletion of its row with it, so a
+    /// store that applies a changeset as one unit never holds both and never neither.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub pending_broadcasts: BTreeMap<Txid, Option<PendingBroadcast>>,
 
     /// This wallet's balance in each account that holds its own coins, for the store's account
     /// rows. Computed by the rule the live per-account read uses ([`own_account_balances`]), so a
@@ -610,6 +619,8 @@ impl Merge for CoreChangeSet {
 
         self.outpoint_locks.extend(other.outpoint_locks);
 
+        self.pending_broadcasts.extend(other.pending_broadcasts);
+
         self.account_balances.extend(other.account_balances);
     }
 
@@ -629,6 +640,7 @@ impl Merge for CoreChangeSet {
             && self.last_applied_chain_lock.is_none()
             && self.utxo_credit_verdicts.is_empty()
             && self.outpoint_locks.is_empty()
+            && self.pending_broadcasts.is_empty()
             && self.account_balances.is_empty()
     }
 }

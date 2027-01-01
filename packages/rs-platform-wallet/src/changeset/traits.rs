@@ -4,6 +4,7 @@ use std::error::Error as StdError;
 
 use crate::changeset::changeset::{ChainTruncation, DpnsNameStateEntry, PlatformWalletChangeSet};
 use crate::changeset::client_start_state::ClientStartState;
+use crate::changeset::pending_broadcast::StoredPendingBroadcasts;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
 use crate::changeset::wallet_accounting::{UnaccountedHistory, WalletAccounting};
 use crate::wallet::platform_wallet::WalletId;
@@ -492,6 +493,22 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// work that reads or writes that wallet's platform address state (its sync watermark, its
     /// balances, a sync pass): that work waits for the reload, and the reload for `load`.
     fn load(&self) -> Result<ClientStartState, PersistenceError>;
+
+    /// The signed transactions of `wallet_id` that were stored before they were sent
+    /// (`CoreChangeSet::pending_broadcasts`) and whose row is still there.
+    ///
+    /// Read once for every wallet a load brings back. The wallet decides what becomes of each row
+    /// and deletes it through [`store`](Self::store); the backend keeps and returns all of them,
+    /// the unreadable ones by their txid. They go with the wallet when its rows are deleted.
+    ///
+    /// Required of a backend that attests [`PersistenceCapabilities::PENDING_BROADCASTS`]. The
+    /// default is empty, for a backend that is never given one.
+    fn load_pending_broadcasts(
+        &self,
+        _wallet_id: WalletId,
+    ) -> Result<StoredPendingBroadcasts, PersistenceError> {
+        Ok(StoredPendingBroadcasts::default())
+    }
 
     /// Look up a single core transaction record by `txid` for `wallet_id`.
     ///
