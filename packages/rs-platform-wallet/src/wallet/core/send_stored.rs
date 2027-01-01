@@ -15,6 +15,8 @@
 //!
 //! An answer that frees the coins ([`BroadcastError::frees_inputs`]) is given only once the row is
 //! gone. The user may then pay again with other coins, and a row would bring the first payment back.
+//! So a row that may be there after all is deleted first, and if that fails the answer is
+//! [`BroadcastError::MaybeSent`].
 
 use std::collections::BTreeMap;
 
@@ -57,6 +59,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         // Sent before: its record is stored, or on its way there.
         if self.has_recorded(&txid).await {
             return self.send(transaction).await;
+        }
+
+        // Its store takes nothing any more, so there is no row to answer for.
+        if store.is_retired() {
+            return Err(BroadcastError::Rejected {
+                reason: "the wallet was removed, so the transaction was not sent".to_string(),
+            });
         }
 
         self.generation().note_stored_send(txid);
@@ -104,8 +113,13 @@ fn row_change(txid: Txid, row: Option<PendingBroadcast>) -> PlatformWalletChange
 
 /// The answer for a transaction whose row was refused with `error`, so that it was not sent.
 fn not_stored(store: &WalletPersister, txid: Txid, error: &PersistenceError) -> BroadcastError {
-    // The one refusal after which a load may find the row all the same.
-    if error.kind() == Some(PersistenceErrorKind::Unsettled) {
+    // After any other refusal a load may find the row all the same: a host reports a failed commit,
+    // and a failed rollback, as `Fatal`.
+    let kept_nothing = matches!(
+        error.kind(),
+        Some(PersistenceErrorKind::Transient | PersistenceErrorKind::Constraint)
+    );
+    if !kept_nothing {
         if let Err(error) = store.store(row_change(txid, None)) {
             return may_be_sent_by_the_next_load(txid, &error);
         }

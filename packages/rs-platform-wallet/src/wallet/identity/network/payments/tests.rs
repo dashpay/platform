@@ -9111,7 +9111,7 @@ async fn should_send_a_contact_payment_only_once_it_is_stored() {
             .await
     };
 
-    store.fail_next_store(PersistenceErrorKind::Fatal);
+    store.fail_next_store(PersistenceErrorKind::Transient);
     let refused = pay().await;
     assert_matches!(refused, Err(PlatformWalletError::TransactionBroadcast(_)));
     assert!(store.committed(&wallet_id).is_empty());

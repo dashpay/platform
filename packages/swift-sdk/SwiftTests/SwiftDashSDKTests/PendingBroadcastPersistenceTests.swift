@@ -274,33 +274,88 @@ final class PendingBroadcastPersistenceTests: XCTestCase {
         XCTAssertEqual(try loadRows(), [])
     }
 
+    /// A round that brings the record of the payment `txid`, which spends
+    /// output 0 of `fundingTxid`, and deletes its row. Whether it was committed.
+    private func recordRound(
+        _ handler: PlatformWalletPersistenceHandler, txid: Data, spending fundingTxid: Data
+    ) -> Bool {
+        let name = strdup("Standard { index: 0 }")
+        defer { free(name) }
+        var input = OutPointFFI()
+        Swift.withUnsafeMutableBytes(of: &input.txid) { _ = fundingTxid.copyBytes(to: $0) }
+        var record = TransactionRecordFFI()
+        Swift.withUnsafeMutableBytes(of: &record.txid) { _ = txid.copyBytes(to: $0) }
+        record.first_seen = 1_700_000_000
+        record.input_outpoints_count = 1
+
+        handler.beginChangeset(walletId: walletId)
+        var success = withUnsafeMutablePointer(to: &input) { inputPointer in
+            record.input_outpoints = inputPointer
+            return withUnsafeMutablePointer(to: &record) { recordPointer in
+                var account = AccountChangeSetFFI()
+                account.account_type_name = name
+                account.transactions = recordPointer
+                account.transactions_count = 1
+                return withUnsafeMutablePointer(to: &account) { accountPointer in
+                    var changes = WalletChangeSetFFI()
+                    changes.accounts = accountPointer
+                    changes.accounts_count = 1
+                    return handler.persistWalletChangeset(walletId: walletId, changeset: &changes)
+                }
+            }
+        }
+        XCTAssertTrue(success)
+        do {
+            try handler.persistWalletChangesetPendingBroadcasts(walletId: walletId, changes: [.delete(txid: txid)])
+        } catch {
+            success = false
+        }
+        return handler.endChangeset(walletId: walletId, success: success)
+    }
+
+    /// The next load finds a recorded payment by the link from the coin it
+    /// spends. If the coin could not be read there is no link, so the row has
+    /// to stay, and nothing of the record.
+    func testShouldKeepTheRowWhenTheCoinOfTheRecordCannotBeRead() throws {
+        let (container, _) = try makeHandler()
+        let setup = ModelContext(container)
+        let fundingTxid = Data(repeating: 0x51, count: 32)
+        let funding = PersistentTransaction(txid: fundingTxid, transactionData: Data([4]))
+        setup.insert(funding)
+        let coin = PersistentTxo(transaction: funding, vout: 0, amount: 1_000, address: "coin")
+        coin.walletId = walletId
+        setup.insert(coin)
+        try setup.save()
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: container, network: .testnet,
+            modelFetcher: FetchFaultInjector(faulting: PersistentTxo.self, faultLimit: 1))
+        let payment = pending(0x11)
+        try round(handler, [.store(payment)])
+        func spender() throws -> Data? {
+            try ModelContext(container).fetch(FetchDescriptor<PersistentTxo>()).first?.spendingTransaction?.txid
+        }
+
+        XCTAssertFalse(recordRound(handler, txid: payment.txid, spending: fundingTxid))
+
+        XCTAssertEqual(try loaded(handler), [payment])
+        let reader = ModelContext(container)
+        XCTAssertEqual(try reader.fetch(FetchDescriptor<PersistentTransaction>()).map(\.txid), [fundingTxid])
+        XCTAssertEqual(try reader.fetchCount(FetchDescriptor<PersistentPendingInput>()), 0)
+        XCTAssertNil(try spender())
+
+        XCTAssertTrue(recordRound(handler, txid: payment.txid, spending: fundingTxid))
+        XCTAssertEqual(try loaded(handler), [])
+        XCTAssertEqual(try spender(), payment.txid)
+    }
+
     /// A launch replaces the row of an unfinished payment with its record. The
     /// age of the payment goes on from the row's time, not from the launch.
     func testShouldRecordAStoredPaymentWithTheTimeRustGives() throws {
         let (container, handler) = try makeHandler()
         let txid = pending(0x11).txid
         try round(handler, [.store(pending(0x11))])
-        let name = strdup("Standard { index: 0 }")
-        defer { free(name) }
-        var record = TransactionRecordFFI()
-        Swift.withUnsafeMutableBytes(of: &record.txid) { _ = txid.copyBytes(to: $0) }
-        record.first_seen = 1_700_000_000
 
-        handler.beginChangeset(walletId: walletId)
-        withUnsafeMutablePointer(to: &record) { recordPointer in
-            var account = AccountChangeSetFFI()
-            account.account_type_name = name
-            account.transactions = recordPointer
-            account.transactions_count = 1
-            withUnsafeMutablePointer(to: &account) { accountPointer in
-                var changes = WalletChangeSetFFI()
-                changes.accounts = accountPointer
-                changes.accounts_count = 1
-                XCTAssertTrue(handler.persistWalletChangeset(walletId: walletId, changeset: &changes))
-            }
-        }
-        try handler.persistWalletChangesetPendingBroadcasts(walletId: walletId, changes: [.delete(txid: txid)])
-        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+        XCTAssertTrue(recordRound(handler, txid: txid, spending: Data(repeating: 0x51, count: 32)))
 
         XCTAssertEqual(try loaded(handler), [])
         let records = try ModelContext(container).fetch(FetchDescriptor<PersistentTransaction>())

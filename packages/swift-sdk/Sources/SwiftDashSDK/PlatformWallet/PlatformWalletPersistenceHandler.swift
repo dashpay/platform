@@ -417,6 +417,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// `beginChangeset` and `endChangeset`. Confined to `serialQueue`.
     private var roundOutdatedClaims: [PersistentPendingInput] = []
 
+    /// Set when the open round could not read a coin and took it for missing.
+    /// The record of a payment may then lack the link from the coin it spends,
+    /// by which the next load finds the payment, so the round must not delete
+    /// the payment's stored copy. Cleared by `beginChangeset`. Confined to
+    /// `serialQueue`.
+    private var roundMissedACoin = false
+
     /// The engine's credit verdicts for the open round — every `Received` /
     /// `Change` output this round's records carry that the engine did NOT
     /// credit to the owning account — keyed by the 36-byte outpoint.
@@ -2990,7 +2997,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     /// Resolve a `PersistentTxo` by its unique 36-byte `outpoint`.
     private func fetchTxoRow(outpoint: Data) -> PersistentTxo? {
-        try? fetchTxoRowChecked(outpoint: outpoint)
+        do {
+            return try fetchTxoRowChecked(outpoint: outpoint)
+        } catch {
+            roundMissedACoin = true
+            return nil
+        }
     }
 
     /// Throwing core of `fetchTxoRow`: `nil` is a successful miss, a read
@@ -4064,6 +4076,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             self.roundUtxoCreditVerdicts = [:]
             self.roundUtxoCreditTally = UtxoCreditVerdictTally()
             self.roundOutdatedClaims = []
+            self.roundMissedACoin = false
             SDKLogger.event(
                 "persistence_changeset_started",
                 category: .persistence,
@@ -6276,7 +6289,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Gated on the wallet's row and filed under its network as the outpoint
     /// locks are. A wallet with no row has nothing to delete, but a
     /// transaction to store for it is refused, because it would be sent
-    /// without being kept.
+    /// without being kept. A deletion is refused in a round that could not
+    /// read a coin (`roundMissedACoin`): the whole round rolls back, and the
+    /// next load finds the payment by its row.
     func persistWalletChangesetPendingBroadcasts(
         walletId: Data, changes: [PendingBroadcastChange]
     ) throws {
@@ -6308,6 +6323,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 switch change {
                 case .delete(let txid):
                     if let row = stored.removeValue(forKey: txid) {
+                        guard !roundMissedACoin else {
+                            throw PlatformWalletError.walletOperation(
+                                "Could not read a coin of the round that replaces a pending broadcast")
+                        }
                         backgroundContext.delete(row)
                     }
                 case .store(let pending):

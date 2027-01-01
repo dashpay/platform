@@ -501,12 +501,21 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// and deletes it through [`store`](Self::store); the backend keeps and returns all of them,
     /// the unreadable ones by their txid. They go with the wallet when its rows are deleted.
     ///
-    /// Required of a backend that attests [`PersistenceCapabilities::PENDING_BROADCASTS`]. The
-    /// default is empty, for a backend that is never given one.
+    /// Required of a backend that attests [`PersistenceCapabilities::PENDING_BROADCASTS`]: the
+    /// default fails for one, because "none" would forget the payments it was given. For every
+    /// other backend, which is never given one, the default is empty.
     fn load_pending_broadcasts(
         &self,
         _wallet_id: WalletId,
     ) -> Result<StoredPendingBroadcasts, PersistenceError> {
+        if self
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::PENDING_BROADCASTS)
+        {
+            return Err(PersistenceError::backend(
+                "the backend attests PENDING_BROADCASTS but does not load the stored transactions",
+            ));
+        }
         Ok(StoredPendingBroadcasts::default())
     }
 
@@ -678,34 +687,60 @@ pub trait PlatformWalletPersistence: Send + Sync {
 mod tests {
     use super::*;
 
+    /// Implements only what the trait requires.
+    struct MinimalBackend {
+        attests: PersistenceCapabilities,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MinimalBackend {
+        fn attesting(attests: PersistenceCapabilities) -> Self {
+            Self {
+                attests,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl PlatformWalletPersistence for MinimalBackend {
+        fn persistence_capabilities(&self) -> PersistenceCapabilities {
+            self.attests
+        }
+
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            _changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(ClientStartState::default())
+        }
+    }
+
     #[test]
     fn should_do_nothing_for_a_platform_address_reset_by_default() {
-        #[derive(Default)]
-        struct CountingBackend {
-            calls: std::sync::atomic::AtomicUsize,
-        }
-        impl PlatformWalletPersistence for CountingBackend {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            }
-
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(ClientStartState::default())
-            }
-        }
-        let backend = CountingBackend::default();
+        let backend = MinimalBackend::attesting(PersistenceCapabilities::NONE);
 
         backend
             .reset_platform_address_state([7u8; 32])
             .expect("the default has nothing to refuse");
 
         assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn should_fail_to_load_the_payments_of_a_backend_that_attests_them_without_a_loader() {
+        let attested = MinimalBackend::attesting(PersistenceCapabilities::DURABLE_SENDS);
+        assert!(attested.load_pending_broadcasts([7u8; 32]).is_err());
+
+        let other = MinimalBackend::attesting(PersistenceCapabilities::ATOMIC_CHANGESETS);
+        let stored = other.load_pending_broadcasts([7u8; 32]).unwrap();
+        assert!(stored.rows.is_empty() && stored.unreadable.is_empty());
     }
 
     #[test]

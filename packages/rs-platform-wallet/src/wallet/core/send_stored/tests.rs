@@ -113,13 +113,17 @@ async fn should_not_send_a_payment_it_could_not_store() {
         let phone = Phone::with_coins(&[COIN]).await;
         let process = phone.launch([]).await;
         let payment = process.sign(PAYMENT).await.unwrap();
-        if kind == Unsettled {
+        let may_be_kept = matches!(kind, Unsettled | Fatal);
+        if may_be_kept {
             // The write was applied after all.
             phone.left_unfinished(&[(payment.transaction(), now_ms())]);
         }
 
         process.persister().answer_next_writes([Some(kind), None]);
         let sent = process.send(&payment).await;
+
+        let writes = if may_be_kept { 2 } else { 1 };
+        assert_eq!(row_writes(&process), writes, "{kind:?}");
 
         assert_matches!(
             sent,
@@ -137,6 +141,7 @@ async fn should_keep_the_coins_of_a_payment_whose_row_may_be_left() {
     for (answers, writes) in [
         // The write of the row may have been applied, and its deletion fails.
         (vec![], [Some(Unsettled), Some(Fatal)]),
+        (vec![], [Some(Fatal), Some(Fatal)]),
         // The payment did not leave the device, and the deletion fails.
         (vec![Answer::NoPeers], [None, Some(Fatal)]),
     ] {
@@ -155,6 +160,26 @@ async fn should_keep_the_coins_of_a_payment_whose_row_may_be_left() {
         assert!(again.is_err(), "{writes:?}: the coin is still taken");
         process.end().await;
     }
+}
+
+/// Its store refuses every write, and wrote nothing of this payment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_call_a_payment_of_a_removed_wallet_not_sent() {
+    let process = launched([]).await;
+    let payment = process.sign(PAYMENT).await.unwrap();
+    let wallet = process.wallet().await;
+    process
+        .manager
+        .remove_wallet(&wallet.wallet_id())
+        .await
+        .unwrap();
+
+    let sent = wallet.core().send_stored(payment.transaction()).await;
+
+    assert_matches!(sent, Err(BroadcastError::Rejected { .. }));
+    assert!(process.network.handed().is_empty());
+    assert_eq!(row_writes(&process), 0);
+    process.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
