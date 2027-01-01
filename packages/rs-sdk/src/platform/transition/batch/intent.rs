@@ -15,8 +15,9 @@ use crate::{Error, Sdk};
 use async_trait::async_trait;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
-use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::split_form::{
+    RawStateTransition, StateTransitionForm, StateTransitionInForm,
+};
 use dpp::version::PlatformVersion;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{
@@ -118,15 +119,14 @@ impl Sdk {
 
 #[derive(Debug)]
 pub struct BatchAttempt {
-    pub(super) transition: StateTransition,
+    pub(super) transition: StateTransitionInForm,
     pub(super) raw: RawStateTransition,
 }
 
 impl BatchAttempt {
-    /// The signed batch, joined with its signature in either form. Its own
-    /// [`transaction_id`](StateTransition::transaction_id) is the id only in the legacy form:
-    /// use [`Self::id`].
-    pub fn transition(&self) -> &StateTransition {
+    /// The signed batch, joined with its signature, and the form it was signed for. To send it or
+    /// wait for it use [`Self::raw`], and for its id [`Self::id`]: both are right in either form.
+    pub fn transition(&self) -> &StateTransitionInForm {
         &self.transition
     }
     pub fn raw(&self) -> &RawStateTransition {
@@ -275,7 +275,7 @@ impl<'a> BatchIntent<'a> {
         // A refusal here sent nothing, so it is not an admission.
         self.sdk
             .ensure_network_serves(
-                transition_protocol_requirement(&attempt.transition),
+                transition_protocol_requirement(attempt.transition.transition()),
                 Some(self.settings.request_settings),
             )
             .await?;
@@ -331,7 +331,7 @@ impl<'a> BatchIntent<'a> {
         let request = attempt.raw.broadcast_request_for_state_transition()?;
         let dispatch = async {
             let (_, result) = TransitionSubmission::submit_request(
-                &attempt.transition,
+                attempt.transition.transition(),
                 request,
                 self.sdk,
                 Some(self.settings),
@@ -355,7 +355,7 @@ impl<'a> BatchIntent<'a> {
             .get(index)
             .ok_or_else(|| Error::InvalidRequest("unknown batch attempt".into()))?;
         let submission = TransitionSubmission::from_request(
-            &attempt.transition,
+            attempt.transition.transition(),
             attempt.raw.broadcast_request_for_state_transition()?,
         );
         let wait = submission

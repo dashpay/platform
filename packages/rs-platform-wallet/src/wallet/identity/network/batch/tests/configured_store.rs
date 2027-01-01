@@ -334,7 +334,7 @@ impl PendingBatchStore for HeldStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         self.inner.store_signed_batch(batch, transitions).await
     }
