@@ -327,9 +327,12 @@ impl BatchIntentWasm {
 
     /// Settle the batch's reserved nonces against proved state, and say what is now proved.
     /// `'stillPending'`: no proof ends the batch, so it keeps every nonce and nothing went
-    /// back, whatever a node answered. `'included'`: a proved block holds the batch.
-    /// `'firstNonceConsumed'`: its first nonce is proved used, so it can no longer be
-    /// included. In the last two the nonces proved usable went back to the SDK.
+    /// back, whatever a node answered. `'included'`: a proved block holds the batch, which
+    /// executed or was refused with a fee: the receipt of `wait()` or `resolveByHash()` says
+    /// which. `'firstNonceConsumed'`: a first nonce of the batch is proved used, so it can not
+    /// be included from now on. That does not say that it never was: the batch may itself have
+    /// used the nonce, so call `resolveByHash()` before signing its items again. In the last
+    /// two the nonces proved usable went back to the SDK.
     #[wasm_bindgen(
         js_name = reconcileNonces,
         unchecked_return_type = "'stillPending' | 'included' | 'firstNonceConsumed'"

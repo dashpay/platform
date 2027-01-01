@@ -289,15 +289,15 @@ async fn should_release_only_proved_usable_holes_after_the_first_nonce() {
         )
         .await
         .unwrap();
-    assert!(a.reconcile_paid_refusal(&sdk, 43, true).await.is_err());
-    a.reconcile_paid_refusal(&sdk, 42, true).await.unwrap();
+    assert!(a.reconcile_after(&sdk, 43, true).await.is_err());
+    a.reconcile_after(&sdk, 42, true).await.unwrap();
     let next = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 1)
         .await
         .unwrap();
     assert_eq!(next.nonces, 3..=3);
-    a.reconcile_paid_refusal(&sdk, 42, true).await.unwrap();
+    a.reconcile_after(&sdk, 42, true).await.unwrap();
     let fresh = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 1)

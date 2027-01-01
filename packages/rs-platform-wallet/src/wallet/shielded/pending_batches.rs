@@ -120,6 +120,22 @@ pub(super) fn store(
     store_signed(conn, batch, &[])
 }
 
+/// Set whether every send of the kept batch `intent_id` was refused on arrival. Returns whether
+/// the batch is still kept: one settled and removed meanwhile is not inserted again.
+pub(super) fn set_refused_on_arrival(
+    conn: &Connection,
+    intent_id: &[u8; 32],
+    refused_on_arrival: bool,
+) -> Result<bool, PlatformWalletError> {
+    let changed = conn
+        .execute(
+            "UPDATE shielded_pending_batches SET refused_on_arrival = ?2 WHERE intent_id = ?1",
+            params![intent_id.as_slice(), refused_on_arrival],
+        )
+        .map_err(storage("write"))?;
+    Ok(changed > 0)
+}
+
 /// Keep `batch` as [`store`] does and, in the same transaction, the pool deposits the signed
 /// attempts `transitions` carry: either both are kept or neither is.
 pub(super) fn store_signed(

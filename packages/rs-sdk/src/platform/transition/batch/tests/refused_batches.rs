@@ -185,12 +185,6 @@ async fn refused_batch<'s>(
     intent
 }
 
-async fn single_nonce(sdk: &Sdk) -> u64 {
-    sdk.get_identity_contract_nonce(OWNER, CONTRACT, true, None)
-        .await
-        .unwrap()
-}
-
 /// The block of issue 8048: one nonce of the contract is used, and the client signs three
 /// batches of eight that every node refuses on arrival, and drops them. They hold all 24
 /// nonces the node takes, and nothing of this client can use the first of any of them.
@@ -210,7 +204,7 @@ async fn should_keep_writing_to_a_contract_after_dropping_refused_batches() {
     assert_eq!(node.stored, Some(1));
 
     // A single transition.
-    let single = single_nonce(&sdk).await;
+    let single = reserve_singleton(&sdk).await;
     assert!(
         node.executes(&[single]),
         "the node refuses nonce {single} of a single transition: its tip is 1"
@@ -238,7 +232,7 @@ async fn should_lend_only_the_first_nonce_of_a_refused_batch() {
     assert!(intent.refused_on_arrival() && intent.may_still_execute());
     assert_eq!(nonces_of(&intent), (2..=9).collect::<Vec<_>>());
 
-    let lent = single_nonce(&sdk).await;
+    let lent = reserve_singleton(&sdk).await;
     assert_eq!(lent, 2);
     assert!(
         !sdk.nonce_cache
@@ -246,9 +240,9 @@ async fn should_lend_only_the_first_nonce_of_a_refused_batch() {
             .await
     );
     // The transition that took it may be on its way: the next one counts on above the batch.
-    assert_eq!(single_nonce(&sdk).await, 10);
+    assert_eq!(reserve_singleton(&sdk).await, 10);
     drop(intent);
-    assert_eq!(single_nonce(&sdk).await, 11);
+    assert_eq!(reserve_singleton(&sdk).await, 11);
 }
 
 /// Whichever is included first rules the other out: here the lent nonce is. The node then
@@ -267,7 +261,7 @@ async fn should_end_a_refused_batch_once_its_lent_nonce_is_used() {
         BatchNonceResolution::StillPending
     );
 
-    let lent = single_nonce(&sdk).await;
+    let lent = reserve_singleton(&sdk).await;
     assert!(node.executes(&[lent]));
     assert!(
         !node.accepts(&batch),
@@ -298,7 +292,7 @@ async fn should_refuse_the_lent_nonce_once_the_refused_batch_is_included_after_a
     let version = eight_item_version();
     let mut intent = refused_batch(&sdk, &version, &node, 8).await;
     let batch = nonces_of(&intent);
-    let lent = single_nonce(&sdk).await;
+    let lent = reserve_singleton(&sdk).await;
     assert_eq!(lent, batch[0]);
 
     assert!(node.executes(&batch));
@@ -309,7 +303,7 @@ async fn should_refuse_the_lent_nonce_once_the_refused_batch_is_included_after_a
         intent.reconcile_nonces().await.unwrap(),
         BatchNonceResolution::FirstNonceConsumed
     );
-    let next = single_nonce(&sdk).await;
+    let next = reserve_singleton(&sdk).await;
     assert_eq!(next, 10, "every nonce of the batch is used");
     assert!(node.executes(&[next]));
 }
@@ -328,7 +322,7 @@ async fn should_return_the_rest_of_a_batch_a_block_refused() {
     relay.balance.store(100, Ordering::SeqCst);
     intent.submit(&signer, None, Some(&relay)).await.unwrap();
     assert!(!intent.refused_on_arrival());
-    assert_eq!(single_nonce(&sdk).await, 10, "a node holds the batch");
+    assert_eq!(reserve_singleton(&sdk).await, 10, "a node holds the batch");
 
     assert!(node.refuses_in_a_block(&nonces_of(&intent)));
     node.serve(&sdk).await;
@@ -353,7 +347,7 @@ async fn should_lend_nothing_of_a_batch_a_node_may_hold() {
     // Signed and not sent yet: about to be.
     let mut intent = signed_batch(&sdk, &version, 2).await.unwrap();
     assert!(!intent.refused_on_arrival());
-    assert_eq!(single_nonce(&sdk).await, 4);
+    assert_eq!(reserve_singleton(&sdk).await, 4);
 
     // Refused on arrival, then sent again and taken.
     let relay = refusing(&intent);
@@ -362,9 +356,9 @@ async fn should_lend_nothing_of_a_batch_a_node_may_hold() {
     relay.balance.store(100, Ordering::SeqCst);
     intent.submit(&signer, None, Some(&relay)).await.unwrap();
     assert!(!intent.refused_on_arrival());
-    assert_eq!(single_nonce(&sdk).await, 5);
+    assert_eq!(reserve_singleton(&sdk).await, 5);
     drop(intent);
-    assert_eq!(single_nonce(&sdk).await, 6);
+    assert_eq!(reserve_singleton(&sdk).await, 6);
 
     // The batch is included: the node takes it, since nothing else was signed over its nonces.
     assert!(node.executes(&[2, 3]));
@@ -387,5 +381,55 @@ async fn should_lend_the_first_nonce_of_a_batch_dropped_unsent() {
     let next = signed_batch(&sdk, &version, 8).await.unwrap();
     assert_eq!(nonces_of(&next), (2..=9).collect::<Vec<_>>());
     // Signed, it holds them as any batch that is about to be sent does.
-    assert_eq!(single_nonce(&sdk).await, 10);
+    assert_eq!(reserve_singleton(&sdk).await, 10);
+}
+
+/// A batch on two contracts, refused on arrival. A write that borrowed its first nonce on the
+/// second contract is included: the node refuses the batch for that nonce, so it is over,
+/// though its first nonce on the first contract is unused, and both ranges return.
+#[tokio::test]
+async fn should_end_a_refused_batch_by_its_lent_nonce_on_a_later_contract() {
+    let mut node = NodeNonce::storing(Some(1));
+    let sdk = sdk_reading(&mut node).await;
+    let version = eight_item_version();
+    let (key, signer) = signer();
+    let BatchItem::Token(mut other) = mint(0, Some(OWNER)) else {
+        unreachable!()
+    };
+    other.base_mut().set_data_contract_id(OTHER);
+    other
+        .base_mut()
+        .set_token_id(calculate_token_id(OTHER.as_bytes(), 0).into());
+    let mut intent = BatchBuilder::new(OWNER, u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .with_item(BatchItem::Token(other))
+        .with_item(mint(0, Some(OWNER)))
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    assert_eq!(
+        nonces_of(&intent),
+        vec![1, 2],
+        "first on OTHER, then on CONTRACT"
+    );
+    let relay = refusing(&intent);
+    assert!(intent.submit(&signer, None, Some(&relay)).await.is_err());
+    assert_eq!(
+        intent.reconcile_nonces().await.unwrap(),
+        BatchNonceResolution::StillPending
+    );
+
+    let lent = reserve_singleton(&sdk).await;
+    assert!(node.executes(&[lent]));
+    node.serve(&sdk).await;
+    assert_eq!(
+        intent.reconcile_nonces().await.unwrap(),
+        BatchNonceResolution::FirstNonceConsumed
+    );
+    let next = sdk
+        .nonce_cache
+        .reserve_range(&sdk, pair(OTHER), 1)
+        .await
+        .unwrap();
+    assert_eq!(next.nonces, 1..=1);
 }

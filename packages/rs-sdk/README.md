@@ -78,17 +78,20 @@ even when the split witness has been pruned. Local preflight takes the item inde
 DPP error. Treat remote refusal messages and item indices as unverified node hints.
 Call `reconcile_nonces` after a paid refusal or an inconclusive wait. It returns what is now
 proved: `StillPending` returned nothing, and the batch keeps every nonce.
-If a proved contract window shows the first nonce is permanently unavailable, neither attempt
-can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
+If a proved contract window shows the batch's first nonce on one of its contracts is
+permanently unavailable, neither attempt can land from then on. In that case `is_resolved()`
+is true even if `resolution()` has no receipt: the batch may itself have used that nonce, so
+call `resolve_by_hash` before signing its items again.
 Only proved usable holes at or after the refusal or nonce barrier return to the cache.
 An admission refusal or a spent nullifier alone releases nothing: a node saw the bytes, so
 the batch may still execute. When every send ended in a node's definite refusal on arrival
-(`refused_on_arrival()`), or the intent is dropped before any send a node may have admitted
-and no kept record holds the batch, the SDK lends the batch's first nonce on each contract to the identity's next transition
-there, a single one or the start of a batch. Platform takes one transition per nonce, so at
-most one of the two is ever included, and once either is, a proved read ends the refused
-batch and returns what is usable of its range. Refused batches therefore never use up the
-24 nonces Platform takes ahead. Sending the batch again ends the loan.
+(`refused_on_arrival()`), or the intent is dropped before any send and no kept record holds
+the batch, the SDK lends the batch's first nonce on each contract to the identity's next
+transition there, a single one or the start of a batch. Platform takes one transition per
+nonce, so at most one of the two is ever included, and once either is, a proved read ends
+the refused batch and returns what is usable of its ranges. Refused batches therefore do not
+use up the 24 nonces Platform takes ahead. Sending the batch again ends the loan, and once a
+node may have admitted any send of it, nothing of it is lent again.
 
 ### Signed bytes, retries and activation
 

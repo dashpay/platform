@@ -9,6 +9,21 @@ use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::identity::identity_nonce::validate_identity_contract_nonce_against_stored;
 use std::sync::atomic::AtomicBool;
 
+/// A node's definite refusal of a transition that arrives, unpaid.
+fn refusal_status() -> Status {
+    let cause: ConsensusError = IdentityInsufficientBalanceError::new(OWNER, 1, 100).into();
+    let mut status = Status::invalid_argument("refused on arrival");
+    status.metadata_mut().insert_bin(
+        "dash-serialized-consensus-error-bin",
+        MetadataValue::from_bytes(
+            &cause
+                .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+                .unwrap(),
+        ),
+    );
+    status
+}
+
 /// A relay whose node refuses every pair when it arrives, unpaid, while `refusing` is set,
 /// and takes it otherwise.
 struct Arrival {
@@ -21,17 +36,7 @@ impl SplitBatchTransport for Arrival {
         if !self.refusing.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let cause: ConsensusError = IdentityInsufficientBalanceError::new(OWNER, 1, 100).into();
-        let mut status = Status::invalid_argument("refused on arrival");
-        status.metadata_mut().insert_bin(
-            "dash-serialized-consensus-error-bin",
-            MetadataValue::from_bytes(
-                &cause
-                    .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
-                    .unwrap(),
-            ),
-        );
-        Err(DapiClientError::Transport(TransportError::Grpc(status)).into())
+        Err(DapiClientError::Transport(TransportError::Grpc(refusal_status())).into())
     }
 }
 
@@ -224,4 +229,77 @@ async fn should_lend_nothing_of_a_kept_batch_once_it_is_sent_again_after_a_resta
         vec![sent]
     );
     assert_eq!(next_singleton_nonce(&sdk).await, 3);
+}
+
+/// A kept batch sent again after a restart and refused again. Only when its record says that
+/// every earlier send was refused too does it still say so: of any other, an earlier send may
+/// have reached a node, and nothing of it is lent.
+#[tokio::test]
+async fn should_not_forget_an_earlier_send_when_a_kept_batch_is_refused_again() {
+    for refused_before in [true, false] {
+        let store = InMemoryPendingBatchStore::default();
+        let mut saved = {
+            let sdk = batch_sdk(0).await;
+            let wallet = wallet_on(&sdk).await;
+            let identity = wallet.identity();
+            identity
+                .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+                .await
+                .unwrap()
+                .into_record()
+        };
+        saved.refused_on_arrival = refused_before;
+        store.store_pending_batch(&saved).await.unwrap();
+
+        let sdk = batch_sdk(0).await;
+        let wallet = wallet_on(&sdk).await;
+        let answers = Answers::new();
+        answers.save(
+            &BroadcastStateTransitionRequest {
+                witness: Vec::new(),
+                state_transition: saved.attempts[0].transaction.clone(),
+            },
+            &Err(ExecutionError {
+                inner: DapiClientError::Transport(TransportError::Grpc(refusal_status())),
+                address: None,
+                retries: 0,
+                possibly_accepted: false,
+            }),
+        );
+        answers.load(&sdk);
+        wallet
+            .identity()
+            .retry_pending_batch(&OWNER, saved.intent_id, &store)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            store.pending_batches(saved.wallet_id, OWNER).await.unwrap(),
+            vec![saved],
+            "refused before: {refused_before}"
+        );
+        let expected = if refused_before { 1 } else { 3 };
+        assert_eq!(next_singleton_nonce(&sdk).await, expected);
+    }
+}
+
+/// What a send taught of a batch is written to its record only while there is one: a batch a
+/// proof settled while it was being sent again is not kept anew.
+#[tokio::test]
+async fn should_not_keep_a_settled_batch_again_when_a_send_of_it_ends() {
+    let store = store_holding_the_window(false).await;
+    let kept = store.unresolved_batches().await.unwrap();
+    let mut settled = kept[0].clone();
+    settled.record_first_nonce_consumed();
+    store.store_pending_batch(&settled).await.unwrap();
+    assert!(!store
+        .set_refused_on_arrival(settled.intent_id, true)
+        .await
+        .unwrap());
+    assert!(store
+        .set_refused_on_arrival(kept[1].intent_id, true)
+        .await
+        .unwrap());
+    let left = store.unresolved_batches().await.unwrap();
+    assert_eq!(left.len(), 2);
+    assert!(left[0].refused_on_arrival && !left[1].refused_on_arrival);
 }

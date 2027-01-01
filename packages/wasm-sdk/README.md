@@ -327,7 +327,9 @@ identity signer and has no Orchard bundle signer or separate witness relay.
 The Rust SDK owns form selection, signing, nonce reservations and verification.
 Keep the intent for repeated waits, `submit()` retries with the same bytes,
 `resolveByHash()` and `reconcileNonces()`, which returns `'stillPending'`, `'included'`
-or `'firstNonceConsumed'`. Release it with `free()` when done. A batch every node refused
+or `'firstNonceConsumed'`. The last rules the batch out from now on but does not say that
+it never executed: call `resolveByHash()` before signing its items again. `'included'`
+covers a refusal with a fee too. Release the intent with `free()` when done. A batch every node refused
 on arrival does not use up the contract's nonces: the SDK lends its first nonce to the
 identity's next transition on that contract, and whichever is included first rules the
 other out.

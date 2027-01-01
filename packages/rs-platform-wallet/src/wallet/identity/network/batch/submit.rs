@@ -492,25 +492,26 @@ impl IdentityWallet {
             .await?;
         // A node may hold the batch from here on: the record says so before anything is sent,
         // so that a restart in between does not have its first nonce lent.
-        if batch.refused_on_arrival {
-            batch.refused_on_arrival = false;
-            store.store_pending_batch(&batch).await?;
-        }
         let mut nonces = batch.persisted_nonces();
+        if batch.refused_on_arrival && !store.set_refused_on_arrival(batch.intent_id, false).await?
+        {
+            return Err(PlatformWalletError::InvalidParameter(
+                "the batch was settled before it was sent again".into(),
+            ));
+        }
         let result = sdk
             .resend_persisted_batch(&mut nonces, &raw, None, version)
             .await;
-        // What the SDK made of the send. A record that cannot be written keeps saying that a
-        // node may hold the batch, which holds more after a restart, never less.
-        if nonces.refused_on_arrival {
-            let mut refused = batch.clone();
-            refused.refused_on_arrival = true;
-            match store.store_pending_batch(&refused).await {
-                Ok(()) => batch = refused,
-                Err(error) => {
-                    warn!(%error, "a refused batch could not be kept as refused on arrival")
-                }
-            }
+        // What the SDK now knows of all the batch's sends, written whatever it is: another
+        // resend of the batch may have written its own answer meanwhile. A record that cannot
+        // be written keeps saying that a node may hold the batch, which holds more after a
+        // restart, never less. One a proof settled meanwhile stays removed.
+        batch.refused_on_arrival = nonces.refused_on_arrival;
+        if let Err(error) = store
+            .set_refused_on_arrival(batch.intent_id, nonces.refused_on_arrival)
+            .await
+        {
+            warn!(%error, "how the sends of a batch ended could not be kept");
         }
         drop(admitted);
         drop(lifecycle);
@@ -528,8 +529,8 @@ impl IdentityWallet {
     /// Settle `batch`, a record read back from `store`, by proof, and keep what was found.
     ///
     /// Either attempt proved in a block resolves it (`Included`, with the code and gas the
-    /// block proves); otherwise the batch's first nonce proved consumed resolves it
-    /// (`FirstNonceConsumed`): no attempt can be included any more. Only nonces proved usable
+    /// block proves); otherwise the batch's first nonce on one of its contracts proved
+    /// consumed resolves it (`FirstNonceConsumed`): no attempt can be included any more. Only nonces proved usable
     /// at or above that height return to the SDK; until then they stay pinned. A batch
     /// neither proof resolves stays unresolved: the node's word about its mempool resolves
     /// nothing. When the barrier does not resolve the batch and a lookup by hash failed, that
@@ -703,9 +704,13 @@ impl WalletBatch<'_> {
         // A node may hold the batch from here on: the record says so before anything is sent
         // again, so that a restart in between does not have its first nonce lent.
         if self.record.refused_on_arrival {
-            let mut sending = self.record.clone();
-            sending.refused_on_arrival = false;
-            if let Err(error) = self.wallet.write_record(self.store, &sending, None).await {
+            let noted = self
+                .store
+                .set_refused_on_arrival(self.record.intent_id, false)
+                .await;
+            if let Err(error) = noted {
+                // A node saw the batch when it refused it, so it may still execute: not
+                // `NotStored`, which says that nothing of it was ever sent.
                 return Err(WalletBatchError::Batch {
                     error: BatchError::from(dash_sdk::Error::Generic(format!(
                         "the batch was not sent again: its record could not be written: {error}"
@@ -713,7 +718,7 @@ impl WalletBatch<'_> {
                     intent: Some(Box::new(self.record.clone())),
                 });
             }
-            self.record = sending;
+            self.record.refused_on_arrival = false;
         }
         let mut not_stored = None;
         let Self {

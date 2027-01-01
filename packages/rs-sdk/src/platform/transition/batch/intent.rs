@@ -1,7 +1,7 @@
 use super::builder::SigningPlan;
 use super::bundle::confirming;
 use super::{BatchBundleSigner, BatchError, BatchNonceResolution, VerifiedTransactionReceipt};
-use crate::internal_cache::NonceRange;
+use crate::internal_cache::{first_contract_first, NonceRange};
 use crate::platform::transition::broadcast::{
     batch_broadcast_error, finish_broadcast, handle_broadcast_error, track_admission,
     transition_protocol_requirement, StateTransitionWaitResult, WaitPolicy,
@@ -165,7 +165,6 @@ pub struct BatchIntent<'a> {
     fallback_persisted: bool,
     possibly_admitted: bool,
     legacy_possibly_admitted: bool,
-    refused_on_arrival: bool,
     resolution: Option<Resolution>,
 }
 
@@ -190,7 +189,6 @@ impl<'a> BatchIntent<'a> {
             fallback_persisted: false,
             possibly_admitted: false,
             legacy_possibly_admitted: false,
-            refused_on_arrival: false,
             resolution: None,
         }
     }
@@ -232,9 +230,10 @@ impl<'a> BatchIntent<'a> {
     }
 
     /// Whether no node admitted the batch, as far as this SDK can know: a send of it was
-    /// tried, and every send of every attempt ended in a node's definite refusal on arrival,
-    /// or before anything left the client. `false` before the first send, while one is under
-    /// way, and for good once a send may have been admitted.
+    /// tried, and every send of every attempt, through this handle or any other, ended in a
+    /// node's definite refusal on arrival, or before anything left the client. `false` before
+    /// the first send, while one is under way, for good once a send may have been admitted,
+    /// and once the batch is settled.
     ///
     /// While it holds, the SDK lends the batch's first nonce on each contract to the
     /// identity's next transition there, so that a client is not left without nonces by the
@@ -243,7 +242,7 @@ impl<'a> BatchIntent<'a> {
     /// out, and [`Self::reconcile_nonces`] then proves this batch over. Sending it again ends
     /// the loan.
     pub fn refused_on_arrival(&self) -> bool {
-        self.refused_on_arrival
+        !self.is_resolved() && self.ranges.values().all(NonceRange::refused_on_arrival)
     }
 
     fn fallback_needs_persistence(&self) -> bool {
@@ -302,18 +301,16 @@ impl<'a> BatchIntent<'a> {
             )
             .await?;
         // From here on a node may hold the batch, also when this call is cancelled.
-        self.refused_on_arrival = false;
-        for range in self.ranges.values_mut() {
-            range.sending();
+        for range in self.ranges.values() {
+            range.send_started();
         }
         let sent = self
             .send_latest_attempt(signer, bundle, relay, before_fallback_send)
             .await;
         // Every send of either attempt ended in a definite refusal on arrival.
         if !self.possibly_admitted && !self.legacy_possibly_admitted {
-            self.refused_on_arrival = true;
-            for range in self.ranges.values_mut() {
-                range.refused_on_arrival();
+            for range in self.ranges.values() {
+                range.send_refused();
             }
         }
         sent
@@ -470,7 +467,8 @@ impl<'a> BatchIntent<'a> {
     }
 
     /// Release proved usable holes after a paid refusal or proof that the
-    /// first nonce can no longer be used by either attempt. A nonce barrier
+    /// batch's first nonce on one of its contracts can no longer be used by
+    /// either attempt: a node checks the nonce of every item. A nonce barrier
     /// says nothing about which transaction consumed the nonce.
     ///
     /// Returns what is now proved. [`BatchNonceResolution::StillPending`] returned
@@ -492,21 +490,24 @@ impl<'a> BatchIntent<'a> {
                 (height, BatchNonceResolution::FirstNonceConsumed)
             }
             None => {
-                let first = self
-                    .ranges
-                    .get_mut(&self.first_contract)
-                    .ok_or_else(|| Error::InvalidRequest("missing first nonce range".into()))?;
-                let Some(height) = first.reconcile_barrier(self.sdk).await? else {
+                let mut barrier = None;
+                for (_, range) in first_contract_first(&mut self.ranges, self.first_contract) {
+                    barrier = range.reconcile_barrier(self.sdk).await?;
+                    if barrier.is_some() {
+                        break;
+                    }
+                }
+                let Some(height) = barrier else {
                     return Ok(BatchNonceResolution::StillPending);
                 };
                 self.resolution = Some(Resolution::ExecutedOrSuperseded { height });
                 (height, BatchNonceResolution::FirstNonceConsumed)
             }
         };
+        let refused_in_a_block = resolution == BatchNonceResolution::Included;
         for (contract, range) in &mut self.ranges {
-            range
-                .reconcile_paid_refusal(self.sdk, height, *contract == self.first_contract)
-                .await?;
+            let first_used = refused_in_a_block && *contract == self.first_contract;
+            range.reconcile_after(self.sdk, height, first_used).await?;
         }
         Ok(resolution)
     }

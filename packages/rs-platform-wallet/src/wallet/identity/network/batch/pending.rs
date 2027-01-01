@@ -397,6 +397,15 @@ pub trait PendingBatchStore: Send + Sync {
     /// batch is removed instead: nothing about it is left to wait for.
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError>;
 
+    /// Set [`PendingBatch::refused_on_arrival`] of the kept batch `intent_id` and nothing else
+    /// of it, and say whether the store still keeps that batch. A batch settled and removed
+    /// meanwhile is not kept again.
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError>;
+
     /// The unresolved batches `identity_id` of `wallet_id` signed, oldest first.
     async fn pending_batches(
         &self,
@@ -471,6 +480,18 @@ impl PendingBatchStore for InMemoryPendingBatchStore {
             });
         batches.insert(batch.intent_id, (order, batch.clone()));
         Ok(())
+    }
+
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        let mut batches = self.lock();
+        let kept = batches.get_mut(&intent_id);
+        Ok(kept
+            .map(|(_, batch)| batch.refused_on_arrival = refused_on_arrival)
+            .is_some())
     }
 
     /// Memory holds no token pools: a deposit is recorded only where the pool's notes are

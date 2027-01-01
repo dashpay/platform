@@ -14,8 +14,8 @@ use lru::LruCache;
 use persisted::PersistedBatchSources;
 pub use persisted::{PersistedBatchNonceSource, PersistedBatchNonces};
 pub use ranges::BatchNonceResolution;
-pub(crate) use ranges::NonceRange;
 use ranges::Reservations;
+pub(crate) use ranges::{first_contract_first, NonceRange};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -106,12 +106,21 @@ pub(crate) struct NonceReservation {
     /// When the cache last handed out a nonce Platform could accept before
     /// this one, which a release restores.
     previous_last_reservation: Option<Instant>,
-    /// Whether the nonce is one a caller asked back
-    /// ([`NonceCache::reuse_identity_nonce`]), or the first nonce of a batch
-    /// no node admitted that was lent ("Batches no node admitted" on
-    /// [`NonceCache`]). A release makes it ready for the next transition
-    /// again, and leaves the cache's own nonce as it is.
-    asked_back: bool,
+    /// How it was handed out, which decides what giving it back does.
+    kind: ReservationKind,
+}
+
+/// How the cache handed out a nonce ([`NonceReservation`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReservationKind {
+    /// The next one of its key, counted in the key's entry.
+    Counted,
+    /// An identity nonce a caller asked back ([`NonceCache::reuse_identity_nonce`]). Given
+    /// back, it is ready for the next transition again.
+    AskedBack,
+    /// The first nonce of a batch no node admitted, on a contract ("Batches no node admitted"
+    /// on [`NonceCache`]). Given back, it is lent to the next transition.
+    Lent,
 }
 
 /// The identity nonces callers asked back ([`NonceCache::reuse_identity_nonce`]):
@@ -233,19 +242,26 @@ pub(crate) struct IdentityContractPair {
 /// single one, or to a batch, as the start of its range. Platform takes one
 /// transition per nonce and refuses a batch with any nonce it does not take,
 /// unpaid. So at most one of the two is ever included, and once either is, a
-/// proved read shows the first nonce taken and the batch over: what is still
-/// usable of its range returns. A range may run on into the rest of such a
+/// proved read shows that first nonce taken and the batch over on every
+/// contract: what is still usable of its ranges returns. A range may run on into the rest of such a
 /// batch, and into others no node admitted whose first nonce it also takes:
 /// every batch it shares a nonce with is ruled out by it, and it by them.
 /// Nothing else is ever handed a nonce a signed batch holds.
 ///
+/// What a node may have admitted is counted per send, whichever handle or kept
+/// record sent the batch: a later refusal takes off its own send and no other,
+/// so a batch a node may once have taken is never lent again.
+///
 /// A nonce lent to a range is out until the range is signed, and then held by
 /// that batch like any other of its nonces. One lent to a single transition is
-/// out for [`RESERVATION_SETTLE_TIME`], as a nonce asked back is, and is lent
-/// only while a proved read of the contract window, made when it is lent, shows
-/// that Platform still takes it. The cache does not call it handed out from
-/// memory ([`NonceCache::is_from_memory`]): a refusal of it as used already may
-/// mean that the batch was included after all.
+/// out until a proved read shows it taken, also when the batch it was of is over
+/// before that. The cache is not told whether that transition was sent, so the
+/// rule of "Accepted window" applies to it: once Platform would refuse every new
+/// nonce as too far ahead, and the borrower had [`RESERVATION_SETTLE_TIME`], it
+/// is lent again. A nonce is lent only while a proved read of the contract
+/// window, made when it is lent, shows that Platform still takes it. The cache
+/// does not call it handed out from memory ([`NonceCache::is_from_memory`]): a
+/// refusal of it as used already may mean that the batch was included after all.
 ///
 /// # First-time interactions
 ///
@@ -387,7 +403,7 @@ impl NonceCache {
         identity_id: Identifier,
         reservation: NonceReservation,
     ) -> bool {
-        if reservation.asked_back {
+        if reservation.kind == ReservationKind::AskedBack {
             // A compare-and-set, as `release` is: once the nonce was asked
             // back anew and handed to a later transition, this reservation no
             // longer holds it, and that transition's hold stands.
@@ -547,7 +563,7 @@ impl NonceCache {
             nonce,
             id: reservation_id,
             previous_last_reservation: None,
-            asked_back: true,
+            kind: ReservationKind::AskedBack,
         }))
     }
 
@@ -670,7 +686,7 @@ impl NonceCache {
             identity_id,
             contract_id,
         };
-        if reservation.asked_back {
+        if reservation.kind == ReservationKind::Lent {
             return self.return_lent_nonce(key, reservation);
         }
         Self::release(&self.contract_nonces, key, reservation).await
@@ -959,7 +975,7 @@ impl NonceCache {
                             nonce: insert_nonce,
                             id: next_reservation_id(),
                             previous_last_reservation: entry.last_reservation,
-                            asked_back: false,
+                            kind: ReservationKind::Counted,
                         };
                         entry.current_nonce = insert_nonce;
                         entry.releasable = reservation.id;
@@ -1048,7 +1064,7 @@ impl NonceCache {
             nonce: insert_nonce,
             id: next_reservation_id(),
             previous_last_reservation: last_reservation,
-            asked_back: false,
+            kind: ReservationKind::Counted,
         });
         // A nonce past the window does not hold off reuse: Platform refuses
         // it unless it catches up first, and then the window moves with it.

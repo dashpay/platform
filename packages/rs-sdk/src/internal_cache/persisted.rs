@@ -1,6 +1,6 @@
 //! Batches a caller keeps across restarts, read back before this SDK hands out an
 //! identity-contract nonce, so none of a batch that may still execute is handed out again.
-use super::NonceCache;
+use super::{IdentityContractPair, NonceCache};
 use crate::platform::transition::broadcast::track_admission;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
@@ -168,12 +168,13 @@ impl Sdk {
     }
 
     /// Send `raw` again, the exact bytes of an attempt of `batch`, a batch signed earlier and
-    /// kept by the caller ([`Sdk::broadcast_raw_in_version`]), and note what the send says of
-    /// the batch, in `batch` too: from its start a node may hold the batch, so
-    /// `batch.refused_on_arrival` is `false` and the first nonce of the batch is lent no more;
-    /// once the send ended in a refusal on arrival by every node it reached, both are as
-    /// before it. A caller that keeps `batch` across restarts writes `refused_on_arrival` down
-    /// as `false` before it calls this, and as it stands after.
+    /// kept by the caller ([`Sdk::broadcast_raw_in_version`]), and say in
+    /// `batch.refused_on_arrival` what is then known of all its sends. From the start of this
+    /// one a node may hold the batch, so its first nonce is lent no more. It is again only
+    /// when this send ended in a definite refusal on arrival and so did every earlier one:
+    /// pass `batch` as it was kept, since one that came in with `refused_on_arrival` `false`,
+    /// with no handle in this process that knows better, stays so. A caller that keeps `batch`
+    /// across restarts writes `false` down before it calls this, and the answer after.
     pub async fn resend_persisted_batch(
         &self,
         batch: &mut PersistedBatchNonces,
@@ -181,10 +182,20 @@ impl Sdk {
         settings: Option<PutSettings>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        self.nonce_cache.pin_persisted_batch(batch);
+        let cache = &self.nonce_cache;
+        cache.pin_persisted_batch(batch);
+        let keys: Vec<_> = batch
+            .ranges
+            .keys()
+            .map(|contract_id| IdentityContractPair {
+                identity_id: batch.identity_id,
+                contract_id: *contract_id,
+            })
+            .collect();
         batch.refused_on_arrival = false;
-        self.nonce_cache
-            .set_persisted_batch_not_admitted(batch, false);
+        for key in &keys {
+            cache.send_started(batch.intent_id, *key);
+        }
         let mut possibly_admitted = false;
         let sent = track_admission(
             &mut possibly_admitted,
@@ -192,9 +203,13 @@ impl Sdk {
         )
         .await;
         if !possibly_admitted {
-            batch.refused_on_arrival = true;
-            self.nonce_cache
-                .set_persisted_batch_not_admitted(batch, true);
+            for key in &keys {
+                cache.send_refused(batch.intent_id, *key);
+            }
+            batch.refused_on_arrival = !keys.is_empty()
+                && keys
+                    .iter()
+                    .all(|key| cache.refused_on_arrival(batch.intent_id, *key));
         }
         sent
     }
@@ -203,7 +218,6 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
-    use crate::internal_cache::IdentityContractPair;
     use crate::SdkBuilder;
     use drive_proof_verifier::types::IdentityContractNonceFetcher;
     use std::sync::atomic::{AtomicUsize, Ordering};

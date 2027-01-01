@@ -345,8 +345,16 @@ fn should_upgrade_unversioned_batch_rows_once_and_keep_them_readable() {
     super::store(&mut conn, &signed).unwrap();
     assert_eq!(
         super::load_all(&conn).unwrap(),
-        vec![old[0].clone(), signed]
+        vec![old[0].clone(), signed.clone()]
     );
+    // Changed alone, and never inserted for a batch that is gone.
+    assert!(super::set_refused_on_arrival(&conn, &signed.intent_id, false).unwrap());
+    signed.refused_on_arrival = false;
+    assert_eq!(super::load_all(&conn).unwrap()[1], signed);
+    signed.record_first_nonce_consumed();
+    super::store(&mut conn, &signed).unwrap();
+    assert!(!super::set_refused_on_arrival(&conn, &signed.intent_id, true).unwrap());
+    assert_eq!(super::load_all(&conn).unwrap(), old);
 }
 
 #[tokio::test]

@@ -188,8 +188,10 @@ with nonce `0n` for automatic assignment. Rust reserves the nonce ranges and sig
 Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
 call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
 settle reservations against proved state: it returns `'stillPending'` while no proof
-ends the batch, and `'included'` or `'firstNonceConsumed'` once one does. Call `free()`
-when finished with the intent.
+ends the batch, and `'included'` (executed, or refused with a fee) or
+`'firstNonceConsumed'` once one does. The last does not say that the batch never executed:
+call `resolveByHash()` before signing its items again. Call `free()` when finished with the
+intent.
 
 All four full-transition waits and `BatchIntent.wait()` return a
 `StateTransitionWaitResult`. Read the payload through `wait.result`, including
