@@ -39,8 +39,8 @@ fn that_keeps_history(mut contract: DataContract) -> DataContract {
 
 /// A module that works for most of the units of a call, and then asks for something.
 fn busy_module(request: &HostRequest) -> BinaryData {
-    /// Six or seven units each.
-    const ROUNDS: u32 = 3_000_000;
+    /// About eight units each.
+    const ROUNDS: u32 = 2_200_000;
     let request = encode(request).expect("expected to encode a request");
     let data: String = request.iter().map(|byte| format!("\\{byte:02x}")).collect();
     let text = format!(

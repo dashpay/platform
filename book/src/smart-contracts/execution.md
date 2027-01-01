@@ -62,9 +62,10 @@ in its own frame, and the native stack has room for twice that. So the counter a
 wherever a processor's own frames would.
 
 Two things take time that no instruction of the module says. Where control flow meets, the machine
-code moves the locals that may have changed; the code that follows pays one unit for eight of them.
-And a jump over much code leads to where no cache of the processor reaches; it costs one unit for 64
-that the code between costs to load, and six at most.
+code moves the locals that may have changed; the code that follows pays one unit for three of them.
+And a jump may lead to where no cache of the processor reaches; it costs one unit for each eight
+that the code between costs to load, started ones included and 14 at most, and one more for each 128,
+six at most.
 
 What an access of the memory takes depends on where it goes: data no cache holds comes a hundred times
 later. So metering adds a table of the lines of 64 bytes a module used last, and an access of any
@@ -126,7 +127,7 @@ A call pays for:
 
 - **Computation**, in units. A simple instruction is one unit, a division eight, an access of the
   memory twelve, and 200 more if it goes to a line the module did not use lately, filling memory 100
-  and one for each byte, a call 16 and one through the table 24. Code that keeps what it uses
+  and one for each byte, a call 40 and one through the table 48. Code that keeps what it uses
   together costs less.
   `FEE_SMART_CONTRACT_VERSION1` has all prices. A unit costs one credit. `cargo run --release -p
   dashvm --example measure` shows how long a unit takes in the worst code known.
@@ -139,7 +140,7 @@ A call pays for:
   taken from the units. Changing the token's configuration costs that at least twice more, as the
   contract is stored anew. Other transitions pay the same where they pay for reading a contract, for
   one that a document refers to, for example.
-- **Requests**: 200 units each, 64 for each number, length, tag and text in them, and what the same
+- **Requests**: 200 units each, 176 for each number, length, tag and text in them, and what the same
   reads and writes cost in a transaction of a user.
 - **Checking** each document it writes against the rules of its type, by the most work that may take:
   160 units for each property the document has, 72 for each value and 16 for each property its schema

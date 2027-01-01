@@ -517,9 +517,11 @@ impl<'a> Preparation<'a> {
     /// What it costs to go on where control flow meets.
     fn meeting_units(&self, meeting: &Meeting) -> u64 {
         let weights = self.weights;
-        let jump = meeting.skipped / u64::from(weights.skipped_code.max(1));
+        let jump = meeting.skipped.div_ceil(weights.skipped_code.max(1).into());
+        let far = meeting.skipped / u64::from(weights.far_code.max(1));
         meeting.values / u64::from(weights.merged_values.max(1))
             + jump.min(weights.long_jump.into())
+            + far.min(weights.far_jump.into())
     }
 
     /// What passing the arguments of a call adds to the cost of loading.
