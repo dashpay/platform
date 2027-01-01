@@ -11161,9 +11161,9 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "not-applicable",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. The three are SDK calls for host wallets; SwiftExampleApp does not call the profile read. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. SwiftExampleApp reserves a contact's address for a withdrawal of identity credits (DP-53) and does not call the profile read, which is for host wallets. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
         },
         "kotlin": {
           "sdk": "partial",
@@ -11210,6 +11210,13 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
           "id": "dashPayHostWalletSymbolsBindAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-53",
           "covers_restart": false
         }
       ]
@@ -12535,9 +12542,9 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it: sending a contact request writes the exchange it needs (dashpay.key_exchange_contact_requests)."
+          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. SwiftExampleApp reads, lists and sends them on PrivateKeyExchangesView (DP-58, DP-59), labelled apart from contact requests, which write the exchange they need by themselves (dashpay.key_exchange_contact_requests). It is partial because neither row was run on a protocol version 16 network."
         },
         "kotlin": {
           "sdk": "partial",
@@ -12569,6 +12576,20 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeyExchangeWrappingKeysTest.kt",
           "id": "should give back the key it kept, for its wallet only",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeWrappingKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-58",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-59",
           "covers_restart": false
         }
       ]
