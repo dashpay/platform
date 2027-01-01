@@ -56,6 +56,7 @@ import {
   SENDING_REFUSAL,
   shortId,
   stateText,
+  verdictText,
 } from './batchGuard';
 import type { BatchAttempt } from './batchGuard';
 import { Rows } from './shared';
@@ -306,8 +307,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
   const holding = holds(attempt, settled, pendingReadCount);
   const sent = attempt !== null && attempt.itemsSent;
-  const mayStillExecute =
-    attempt === null ? 'no batch sent yet' : holding ? 'YES' : 'no';
+  const mayStillExecute = verdictText(attempt, settled, pendingReadCount);
 
   const add = (item: BatchItem) => setItems(list => [...list, item]);
   const newBatch = () => {

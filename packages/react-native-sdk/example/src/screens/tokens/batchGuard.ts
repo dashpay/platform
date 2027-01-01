@@ -86,6 +86,26 @@ export function holds(
 }
 
 /**
+ * What to show for "may the last batch still execute?". Lifting the hold is
+ * only the permission to start another batch, not a verdict: a batch no record
+ * names stays `unknown`, since a pending list, of whichever identity, does not
+ * say which of its records it is, or that it settled.
+ */
+export function verdictText(
+  attempt: BatchAttempt | null,
+  settled: readonly BatchIntent[],
+  pendingReads: number,
+): string {
+  if (attempt === null) {
+    return 'no batch sent yet';
+  }
+  if (holds(attempt, settled, pendingReads)) {
+    return 'YES';
+  }
+  return attempt.intent === null && attempt.mayStillExecute ? 'unknown' : 'no';
+}
+
+/**
  * Why a press of `executeBatch` makes no call while an earlier press is
  * still being sent: until that one settles, nothing says whether its items
  * were signed.

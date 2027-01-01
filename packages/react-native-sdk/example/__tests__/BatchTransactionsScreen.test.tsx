@@ -304,9 +304,27 @@ test.each([
   expect(nativeCalls().executeBatch).toHaveLength(1);
 
   await press('listPendingBatches-button');
-  expect(text('batch-mayStillExecute-status')).toBe('no');
+  expect(shownTestIds().has('batch-newBatch-button')).toBe(true);
   await press('executeBatch-button');
   expect(nativeCalls().executeBatch).toHaveLength(1);
+});
+
+test.each([
+  ['an empty list', IDENTITY, []],
+  ['an unresolved record', IDENTITY, [PENDING_BATCH]],
+  ["another signer's list", 'ab'.repeat(32), []],
+])('should not say that a batch no record names can no longer execute after reading %s', async (_, signer, records) => {
+  nativeModule.executeBatch.mockResolvedValue({ kind: 'notWritten' });
+  nativeModule.listPendingBatches.mockResolvedValue(records);
+  await composeTwoTransfers();
+  await press('executeBatch-button');
+  expect(text('batch-mayStillExecute-status')).toBe('YES');
+
+  await type('batch-identityId-input', signer);
+  await press('listPendingBatches-button');
+
+  expect(nativeCalls().listPendingBatches).toStrictEqual([['m', 'w', signer]]);
+  expect(text('batch-mayStillExecute-status')).toBe('unknown');
 });
 
 test('should hold everything while a batch may still execute, until a resolution proves it settled', async () => {
@@ -383,7 +401,7 @@ test('should hold after a failure that is not a batch error until the pending ba
 
   await press('listPendingBatches-button');
 
-  expect(text('batch-mayStillExecute-status')).toBe('no');
+  expect(text('batch-mayStillExecute-status')).toBe('unknown');
   expect(shownTestIds().has('batch-newBatch-button')).toBe(true);
   // The items themselves are still not offered again.
   await press('executeBatch-button');
