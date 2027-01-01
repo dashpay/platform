@@ -55,6 +55,7 @@ export type NativePlatformAddressMinAmounts = {
 export type NativeWithdrawalPayout = {
   coreFee: string;
   payout: string;
+  minimum: string;
 };
 
 /** Plain shape of `PlatformAddressBalanceChange`: `kind` is `set` or `added`. */

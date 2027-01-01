@@ -216,6 +216,7 @@ beforeEach(async () => {
     async (_manager: string, amount: string) => ({
       coreFee: '27360000',
       payout: String(Math.max(Number(amount) - 27_360_000, 0)),
+      minimum: '28360000',
     }),
   );
   withdrawalHolds.reset();
@@ -695,7 +696,7 @@ describe('a withdrawal with a typed key', () => {
     await type('trackedMasternode.withdraw.amountField', '27000000');
     expect(shown('trackedMasternode.withdraw.payout')).toBe(false);
     expect(text('trackedMasternode.withdraw.payoutProblem')).toBe(
-      'The amount does not cover the Core fee of 0.0002736 DASH.',
+      'The smallest withdrawal is 0.0002836 DASH. It includes the Core fee of 0.0002736 DASH.',
     );
 
     // Above the balance, zero and text that is no amount keep it off.

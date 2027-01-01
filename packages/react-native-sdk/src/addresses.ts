@@ -273,6 +273,8 @@ export interface WithdrawalPayout {
   coreFee: Credits;
   /** What arrives at the Core address, a whole number of duffs. `"0"` when the amount does not cover `coreFee`. */
   payout: Credits;
+  /** The smallest withdrawal Platform accepts at this rate, the Core fee included where it comes out of the amount. A smaller amount is refused even where `payout` is not `"0"`. */
+  minimum: Credits;
 }
 
 /** Arguments of {@link withdrawPlatformCreditsAmount}. */
@@ -729,11 +731,12 @@ export function defaultWithdrawalCoreFeePerByte(): Promise<number> {
 /**
  * What a withdrawal of `amountCredits` pays out on Core: the same for an
  * identity's credits, a masternode's, a Platform address's and the private
- * balance's. `coreFeePerByte` is in duffs per byte; omitted: the SDK's default,
- * which identity withdrawals and masternode claims always pay. Local.
+ * balance's. `coreFeePerByte` is in duffs per byte; omitted or `0`: the SDK's
+ * default, which identity withdrawals and masternode claims always pay. Local.
  *
- * It does not say whether Platform accepts the amount, and Platform's own fee
- * is not part of it. `withdrawalPayout` in both SDKs.
+ * It names the smallest withdrawal but checks neither the balance, the largest
+ * withdrawal nor the rate, and Platform's own fee is not part of it.
+ * `withdrawalPayout` in both SDKs.
  */
 export function withdrawalPayout(
   managerId: string,

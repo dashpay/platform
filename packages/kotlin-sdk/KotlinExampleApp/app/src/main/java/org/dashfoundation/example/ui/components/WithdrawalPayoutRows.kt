@@ -29,18 +29,11 @@ internal object WithdrawalPayoutText {
     fun coreFeeNote(coreFeePerByte: Int): String =
         "From protocol version 14 the Core fee at $coreFeePerByte duffs/byte comes out of the amount."
 
-    /**
-     * Why [amount] cannot be paid out, or null when it can. [minimum] is the
-     * smallest withdrawal Platform accepts, where the form knows it.
-     */
-    fun problem(amount: Long, payout: WithdrawalPayout, minimum: Long?): String? {
-        val coreFee = dash(payout.coreFee)
-        return when {
-            minimum != null && amount < minimum ->
-                "The smallest withdrawal is ${dash(minimum)}. It includes the Core fee of $coreFee."
-            payout.payout == 0L -> "The amount does not cover the Core fee of $coreFee."
-            else -> null
-        }
+    /** Why Platform would refuse [amount] as too small, or null. */
+    fun problem(amount: Long, payout: WithdrawalPayout): String? {
+        if (amount >= payout.minimum) return null
+        val smallest = "The smallest withdrawal is ${dash(payout.minimum)}."
+        return if (payout.coreFee == 0L) smallest else "$smallest It includes the Core fee of ${dash(payout.coreFee)}."
     }
 
     /** What a submitted withdrawal of [amount] comes to. */
@@ -100,19 +93,18 @@ internal fun rememberWithdrawalPayout(
 }
 
 /**
- * The Core fee and what arrives at the address for [amount], or why that
- * amount pays nothing out (← `WithdrawalPayoutRows.swift`). Empty while
- * [payout] is null.
+ * The Core fee and what arrives at the address for [amount], or that the
+ * amount is too small (← `WithdrawalPayoutRows.swift`). Empty while [payout]
+ * is null.
  */
 @Composable
 internal fun WithdrawalPayoutRows(
     amount: Long?,
     payout: WithdrawalPayout?,
     testTagPrefix: String,
-    minimum: Long? = null,
 ) {
     if (amount == null || payout == null) return
-    val problem = WithdrawalPayoutText.problem(amount, payout, minimum)
+    val problem = WithdrawalPayoutText.problem(amount, payout)
     if (problem != null) {
         Text(
             problem,

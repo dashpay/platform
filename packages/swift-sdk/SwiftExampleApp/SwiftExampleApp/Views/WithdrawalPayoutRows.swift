@@ -2,12 +2,10 @@ import SwiftDashSDK
 import SwiftUI
 
 /// The Core fee and what arrives at the address for the amount a withdrawal
-/// form shows, or why that amount pays nothing out. Empty without an amount.
+/// form shows, or that the amount is too small. Empty without an amount.
 struct WithdrawalPayoutRows: View {
     let amount: UInt64?
     var coreFeePerByte = WithdrawalFees.defaultCoreFeePerByte
-    /// The smallest withdrawal Platform accepts, where the form knows it.
-    var minimum: UInt64?
     /// The form's accessibility identifier prefix.
     let identifier: String
 
@@ -17,8 +15,7 @@ struct WithdrawalPayoutRows: View {
         if let amount, amount > 0,
            let payout = try? walletManager.withdrawalPayout(
                ofAmount: amount, coreFeePerByte: coreFeePerByte) {
-            if let problem = WithdrawalPayoutText.problem(
-                amount: amount, payout: payout, minimum: minimum) {
+            if let problem = WithdrawalPayoutText.problem(amount: amount, payout: payout) {
                 Text(problem)
                     .font(.caption)
                     .foregroundColor(.red)

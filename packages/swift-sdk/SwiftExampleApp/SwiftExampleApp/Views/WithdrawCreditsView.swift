@@ -172,8 +172,7 @@ struct WithdrawCreditsView: View {
                     .font(.caption)
                     .foregroundColor(.red)
             }
-            WithdrawalPayoutRows(
-                amount: parsedCredits, minimum: minimumCredits, identifier: "withdrawCredits")
+            WithdrawalPayoutRows(amount: parsedCredits, identifier: "withdrawCredits")
         } header: {
             Text("Amount")
         } footer: {
@@ -324,13 +323,6 @@ struct WithdrawCreditsView: View {
         identity.balance < 0 ? 0 : UInt64(identity.balance)
     }
 
-    /// The smallest withdrawal Platform accepts, the Core fee included; `nil`
-    /// when the SDK cannot say. Only explained here: the wallet refuses a
-    /// smaller one before it signs.
-    private var minimumCredits: UInt64? {
-        try? walletManager.identityWithdrawalAmounts(ofBalance: senderBalanceCredits).minimum
-    }
-
     /// Local pre-validation of the destination so the submit button
     /// doesn't light up for obviously malformed / wrong-network strings.
     /// Uses the existing `DashAddress.parse` bridge (Base58Check + network
@@ -382,7 +374,6 @@ struct WithdrawCreditsView: View {
         // `Identifier` is a typealias for `Data`, so the 32-byte
         // `identityId` value passes straight through with no conversion.
         let fromId = identity.identityId
-        let payout = try? walletManager.withdrawalPayout(ofAmount: credits)
 
         Task { @MainActor in
             let result = await Self.withdrawOnce(from: fromId) {
@@ -401,7 +392,9 @@ struct WithdrawCreditsView: View {
                 // callback deducts this identity's
                 // `PersistentIdentity.balance`, which the parent
                 // view's @Query reflects automatically.
-                submittedPayout = payout
+                // Asked again: the withdrawal can learn a newer protocol
+                // version, with other rules for the fee.
+                submittedPayout = try? walletManager.withdrawalPayout(ofAmount: credits)
                 didComplete = true
             case .failure(let error):
                 // Rust's class of the error says whether anything was

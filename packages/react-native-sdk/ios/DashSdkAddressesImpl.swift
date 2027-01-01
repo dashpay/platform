@@ -206,6 +206,7 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
             return [
                 "coreFee": DashSdkMarshal.decimal(payout.coreFee),
                 "payout": DashSdkMarshal.decimal(payout.payout),
+                "minimum": DashSdkMarshal.decimal(payout.minimum),
             ]
         }
     }

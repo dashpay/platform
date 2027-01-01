@@ -116,8 +116,10 @@ class AddressesResultsTest {
             AddressesResults.minAmounts(ManagedPlatformWallet.MinAmounts(100_000L, 500_000L)),
         )
         assertEquals(
-            mapOf("coreFee" to "27360000", "payout" to "1000000"),
-            AddressesResults.withdrawalPayout(WithdrawalPayout(coreFee = 27_360_000L, payout = 1_000_000L)),
+            mapOf("coreFee" to "27360000", "payout" to "1000000", "minimum" to "28360000"),
+            AddressesResults.withdrawalPayout(
+                WithdrawalPayout(coreFee = 27_360_000L, payout = 1_000_000L, minimum = 28_360_000L),
+            ),
         )
     }
 

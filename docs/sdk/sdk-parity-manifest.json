@@ -7785,12 +7785,14 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
+          "caller": "SwiftExampleApp: WithdrawCreditsView, MasternodeDetailView, TrackedMasternodeDetailView, WithdrawPlatformAddressView and SendTransactionView. React Native SDK: withdrawalPayout on iOS.",
           "reason": "PlatformWalletManager.withdrawalPayout(ofAmount:coreFeePerByte:) wraps the call. WithdrawCreditsView, the two masternode withdrawal sheets, WithdrawPlatformAddressView and the send screen's withdrawal from the private balance show both amounts under the amount, and the result of each but the Platform address one names them. Partial because the screens were compiled but not run on a simulator or device. Nothing is stored."
         },
         "kotlin": {
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
+          "caller": "KotlinExampleApp: WithdrawCreditsScreen, TrackedMasternodeDetailScreen, WithdrawPlatformAddressScreen and SendTransactionScreen. React Native SDK: withdrawalPayout on Android.",
           "reason": "PlatformWalletManager.withdrawalPayout marshals one JNI export (WalletManagerNative.withdrawalPayout). WithdrawCreditsScreen, the tracked masternode's withdrawal sheet, WithdrawPlatformAddressScreen and the send screen's withdrawal from the private balance show both amounts under the amount, and the result of each but the Platform address one names them. Partial because the screens were not run on an emulator. Nothing is stored."
         }
       },
@@ -7807,7 +7809,7 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/identity_withdrawal.rs",
-          "id": "should_hand_over_the_core_fee_and_what_arrives",
+          "id": "should_hand_over_the_core_fee_what_arrives_and_the_smallest_withdrawal",
           "command": "cargo test -p platform-wallet-ffi --lib identity_withdrawal",
           "covers_restart": false
         },

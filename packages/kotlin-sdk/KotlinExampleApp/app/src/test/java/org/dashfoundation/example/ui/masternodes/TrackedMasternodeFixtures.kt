@@ -130,7 +130,9 @@ internal class FakeCalls(
     val amountReads = mutableListOf<Long>()
 
     /** What a withdrawal pays out: the amount less a Core fee of 0.0002736 DASH. */
-    var payout: (Long) -> WithdrawalPayout = { WithdrawalPayout(coreFee = 27_360_000L, payout = it - 27_360_000L) }
+    var payout: (Long) -> WithdrawalPayout = {
+        WithdrawalPayout(coreFee = 27_360_000L, payout = it - 27_360_000L, minimum = 28_360_000L)
+    }
 
     /** The local key check: its verdict, or a throw. Each check is recorded as role and key. */
     var verifyKey: (MasternodeKeyRole, String) -> MasternodeKeyVerification = { _, _ -> MasternodeKeyVerification.MATCHES }

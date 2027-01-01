@@ -10,15 +10,12 @@ enum WithdrawalPayoutText {
         "From protocol version 14 the Core fee at \(coreFeePerByte) duffs/byte comes out of the amount."
     }
 
-    /// Why `amount` cannot be paid out, or `nil` when it can. `minimum` is the
-    /// smallest withdrawal Platform accepts, where the form knows it.
-    static func problem(amount: UInt64, payout: WithdrawalPayout, minimum: UInt64?) -> String? {
-        let coreFee = KeyLimitsFormatting.dash(payout.coreFee)
-        if let minimum, amount < minimum {
-            return "The smallest withdrawal is \(KeyLimitsFormatting.dash(minimum)). "
-                + "It includes the Core fee of \(coreFee)."
-        }
-        return payout.payout == 0 ? "The amount does not cover the Core fee of \(coreFee)." : nil
+    /// Why Platform would refuse `amount` as too small, or `nil`.
+    static func problem(amount: UInt64, payout: WithdrawalPayout) -> String? {
+        guard amount < payout.minimum else { return nil }
+        let smallest = "The smallest withdrawal is \(KeyLimitsFormatting.dash(payout.minimum))."
+        guard payout.coreFee > 0 else { return smallest }
+        return "\(smallest) It includes the Core fee of \(KeyLimitsFormatting.dash(payout.coreFee))."
     }
 
     /// What a submitted withdrawal of `amount` comes to.

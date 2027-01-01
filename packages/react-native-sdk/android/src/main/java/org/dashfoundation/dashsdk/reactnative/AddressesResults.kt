@@ -74,6 +74,7 @@ internal object AddressesResults {
     fun withdrawalPayout(payout: WithdrawalPayout): Map<String, Any?> = mapOf(
         "coreFee" to Marshal.decimal(payout.coreFee),
         "payout" to Marshal.decimal(payout.payout),
+        "minimum" to Marshal.decimal(payout.minimum),
     )
 
     /**

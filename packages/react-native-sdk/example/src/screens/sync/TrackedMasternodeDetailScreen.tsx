@@ -515,6 +515,8 @@ function TrackedMasternodeDetail({
           ? {}
           : { destinationAddress: destination }),
       });
+      // Before the hold ends: until then no second withdrawal can start.
+      const submitted = await submittedText(managerId, amountCredits);
       withdrawalHolds.settle(holdKey, attempt);
       if (!alive.current) {
         return;
@@ -522,7 +524,7 @@ function TrackedMasternodeDetail({
       setBalance(newBalance);
       setBalanceError(null);
       setWithdrawResult(
-        `${submittedText(amountCredits, payout)} New balance: ${creditsAsDash(newBalance)}`,
+        `${submitted} New balance: ${creditsAsDash(newBalance)}`,
       );
       setFormOpen(false);
     } catch (error) {
@@ -765,6 +767,7 @@ function TrackedMasternodeDetail({
             }
           />
           <WithdrawalPayoutRows
+            amount={amountCredits}
             payout={payout}
             prefix="trackedMasternode.withdraw."
           />

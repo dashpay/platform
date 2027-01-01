@@ -233,6 +233,9 @@ pub struct WithdrawalReserve {
     pub core_fee_duffs: u64,
     /// The asset unlock output, in duffs: the reserve truncated to whole duffs, minus the fee.
     pub output_duffs: u64,
+    /// The least a withdrawal may reserve at this rate: `min_withdrawal_amount`, and from
+    /// protocol version 14 the Core fee on top of it.
+    pub minimum_reserved_amount: Credits,
 }
 
 #[cfg(feature = "state-transitions")]
@@ -254,8 +257,8 @@ impl WithdrawalReserve {
 /// is the one of its conversion, by the generation of
 /// `try_into_asset_unlock_base_transaction_info`.
 ///
-/// It does not check that Platform accepts the amount or the rate. An amount that does not cover
-/// the Core fee has an output of 0.
+/// It does not refuse an amount or a rate that Platform refuses. An amount that does not cover the
+/// Core fee has an output of 0.
 #[cfg(feature = "state-transitions")]
 pub fn withdrawal_reserve(
     reserved_amount: Credits,
@@ -263,19 +266,22 @@ pub fn withdrawal_reserve(
     platform_version: &PlatformVersion,
 ) -> Result<WithdrawalReserve, ConsensusError> {
     // Whole duffs first, then the fee: the order the withdrawal document conversion uses.
-    let core_fee_duffs = match platform_version
+    let (core_fee_duffs, minimum_reserved_amount) = match platform_version
         .dpp
         .document_versions
         .document_method_versions
         .try_into_asset_unlock_base_transaction_info
     {
-        0 => 0,
+        0 => (0, platform_version.system_limits.min_withdrawal_amount),
         // A table that selects the carving generation without a cap cannot account for it.
-        1 => asset_unlock_core_fee_duffs(core_fee_per_byte, platform_version).map_err(|_| {
-            ConsensusError::from(BasicError::UnsupportedVersionError(
-                UnsupportedVersionError::new(1, 0, 0),
-            ))
-        })?,
+        1 => (
+            asset_unlock_core_fee_duffs(core_fee_per_byte, platform_version).map_err(|_| {
+                ConsensusError::from(BasicError::UnsupportedVersionError(
+                    UnsupportedVersionError::new(1, 0, 0),
+                ))
+            })?,
+            min_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version),
+        ),
         version => {
             return Err(
                 BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 1))
@@ -286,6 +292,7 @@ pub fn withdrawal_reserve(
     Ok(WithdrawalReserve {
         core_fee_duffs,
         output_duffs: (reserved_amount / CREDITS_PER_DUFF).saturating_sub(core_fee_duffs),
+        minimum_reserved_amount,
     })
 }
 
@@ -658,6 +665,20 @@ mod core_fee_tests {
                 withdrawal_reserve(amount, rate, platform_version).expect("known generation");
             assert_eq!(reserve.core_fee_credits(), core_fee, "{amount}");
             assert_eq!(reserve.output_credits(), output, "{amount}");
+            assert_eq!(reserve.minimum_reserved_amount, minimum, "{amount}");
+        }
+    }
+
+    /// The least amount named is the least the preflight accepts, on both sides of the carve-out.
+    #[test]
+    fn should_name_the_least_amount_each_generation_accepts() {
+        for version in [13, 14, PlatformVersion::latest().protocol_version] {
+            let platform_version = PlatformVersion::get(version).expect("protocol version");
+            let minimum = withdrawal_reserve(0, 144, platform_version)
+                .expect("known generation")
+                .minimum_reserved_amount;
+            assert!(preflight_shielded_withdrawal(minimum, 144, platform_version).is_ok());
+            assert!(preflight_shielded_withdrawal(minimum - 1, 144, platform_version).is_err());
         }
     }
 

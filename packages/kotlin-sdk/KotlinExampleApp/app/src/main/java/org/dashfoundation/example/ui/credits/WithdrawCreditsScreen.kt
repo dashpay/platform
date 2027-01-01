@@ -21,7 +21,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,9 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.wallet.identityWithdrawalAmounts
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.IdentityWithdrawals
@@ -97,19 +94,6 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
     }
     val balance = identity?.balance ?: 0L
     val payout = rememberWithdrawalPayout(amount, manager)
-    // The smallest withdrawal Platform accepts, the Core fee included; null
-    // when the SDK cannot say. Only explained here: the wallet refuses a
-    // smaller one before it signs.
-    var minimum by remember(manager) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(manager) {
-        minimum = try {
-            manager?.identityWithdrawalAmounts(balanceCredits = 0L)?.minimum
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-    }
     val canSubmit = wallet != null && addressLooksValid && amount != null && amount > 0 && amount <= balance
 
     Scaffold(
@@ -161,7 +145,7 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth().testTag("withdrawCredits.amount"),
                 )
-                WithdrawalPayoutRows(amount, payout, testTagPrefix = "withdrawCredits", minimum = minimum)
+                WithdrawalPayoutRows(amount, payout, testTagPrefix = "withdrawCredits")
                 WithdrawalCoreFeeNote()
             }
 

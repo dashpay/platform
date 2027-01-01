@@ -58,11 +58,10 @@ use crate::persistence::{
     slice_or_empty, KotlinPersistenceCtx,
 };
 use crate::platform_address_amounts::with_address_wallet;
-use crate::platform_address_p2pqkh::long_array;
 use crate::support::{
-    guard, paid_byte_array, paid_jstring, read_jcstring, read_jcstring_zeroizing, read_jstring,
-    take_pwffi_error, throw_handback_failure, throw_pwffi_result, throw_sdk_exception,
-    JCStringError, JVM,
+    guard, long_array, paid_byte_array, paid_jstring, read_jcstring, read_jcstring_zeroizing,
+    read_jstring, take_pwffi_error, throw_handback_failure, throw_pwffi_result,
+    throw_sdk_exception, JCStringError, JVM,
 };
 use crate::wait_result::{wanted_into, WaitResultOut};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
@@ -1089,7 +1088,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_d
 
 /// `WalletManagerNative.withdrawalPayout(managerHandle, amountCredits,
 /// coreFeePerByte): LongArray`, over `platform_wallet_manager_withdrawal_payout`:
-/// `[coreFee, payout]` in credits. A negative argument is refused here.
+/// `[coreFee, payout, minimum]` in credits. A negative argument is refused here.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_withdrawalPayout(
     mut env: JNIEnv,
@@ -1122,9 +1121,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        // Neither exceeds the amount, which came in as a jlong, or the fee of
-        // a 190-byte transaction at the capped rate.
-        long_array(env, &[out.core_fee as jlong, out.payout as jlong])
+        // None exceeds the amount, which came in as a jlong, or what a
+        // 190-byte transaction at a u32 rate costs, below 2^50 credits.
+        long_array(
+            env,
+            &[
+                out.core_fee as jlong,
+                out.payout as jlong,
+                out.minimum as jlong,
+            ],
+        )
     })
 }
 
