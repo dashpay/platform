@@ -80,14 +80,21 @@ struct MasternodeServiceValues: Codable, Equatable {
     var serviceAddress: String?
     var platformNodeId: Data?
     var platformHTTPPort: UInt16?
-    /// The key the last rotation that was sent moved the operator to.
+    /// The key the last rotation known to have been sent moved the operator to.
     var operatorKey: OperatorKey?
-    /// The key of a rotation that has not returned. It is left behind only
-    /// when the app was closed meanwhile.
+    /// The key of a later rotation whose outcome this device does not know: no
+    /// error said that nothing was sent, or the app was closed meanwhile.
     var attemptedOperatorKey: OperatorKey?
 
-    /// The key to reactivate with, as far as this device knows.
+    /// The key the reactivation form starts with.
     var reactivationKey: OperatorKey? { operatorKey ?? attemptedOperatorKey }
+
+    /// Said beside the form when another key may be the operator's by now.
+    var uncertainKeyNote: String? {
+        guard operatorKey != nil, let attempted = attemptedOperatorKey else { return nil }
+        return "A later rotation, to operator key index \(attempted.index), may have been sent. "
+            + "If the masternode shows that key, use its index and its wallet instead."
+    }
 
     private static func key(_ proTxHash: Data) -> String {
         "masternodeServiceValues.\(proTxHash.toHexString())"
@@ -107,8 +114,9 @@ struct MasternodeServiceValues: Codable, Equatable {
     /// rotation is mined the network has cleared it, and the app may have been
     /// closed by then. A value the network shows none of keeps its earlier
     /// one, for a second rotation before a reactivation. `newKey` becomes the
-    /// operator key only when the rotation was or may have been sent: a
-    /// refused one leaves the earlier key in place.
+    /// operator key only once the rotation was sent. One that nothing says was
+    /// not sent stays recorded beside the earlier key, and a refused one
+    /// leaves no trace.
     @MainActor
     static func rotating(
         _ masternode: OperatedMasternode, to newKey: OperatorKey, in defaults: UserDefaults = .standard,
@@ -119,17 +127,21 @@ struct MasternodeServiceValues: Codable, Equatable {
         values.serviceAddress = masternode.serviceAddress ?? values.serviceAddress
         values.platformNodeId = masternode.platformNodeId ?? values.platformNodeId
         values.platformHTTPPort = masternode.platformHTTPPort ?? values.platformHTTPPort
+        let earlierAttempt = values.attemptedOperatorKey
         values.attemptedOperatorKey = newKey
         values.store(for: proTxHash, in: defaults)
 
-        values.attemptedOperatorKey = nil
-        defer { values.store(for: proTxHash, in: defaults) }
         do {
             let txid = try await send()
             values.operatorKey = newKey
+            values.attemptedOperatorKey = nil
+            values.store(for: proTxHash, in: defaults)
             return txid
         } catch {
-            if PaymentFailure.holdsSubmission(after: error) { values.operatorKey = newKey }
+            if !PaymentFailure.holdsSubmission(after: error) {
+                values.attemptedOperatorKey = earlierAttempt
+                values.store(for: proTxHash, in: defaults)
+            }
             throw error
         }
     }

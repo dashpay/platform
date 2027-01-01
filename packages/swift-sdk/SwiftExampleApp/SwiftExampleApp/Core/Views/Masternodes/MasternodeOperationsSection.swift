@@ -504,6 +504,12 @@ private struct MasternodeReactivationSheet: View {
                 TextField("Operator key index", text: $operatorKeyIndex)
                     .keyboardType(.numberPad)
                     .accessibilityIdentifier("masternodeReactivation.operatorKeyIndex")
+                if let note = MasternodeServiceValues.stored(for: masternode.proTxHash)?.uncertainKeyNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("masternodeReactivation.uncertainKey")
+                }
             } footer: {
                 Text("The key of the paying wallet that the rotation moved the operator to.")
             }

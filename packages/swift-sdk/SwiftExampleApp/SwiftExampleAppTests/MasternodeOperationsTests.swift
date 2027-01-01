@@ -94,18 +94,36 @@ final class MasternodeOperationsTests: XCTestCase {
         }
     }
 
-    func testShouldTakeTheNewOperatorKeyWhenTheRotationMayHaveBeenSent() async throws {
+    /// Both an unconfirmed broadcast and an error without a class, such as an
+    /// owner key that cannot be read: neither says that nothing was sent.
+    func testShouldKeepAnUncertainRotationBesideTheLastOneThatWasSent() async throws {
+        for error in [
+            PlatformWalletError.transactionBroadcastUnconfirmed("no answer", payment: .maybeSent),
+            PlatformWalletError.invalidParameter("owner key"),
+        ] {
+            try await withDefaults { defaults in
+                let node = self.masternode(3, service: "1.2.3.4:9999")
+                _ = try await MasternodeServiceValues.rotating(node, to: self.key(1, wallet: 7), in: defaults) { Data() }
+                XCTAssertNil(MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)?.uncertainKeyNote)
+
+                _ = try? await MasternodeServiceValues.rotating(node, to: self.key(4), in: defaults) { throw error }
+                let kept = MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)
+                XCTAssertEqual(kept?.reactivationKey, self.key(1, wallet: 7))
+                XCTAssertEqual(kept?.attemptedOperatorKey, self.key(4))
+                XCTAssertEqual(kept?.uncertainKeyNote?.contains("index 4"), true)
+            }
+        }
+    }
+
+    func testShouldKeepTheServiceValuesAndTheKeyBeforeTheSend() async throws {
         try await withDefaults { defaults in
             let node = self.masternode(3, service: "1.2.3.4:9999")
-            _ = try? await MasternodeServiceValues.rotating(node, to: self.key(4), in: defaults) {
-                // Kept before the send, for an app closed meanwhile.
+            _ = try await MasternodeServiceValues.rotating(node, to: self.key(4), in: defaults) {
                 let kept = MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)
                 XCTAssertEqual(kept?.serviceAddress, "1.2.3.4:9999")
                 XCTAssertEqual(kept?.reactivationKey, self.key(4))
-                throw PlatformWalletError.transactionBroadcastUnconfirmed("no answer", payment: .maybeSent)
+                return Data()
             }
-            XCTAssertEqual(
-                MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)?.operatorKey, self.key(4))
         }
     }
 
