@@ -3,7 +3,7 @@ import SwiftDashSDK
 import SwiftData
 import UIKit
 
-/// Read-only detail page for one aggregated masternode. Pushed from the
+/// Detail page for one aggregated masternode. Pushed from the
 /// Identities → Masternodes list via value-based navigation.
 ///
 /// All fields are pre-aggregated in Rust and mirrored on
@@ -45,6 +45,10 @@ struct MasternodeDetailView: View {
     @State private var votingKeyMasternodes: [String]?
     @State private var votingKeyMasternodesError: String?
     @State private var loadingVotingKeyMasternodes = false
+
+    /// The wallet's record of this masternode, for what the stored row does
+    /// not keep: the Platform HTTP port and the node's DAPI address.
+    @State private var record: PlatformMasternode?
 
     /// Core payout coinbase TXOs paid to this node's payout address, if
     /// that address belongs to this wallet. Sourced from persisted
@@ -233,6 +237,16 @@ struct MasternodeDetailView: View {
                 }
             }
 
+            // A masternode that left the list takes no further transactions.
+            if masternode.status != .retired {
+                MasternodeOperationsSection(
+                    masternode: OperatedMasternode(masternode, httpPort: record?.platformHTTPPort))
+            }
+
+            if masternode.isEvonode {
+                EvonodeStatusSection(nodeAddress: record?.platformDAPIAddress)
+            }
+
             if masternode.revoked {
                 Section("Revocation") {
                     MasternodeDetailRow(
@@ -311,6 +325,8 @@ struct MasternodeDetailView: View {
         .navigationTitle(masternode.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            record = walletManager.masternodes(for: masternode.walletId)
+                .first { $0.proTxHash == masternode.proTxHash }
             if masternode.isEvonode {
                 loadWithdrawalKeys()
                 await fetchClaimableBalance()
