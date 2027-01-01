@@ -748,8 +748,8 @@ const IN_A_BLOCK: &str = "EXISTS (SELECT 1 FROM core_transactions \
 /// unassigned, recoverable lock. Consumed external Platform-address fundings
 /// that record their recipients are kept too: rebuilt from the chain without
 /// them, the lock would be offered as the wallet's own.
-/// Legacy consumed locks remain excluded; full history is available via
-/// [`load_state`]. Malformed rows remain fatal. Recovery keeps consumption
+/// Legacy consumed locks stay excluded once mined; full history is available
+/// via [`load_state`]. Malformed rows remain fatal. Recovery keeps consumption
 /// sticky when the typed column and blob disagree.
 pub fn load_unconsumed(
     conn: &Connection,

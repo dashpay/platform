@@ -1,7 +1,8 @@
 #![allow(clippy::field_reassign_with_default)]
 
 //! The status-filtered asset-lock reader excludes terminal `Consumed`
-//! rows so a spent one-shot lock never resurrects as actionable on
+//! rows once their transactions are in a block. Until then they come back
+//! as used, so a spent one-shot lock never resurrects as actionable on
 //! rehydration, while the historical row stays on disk.
 
 use crate::common;
@@ -79,12 +80,16 @@ fn store_transaction(
 }
 
 /// A used lock's row says which coins it took until the store has the lock's transaction in a
-/// block. A height without a record is not that: it comes with the lock's change.
+/// block. A height without a record is not that: it comes with the lock's change. Nor is the record
+/// of another wallet in the same store.
 #[test]
 fn should_return_a_used_lock_until_the_store_has_its_transaction_in_a_block() {
     let (persister, _tmp, _path) = fresh_persister();
     let w = wid(0xB6);
-    ensure_wallet_meta(&persister, &w);
+    let other_wallet = wid(0xB7);
+    for wallet_id in [&w, &other_wallet] {
+        ensure_wallet_meta(&persister, wallet_id);
+    }
     let used = op(0x50);
     let mut cs = AssetLockChangeSet::default();
     cs.asset_locks
@@ -104,6 +109,7 @@ fn should_return_a_used_lock_until_the_store_has_its_transaction_in_a_block() {
             .unwrap()
     };
 
+    store_transaction(&conn, &other_wallet, used, Some(100), true);
     assert_eq!(feed()[&0][&used].status, AssetLockStatus::Consumed);
     for (height, has_record) in [(Some(100), false), (None, true)] {
         store_transaction(&conn, &w, used, height, has_record);

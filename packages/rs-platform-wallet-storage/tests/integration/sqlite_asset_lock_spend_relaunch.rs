@@ -2,7 +2,8 @@
 //!
 //! The load replays a lock from its row, in memory only, so the store has the lock's input as
 //! unspent until something tells it more. From then on it must have the coins of every linked lock:
-//! `load()` leaves out a consumed registration lock, and a lock with a spent input is not replayed.
+//! `load()` leaves out a used registration lock once its transaction is in a block, and a lock with a
+//! spent input is not replayed.
 
 use crate::common::secure_tempdir;
 use crate::sqlite_dashpay_backfill_relaunch::{close, open, relaunch};
