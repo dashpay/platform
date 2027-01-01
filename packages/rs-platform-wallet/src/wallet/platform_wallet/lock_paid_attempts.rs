@@ -25,6 +25,8 @@ use crate::outbox::record::{
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::outbox::store::OutboxStoreError;
 use crate::outbox::FurtherAttemptError;
+#[cfg(feature = "shielded")]
+use crate::wallet::asset_lock::orchestration::CL_FALLBACK_TIMEOUT;
 use crate::wallet::asset_lock::unfinished::OutpointRead;
 use crate::wallet::identity::network::{unconfirmed, SpendAnswer};
 use crate::WalletResult;
@@ -35,6 +37,11 @@ pub(super) const CORE_HEIGHT_CHECKS: u32 = 8;
 
 /// The time between two of [`CORE_HEIGHT_CHECKS`].
 pub(super) const CORE_HEIGHT_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long a resume waits for a ChainLock proof when Platform did not answer its read of the lock:
+/// long enough to take a proof the wallet can already make.
+#[cfg(feature = "shielded")]
+pub(super) const UNANSWERED_CHAIN_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// What an operation that a node refused needs to pass once it is signed again.
 pub(super) enum NeedsToPass {
@@ -321,6 +328,21 @@ pub(super) fn is_left_to_the_user(record: &PendingOperation) -> bool {
                 DispatchState::Admitted => false,
                 DispatchState::NotYet | DispatchState::MaybeSent => has_an_instant_send_proof(last),
             })
+}
+
+/// How long a call that sent nothing yet waits for a ChainLock proof only because nodes may refuse
+/// the InstantSend proof of an earlier shield: at most `cl_wait`, and always with an end.
+///
+/// The user waits for the call, and ending it loses nothing: the lock stays to be resumed. Where
+/// `lock`, its last read, got no answer, a shield over a proof that comes later could not be sent
+/// either.
+#[cfg(feature = "shielded")]
+pub(super) fn bounded_chain_lock_wait(cl_wait: Option<Duration>, lock: &OutpointRead) -> Duration {
+    let longest = match lock {
+        OutpointRead::Failed => UNANSWERED_CHAIN_LOCK_WAIT,
+        OutpointRead::Proved { .. } | OutpointRead::NotServed => CL_FALLBACK_TIMEOUT,
+    };
+    cl_wait.map_or(longest, |wait| wait.min(longest))
 }
 
 /// The refusal of a call beside the open operation `operation`.

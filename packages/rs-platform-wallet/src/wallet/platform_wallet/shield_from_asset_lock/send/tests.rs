@@ -25,7 +25,9 @@ use key_wallet::wallet::Wallet;
 use key_wallet::Seed;
 use tokio::time::timeout;
 
-use super::super::super::lock_paid_attempts::CORE_HEIGHT_CHECK_INTERVAL;
+use super::super::super::lock_paid_attempts::{
+    CORE_HEIGHT_CHECK_INTERVAL, UNANSWERED_CHAIN_LOCK_WAIT,
+};
 use super::*;
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
@@ -37,6 +39,7 @@ use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
 use crate::test_support::{fund_test_platform_wallet, orchard_address_fixture, WalletSigner};
 use crate::wallet::asset_lock::funded_lock_tests::track_lock_of;
+use crate::wallet::asset_lock::orchestration::CL_FALLBACK_TIMEOUT;
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::platform_wallet::address_spend::fixture::HostSigner;
@@ -185,6 +188,7 @@ impl Fixture {
             .with_version(PlatformVersion::latest())
             .build()
             .unwrap();
+        sdk.mock_verified_protocol_version(latest()).unwrap();
         Self::on(sdk, rows).await
     }
 
@@ -496,6 +500,10 @@ impl Fixture {
             .map(|summary| self.wallet.stored_operation(summary.id))
             .collect()
     }
+}
+
+fn latest() -> u32 {
+    PlatformVersion::latest().protocol_version
 }
 
 fn no_wait(reason: AbsentWait) -> WriteEvidence {
@@ -1188,8 +1196,9 @@ async fn should_complete_a_drain_whatever_used_its_lock() {
 /// version before is not sent: the shield is made and signed once more.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_sign_again_at_the_version_the_sdk_learned_while_the_shield_was_signed() {
-    let latest = PlatformVersion::latest().protocol_version;
+    let latest = latest();
     let sdk = fixtures::sdk_behind_its_network(latest - 1, latest).await;
+    sdk.mock_verified_protocol_version(latest - 1).unwrap();
     let fixture = Fixture::on(sdk.clone(), Arc::default()).await;
     let mut bundles = Unproved {
         amount: |_, version| AMOUNT - Credits::from(version.protocol_version),
@@ -1207,6 +1216,43 @@ async fn should_sign_again_at_the_version_the_sdk_learned_while_the_shield_was_s
     let rows = fixture.activity().await;
     assert_eq!(rows.len(), 1, "the one not sent has no row: {rows:?}");
     assert_eq!(rows[0].amount, AMOUNT - Credits::from(latest));
+}
+
+/// After a restart the SDK is at the version it starts from until a node proves the network's. What
+/// is priced at an older version every node refuses, so nothing is signed meanwhile, for the first
+/// attempt as for another one of an open shield.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_sign_nothing_until_the_version_of_the_network_is_proved() {
+    let latest = latest();
+    for has_an_open_shield in [false, true] {
+        let rows = Arc::<MemoryRows>::default();
+        if has_an_open_shield {
+            let before = Fixture::over(Arc::clone(&rows)).await;
+            let sent = before.sent(&mut Unproved::default()).await;
+            before.stall(sent.id);
+        }
+        let sdk = fixtures::sdk_behind_its_network(latest - 1, latest).await;
+        let fixture = Fixture::on(sdk.clone(), rows).await;
+        let recorded = fixture.recorded();
+        let mut bundles = Unproved::default();
+
+        let error = fixture.shield(&mut bundles).await.unwrap_err();
+
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::Sdk(dash_sdk::Error::Config(_))
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(bundles.made.is_empty());
+        assert!(fixture.activity().await.is_empty());
+        assert_eq!(fixture.recorded(), recorded);
+
+        sdk.refresh_protocol_version().await.unwrap();
+        sdk.mock_verified_protocol_version(latest).unwrap();
+        let sent = fixture.sent(&mut bundles).await;
+        assert_eq!(bundles.signed_at, [latest]);
+        assert_eq!(sent.attempts.len(), recorded.len() + 1);
+    }
 }
 
 /// Two calls for one lock: the second is refused at once and does not wait for the first.

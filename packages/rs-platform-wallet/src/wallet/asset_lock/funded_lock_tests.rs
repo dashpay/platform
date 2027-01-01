@@ -1226,6 +1226,10 @@ async fn should_hold_the_lock_when_the_key_store_refuses_to_sign_a_shielded_fund
     use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
 
     let (_manager, wallet, signer) = wallet().await;
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(wallet.sdk().protocol_version_number())
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shielded.sqlite");
     let store = fixtures::open_store(&path);
@@ -1320,6 +1324,10 @@ async fn should_hold_the_lock_when_a_signed_shielded_funding_was_thrown_away_uns
 
     let (_manager, wallet, signer) =
         wallet_on(fixtures::sdk_behind_its_network(LATEST_VERSION - 1, LATEST_VERSION).await).await;
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(wallet.sdk().protocol_version_number())
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shielded.sqlite");
     let store = fixtures::open_store(&path);
@@ -1563,6 +1571,10 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
     use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
 
     let (_manager, wallet, signer) = wallet().await;
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(wallet.sdk().protocol_version_number())
+        .unwrap();
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");

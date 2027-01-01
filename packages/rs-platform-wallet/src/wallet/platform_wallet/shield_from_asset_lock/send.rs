@@ -29,13 +29,13 @@ use crate::outbox::record::{
 };
 use crate::outbox::resolve::{OutcomeSource, WaitProof};
 use crate::outbox::Reservation;
-use crate::wallet::asset_lock::orchestration::CL_FALLBACK_TIMEOUT;
+use crate::wallet::asset_lock::orchestration::verified_network_version;
 use crate::wallet::asset_lock::unfinished::OutpointRead;
 use crate::wallet::identity::network::{legacy_form, SpendAnswer};
 use crate::wallet::pending_operations::store_error;
 use crate::wallet::platform_wallet::lock_paid_attempts::{
-    in_progress, is_left_to_the_user, outcome_not_known, paid_failure, Judged, LockPaidOutcome,
-    CORE_HEIGHT_CHECKS,
+    bounded_chain_lock_wait, in_progress, is_left_to_the_user, outcome_not_known, paid_failure,
+    Judged, LockPaidOutcome, CORE_HEIGHT_CHECKS,
 };
 use crate::wallet::shielded::operations::{
     shielded_actions, stage_paid_shield_row, StagedShieldRow,
@@ -46,10 +46,6 @@ use crate::WalletResult;
 
 /// What messages call the operation.
 const NOUN: &str = "shield";
-
-/// How long a resume waits for a ChainLock proof when Platform did not answer its read of the lock:
-/// long enough to take a proof the wallet can already make.
-const UNANSWERED_CHAIN_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The intent key of a shield paid by the lock at `out_point`. One per lock and not per wallet: a
 /// lock that lost on Core keeps its record until the user gives up on it, which must not stop a
@@ -627,6 +623,11 @@ impl PlatformWallet {
     /// Platform addresses. Where the lock cannot be read, the record of the failed shield tells the
     /// same, for as long as the store keeps it: another shield would execute on no node, and its
     /// own record would hold the rest.
+    ///
+    /// Fails while no node proves which protocol version the network runs, after every wait and so
+    /// right before the shield is made. The SDK starts at an older version than the network may
+    /// run, and learns the network's from proved answers. A shield priced at the older one leaves
+    /// too little of its lock for the fee, so every node refuses it and its record stays open.
     async fn settle_shield_content<B: LockShieldBundles>(
         &self,
         out_point: &OutPoint,
@@ -684,6 +685,8 @@ impl PlatformWallet {
                          of it can fund a Platform address, not another shield"
                     )));
                 }
+                // The answer raises the SDK's own version, which the shield is made at.
+                verified_network_version(|| self.sdk().network_protocol_version_now()).await?;
                 Ok(SettledContent::Payable(ShieldContent {
                     proof,
                     version: self.sdk().version(),
@@ -811,20 +814,6 @@ impl PlatformWallet {
 /// at the version of its block, and the lock pays for one.
 fn takes_another_attempt(record: &PendingOperation) -> bool {
     record.state == OperationState::Dispatched && record.attempts.len() < MAX_ATTEMPTS
-}
-
-/// How long a call that sent nothing yet waits for a ChainLock proof only because nodes may refuse
-/// the InstantSend proof of an earlier shield: at most `cl_wait`, and always with an end.
-///
-/// The user waits for the call, and ending it loses nothing: the lock stays to be resumed. Where
-/// `lock`, its last read, got no answer, a shield over a proof that comes later could not be sent
-/// either.
-fn bounded_chain_lock_wait(cl_wait: Option<Duration>, lock: &OutpointRead) -> Duration {
-    let longest = match lock {
-        OutpointRead::Failed => UNANSWERED_CHAIN_LOCK_WAIT,
-        OutpointRead::Proved { .. } | OutpointRead::NotServed => CL_FALLBACK_TIMEOUT,
-    };
-    cl_wait.map_or(longest, |wait| wait.min(longest))
 }
 
 #[cfg(test)]
