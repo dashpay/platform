@@ -289,7 +289,13 @@ Block state validation runs in the following order.
    failed proof is a paid failure: the identity is charged, its nonce advances, and nothing
    else moves.
 
-Batch state validation does not run in `CheckTx`. The mempool admission path
+Batch state validation does not run in `CheckTx`. `CheckTx` reads the pool itself for a batch
+whose state it leaves to the block, a batch of one item and each item of a larger one alike,
+on the first check and on every recheck: the anchor of every spend, then every nullifier. A
+stale anchor (`InvalidAnchorError`) or a spent nullifier (`NullifierAlreadySpentError`) is
+refused there without a fee, where a block charges for it, and before any proof is verified.
+The reads of a batch that passes are in its fee estimate, in the balance its payer is held to
+and in the gas it reports, as the block bills them. The mempool admission path
 (`CheckTxProofVerifier`) verifies the proofs of batch token transitions keyed by the identity
 contract nonce: an exact verified submission is reused without proof work, and any other
 attempt at that nonce waits out the per-node doubling cooldown (60 s up to 64 min).
