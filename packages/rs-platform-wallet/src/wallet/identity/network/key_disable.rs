@@ -14,7 +14,6 @@ use dpp::prelude::Identifier;
 use dpp::version::feature_initial_protocol_versions::EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
 
-use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::IdentityWallet;
 use crate::WalletResult;
 
@@ -59,7 +58,7 @@ enum KeptRole {
 /// on its own, or signs for some contracts only. Emergency switches are not asked: a key they
 /// stop may sign again later.
 fn kept_role(key: &IdentityPublicKey) -> Option<KeptRole> {
-    if key.is_disabled() || !PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type()) {
+    if key.is_disabled() || !key.key_type().signs_state_transitions() {
         return None;
     }
     match key.purpose() {

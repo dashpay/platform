@@ -619,10 +619,18 @@ impl KeyType {
         }
     }
 
-    /// Whether Platform accepts state transition signatures from this key type.
-    /// Check [`KeyType::initial_protocol_version`] for availability at a given protocol version.
+    /// Whether Platform verifies the signature of an identity-signed state transition by a key
+    /// of this type; a transition whose signing key is of any other type is refused with
+    /// `InvalidIdentityPublicKeyTypeError`. Consensus reads it (Drive's
+    /// `validate_state_transition_identity_signed`): changing an answer changes consensus. It
+    /// takes no protocol version, as no identity holds a key of a type before the type exists;
+    /// check [`KeyType::initial_protocol_version`] for availability at a given protocol version.
     /// This includes types such as BLS and P-384 that an external signer can use independently
-    /// of [`KeyType::signs_with_private_key`].
+    /// of [`KeyType::signs_with_private_key`]. An ML-KEM key, by itself or in the composite with
+    /// a P-384 key exchange, signs nothing; Platform checks no signature by an EdDSA or a script
+    /// hash key.
+    /// The match is exhaustive on purpose: a key type added later does not compile until it is
+    /// placed.
     pub const fn signs_state_transitions(&self) -> bool {
         match self {
             KeyType::ECDSA_SECP256K1
