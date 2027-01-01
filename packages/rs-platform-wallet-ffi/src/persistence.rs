@@ -309,8 +309,8 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: u64 
 /// `on_persist_wallet_changeset_fn`, the wallet list load pair
 /// (`on_load_wallet_list_fn` + `on_load_wallet_list_free_fn`), the round pair
 /// (`on_changeset_begin_fn` + `on_changeset_end_fn`), and the host declaring
-/// the bit together with `ATOMIC_CHANGESETS`. A payment of a host without it
-/// that is killed during the send is forgotten, as before.
+/// the bit together with `ATOMIC_CHANGESETS` and `WALLET_RESTORE`. A payment of a
+/// host without them that is killed during the send is forgotten, as before.
 pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PENDING_BROADCASTS: u64 = 1 << 20;
 
 /// Version of [`PersistenceCallbacksExtension`]. The extension is deliberately

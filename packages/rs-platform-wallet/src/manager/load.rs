@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::changeset::{
     funding_txids, history_accounting, AccountAddressPoolEntry, ClientStartState,
     ClientWalletStartState, PersistenceCapabilities, PlatformWalletPersistence, UnaccountedHistory,
+    WalletCommits,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{
@@ -43,7 +44,7 @@ use key_wallet::wallet::Wallet;
 
 use self::stored_sends::{replace_rows_with_records, FoundRows, StoredSends};
 use super::accessors::is_watch_only_contact;
-use super::pending_resends::PendingResends;
+use super::pending_resends::{PendingResends, Resend};
 use super::{run_blocking_load, PlatformWalletManager};
 
 mod stored_sends;
@@ -133,7 +134,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let mut interrupted_by_wallet = Vec::new();
         let mut load_error: Option<PlatformWalletError> = None;
         let mut load_locks_by_wallet: BTreeMap<WalletId, Vec<OutPoint>> = BTreeMap::new();
-        let mut stored_rows_by_wallet: BTreeMap<WalletId, FoundRows> = BTreeMap::new();
+        let mut stored_rows: Vec<(Arc<WalletCommits>, FoundRows)> = Vec::new();
         // Wallets this load found already registered and skipped. Their
         // accounting backfill still runs below: one that did not complete at
         // an earlier load is retried by this one.
@@ -247,12 +248,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             for txid in &stored_sends.rows.all {
                 generation.note_stored_send(*txid);
             }
+            // The start state has no time for the sends the store has a record of.
             let resends: Vec<_> = unconfirmed_outgoing_txs
                 .into_iter()
+                .map(|transaction| (transaction, 0))
                 .chain(stored_sends.transactions)
-                .map(|tx| {
-                    let watched = generation.sends_in_flight().watch(&tx);
-                    (tx, watched)
+                .map(|(transaction, first_seen)| {
+                    let watched = generation.sends_in_flight().watch(&transaction);
+                    Resend::new(transaction, first_seen, watched)
                 })
                 .collect();
             // Mirror the inner `ManagedWalletInfo.balance` (already
@@ -447,7 +450,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     load_locks_by_wallet.insert(wallet_id, load_locks);
                 }
                 if !stored_sends.rows.all.is_empty() {
-                    stored_rows_by_wallet.insert(wallet_id, stored_sends.rows);
+                    stored_rows.push((Arc::clone(&commits), stored_sends.rows));
                 }
                 let host_cursor = durable_cursors
                     .get(&wallet_id)
@@ -586,7 +589,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         {
             let wallets = self.wallet_manager.read().await;
             persist_outpoint_locks(&self.commits, &wallets, load_locks_by_wallet);
-            replace_rows_with_records(&self.commits, &wallets, stored_rows_by_wallet);
+            replace_rows_with_records(&wallets, stored_rows);
         }
 
         // The wallets are published. An SPV client started before this load checked the saved

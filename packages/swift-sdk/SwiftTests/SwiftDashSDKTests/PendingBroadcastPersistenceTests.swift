@@ -92,6 +92,69 @@ final class PendingBroadcastPersistenceTests: XCTestCase {
         XCTAssertEqual(try storedRows(container).map(\.walletId), [otherWalletId])
     }
 
+    /// A wipe saves more than once, and the wallet restores for as long as its
+    /// accounts are stored. Wherever a wipe stops, the payments are there if
+    /// the accounts are, and gone if they are gone.
+    func testShouldKeepTheRowsForAsLongAsAWipedWalletRestores() throws {
+        let (container, handler) = try makeHandler()
+        try round(handler, [.store(pending(0x11))])
+        let setup = ModelContext(container)
+        let id = walletId
+        let wallet = try XCTUnwrap(
+            setup.fetch(FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.walletId == id })).first)
+        setup.insert(PersistentAccount(wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard"))
+        // Deleted in a save of its own, before the accounts.
+        let identity = PersistentIdentity(identityId: Data(repeating: 7, count: 32), network: .testnet)
+        setup.insert(identity)
+        identity.wallet = wallet
+        try setup.save()
+
+        var saves: [(accounts: Int, payments: Int)] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: ModelContext.didSave, object: nil, queue: nil
+        ) { _ in
+            let reader = ModelContext(container)
+            saves.append((
+                (try? reader.fetchCount(FetchDescriptor<PersistentAccount>())) ?? -1,
+                (try? reader.fetchCount(FetchDescriptor<PersistentPendingBroadcast>())) ?? -1))
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try handler.deleteWalletData(walletId: walletId)
+
+        XCTAssertTrue(saves.contains { $0.accounts == 1 }, "no save was seen before the accounts went")
+        XCTAssertGreaterThan(saves.filter { $0.accounts == 0 }.count, 1, "no save was seen after the accounts went")
+        for save in saves {
+            XCTAssertEqual(save.payments, save.accounts, "\(saves)")
+        }
+    }
+
+    /// Rows a stopped wipe left behind go on the next try, wallet row or not.
+    func testShouldDeleteRowsWhoseWalletRowIsGone() throws {
+        let (container, handler) = try makeHandler()
+        try round(handler, [.store(pending(0x11))])
+        let context = ModelContext(container)
+        let id = walletId
+        try context.delete(model: PersistentWallet.self, where: #Predicate { $0.walletId == id })
+        try context.save()
+
+        try handler.deleteWalletData(walletId: walletId)
+
+        XCTAssertTrue(try storedRows(container).isEmpty)
+    }
+
+    /// A handler with no network of its own reads the wallet's. When that
+    /// read fails, no answer is not the same as no payments.
+    func testShouldFailTheLoadWhenTheNetworkOfTheWalletCannotBeRead() throws {
+        let (container, handler) = try makeHandler()
+        try round(handler, [.store(pending(0x11))])
+        let noNetwork = PlatformWalletPersistenceHandler(
+            modelContainer: container, network: nil,
+            modelFetcher: FetchFaultInjector(faulting: PersistentWallet.self, faultLimit: 1))
+
+        XCTAssertThrowsError(try loaded(noNetwork))
+        XCTAssertEqual(try loaded(noNetwork), [pending(0x11)])
+    }
+
     /// Rust sends a transaction only after its row is stored, so a row with
     /// nowhere to go has to be refused, not skipped.
     func testShouldRefuseARowItCannotKeep() throws {

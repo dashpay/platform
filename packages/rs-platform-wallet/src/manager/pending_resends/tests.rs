@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::core_fixtures::{foreign_address, pay, spend_of};
 use crate::test_support::phone::{eventually, Answer, Phone, Process};
 use crate::util::now_ms;
-use dashcore::Txid;
+use dashcore::{OutPoint, Txid};
 
 /// A phone with a payment its last process did not finish.
 async fn phone_with_a_stored_payment() -> (Phone, Txid) {
@@ -117,6 +117,48 @@ async fn should_send_nothing_of_a_removed_wallet() {
     })
     .await;
     assert!(process.network.handed().is_empty());
+    process.end().await;
+}
+
+/// The app was started in time and then waited for a network for days.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_send_a_payment_that_became_too_old_while_it_waited() {
+    let phone = Phone::with_coins(&[10_000_000, 20_000_000]).await;
+    let coins = phone.coins();
+    let change = vec![pay(8_000_000, &phone.address())];
+    let old = spend_of(&coins[..1], change.clone());
+    let child = spend_of(
+        &[OutPoint::new(old.txid(), 0)],
+        vec![pay(7_000_000, &foreign_address(1))],
+    );
+    let recent = spend_of(&coins[1..], change);
+    let now = now_ms();
+    phone.left_unfinished(&[(&old, now - 2), (&child, now - 1), (&recent, now)]);
+    let process = phone.process([]);
+    process.network.set_offline(true);
+    process.manager.load_from_persistor().await.unwrap();
+    eventually("the first pass found no peers", async || {
+        process.resends().sync.last_sync_unix_seconds().is_some()
+    })
+    .await;
+    assert_eq!(process.resends().waiting(), 3);
+
+    for wallet in process.resends().queue().iter() {
+        for send in wallet.sends().iter_mut() {
+            if send.transaction.txid() == old.txid() {
+                send.first_seen = 1;
+            }
+        }
+    }
+    process.network.set_offline(false);
+    process.resend_again();
+
+    eventually("nothing waits", async || process.resends().waiting() == 0).await;
+    assert_eq!(process.network.handed(), [recent.txid()]);
+    assert!(
+        process.has_recorded(&old.txid()).await,
+        "the next load decides"
+    );
     process.end().await;
 }
 

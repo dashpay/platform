@@ -1,5 +1,6 @@
 use dashcore::{OutPoint, Transaction, Txid};
 
+use super::{replace_rows_with_records, FoundRows};
 use crate::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
 use crate::test_support::phone::{eventually, Answer, Phone, Process};
 use crate::test_support::prelude::*;
@@ -86,6 +87,109 @@ async fn should_send_a_payment_before_the_one_that_spends_its_change() {
     assert_eq!(process.coins().await, [left]);
     handed(&process, &[parent.txid(), child.txid()]).await;
     assert!(process.rows().is_empty());
+    process.end().await;
+}
+
+/// A payment and one that spends its change, whose txid sorts first: the order of the txids is not
+/// the one to store them in.
+fn parent_and_child(phone: &Phone) -> (Transaction, Transaction) {
+    let parent = payment(phone, &phone.coins(), 8_000_000);
+    let change = OutPoint::new(parent.txid(), 1);
+    let child = (5_000_000..6_000_000)
+        .map(|left| payment(phone, &[change], left))
+        .find(|child| child.txid() < parent.txid())
+        .unwrap();
+    (parent, child)
+}
+
+/// The app may be killed between the two. A store that had only the child would have no coin to
+/// link its spend to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_store_the_record_of_a_payment_before_that_of_its_child() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let (parent, child) = parent_and_child(&phone);
+    let now = now_ms();
+    phone.left_unfinished(&[(&parent, now), (&child, now)]);
+
+    let process = phone.launch([]).await;
+
+    let recorded: Vec<Txid> = process
+        .core_changes()
+        .iter()
+        .flat_map(|core| &core.records)
+        .map(|record| record.txid)
+        .collect();
+    assert_eq!(recorded, [parent.txid(), child.txid()]);
+    assert!(process.rows().is_empty());
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_the_row_of_a_payment_whose_parent_was_not_recorded() {
+    for refusal in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        let phone = Phone::with_coins(&[COIN]).await;
+        let (parent, child) = parent_and_child(&phone);
+        let now = now_ms();
+        let damaged = payment(&phone, &[outside(9)], 8_000_000);
+        phone.left_unfinished(&[(&parent, now), (&child, now), (&damaged, now)]);
+        phone.store().damage_pending_broadcast(damaged.txid());
+        let process = phone.process([]);
+        process.network.set_offline(true);
+
+        process.persister().answer_next_writes([Some(refusal)]);
+        process.manager.load_from_persistor().await.unwrap();
+
+        // The deletion of the damaged row, which nothing is built on, comes after the refusal.
+        let rows = process.rows();
+        assert!(rows.contains(&child.txid()), "{refusal:?}");
+        assert!(!rows.contains(&damaged.txid()), "{refusal:?}");
+        // A store that may take the change later gets it with the next one.
+        assert_eq!(
+            rows.contains(&parent.txid()),
+            refusal == PersistenceErrorKind::Fatal
+        );
+        process.end().await;
+
+        let next = phone.launch([]).await;
+        handed(&next, &[parent.txid(), child.txid()]).await;
+        assert!(next.rows().is_empty(), "{refusal:?}");
+        next.end().await;
+    }
+}
+
+/// The wallet can be removed and added again while the load goes on with other wallets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_the_rows_of_a_registration_that_is_gone() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let process = phone.launch([]).await;
+    let commits = || {
+        process
+            .manager
+            .commits
+            .registered(&phone.wallet_id())
+            .unwrap()
+    };
+    let first = commits();
+    process
+        .manager
+        .remove_wallet(&phone.wallet_id())
+        .await
+        .unwrap();
+    process.manager.load_from_persistor().await.unwrap();
+    let stored = payment(&phone, &phone.coins(), 8_000_000);
+    phone.left_unfinished(&[(&stored, now_ms())]);
+    let found = || FoundRows {
+        all: BTreeSet::from([stored.txid()]),
+        applied: vec![(stored.txid(), 1)],
+    };
+    let wallets = process.manager.wallet_manager.read().await;
+
+    replace_rows_with_records(&wallets, vec![(first, found())]);
+    assert_eq!(process.rows(), [stored.txid()]);
+
+    replace_rows_with_records(&wallets, vec![(commits(), found())]);
+    assert!(process.rows().is_empty());
+    drop(wallets);
     process.end().await;
 }
 

@@ -157,7 +157,7 @@ impl PersistenceCapabilities {
     /// Signed transactions are stored before they are sent: a stored `CoreChangeSet`'s
     /// `pending_broadcasts` are durably applied, and a restart hands every stored row back through
     /// [`load_pending_broadcasts`](crate::changeset::PlatformWalletPersistence::load_pending_broadcasts).
-    /// Only with [`Self::ATOMIC_CHANGESETS`] does the wallet rely on it ([`Self::DURABLE_SENDS`]).
+    /// The wallet relies on it only together with the others in [`Self::DURABLE_SENDS`].
     /// Without it a send is what it was before: a process killed between the send and the first
     /// record of the transaction forgets it.
     pub const PENDING_BROADCASTS: Self = Self(1 << 20);
@@ -172,8 +172,10 @@ impl PersistenceCapabilities {
     /// Capabilities required for a transaction to be stored before it is sent. Atomic changesets,
     /// because the row goes in the changeset that brings the transaction's record: a backend that
     /// kept only the deletion would lose the transaction, and one that kept only the record would
-    /// send it again after a restart.
-    pub const DURABLE_SENDS: Self = Self(Self::ATOMIC_CHANGESETS.0 | Self::PENDING_BROADCASTS.0);
+    /// send it again after a restart. And the restore, because a load reads the rows of the wallets
+    /// it brings back: without it no row would ever be read.
+    pub const DURABLE_SENDS: Self =
+        Self(Self::ATOMIC_CHANGESETS.0 | Self::PENDING_BROADCASTS.0 | Self::WALLET_RESTORE.0);
 
     /// Capabilities required before funding an invitation voucher and exporting its key: the
     /// invitation's record, the funding lock's row it belongs to and the funding indices, stored

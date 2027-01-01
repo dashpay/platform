@@ -84,6 +84,9 @@ async fn should_store_no_row_on_a_backend_that_does_not_keep_it() {
         PersistenceCapabilities::NONE,
         PersistenceCapabilities::ATOMIC_CHANGESETS,
         PersistenceCapabilities::PENDING_BROADCASTS,
+        // No load would read the row.
+        PersistenceCapabilities::ATOMIC_CHANGESETS
+            .union(PersistenceCapabilities::PENDING_BROADCASTS),
     ] {
         let phone = Phone::with_coins(&[COIN]).await.attesting(capabilities);
         let process = phone.launch([Answer::Accepted]).await;

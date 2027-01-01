@@ -302,6 +302,8 @@ fn should_attest_pending_broadcasts_only_for_a_host_that_can_keep_them() {
     for undeclared in [
         PersistenceCapabilities::ATOMIC_CHANGESETS,
         PersistenceCapabilities::PENDING_BROADCASTS,
+        PersistenceCapabilities::ATOMIC_CHANGESETS
+            .union(PersistenceCapabilities::PENDING_BROADCASTS),
     ] {
         assert!(!attests(callbacks(&sink), undeclared, trio()));
     }

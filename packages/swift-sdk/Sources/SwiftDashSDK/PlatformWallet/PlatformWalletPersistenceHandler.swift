@@ -6328,12 +6328,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// Every transaction stored for `walletId` and not deleted since. Throws
-    /// when the store cannot be read, so the load fails rather than forgetting
-    /// a payment. With no network known there is none: none can be stored
-    /// then.
+    /// when the store cannot be read, the wallet's network included, so the
+    /// load fails rather than forgetting a payment. With no network known
+    /// there is none: none can be stored then.
     func loadWalletPendingBroadcasts(walletId: Data) throws -> [PendingBroadcast] {
         try onQueue {
-            guard let networkRaw = (self.network ?? walletNetwork(walletId: walletId))?.rawValue else {
+            guard let networkRaw = try (self.network ?? walletNetworkChecked(walletId: walletId))?.rawValue else {
                 return []
             }
             let rows = try backgroundContext.fetch(FetchDescriptor<PersistentPendingBroadcast>(
@@ -8239,7 +8239,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     where !claimedNetworks.contains(row.networkRaw) {
                     backgroundContext.delete(row)
                 }
-                // So do the transactions stored before they are sent.
+                // So do the transactions stored before they are sent. They are
+                // deleted in PHASE 3, in one save with the accounts: a wallet
+                // that a stopped wipe lets restore must not have forgotten a
+                // payment the network may have.
                 let pendingBroadcasts: FetchDescriptor<PersistentPendingBroadcast>
                 if let raw = metadataNetwork?.rawValue {
                     pendingBroadcasts = FetchDescriptor(predicate: #Predicate {
@@ -8248,10 +8251,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 } else {
                     pendingBroadcasts = FetchDescriptor(predicate: #Predicate { $0.walletId == walletId })
                 }
-                for row in try backgroundContext.fetch(pendingBroadcasts)
-                    where !claimedNetworks.contains(row.networkRaw) {
-                    backgroundContext.delete(row)
-                }
+                let pendingBroadcastRows = try backgroundContext.fetch(pendingBroadcasts)
+                    .filter { !claimedNetworks.contains($0.networkRaw) }
                 // So do the wallet's own post-quantum Platform addresses,
                 // which go whether or not this handler stores new ones. They
                 // are deleted in PHASE 3, in one save with the accounts: until
@@ -8370,10 +8371,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     for row in p2pqkhAddressRows {
                         backgroundContext.delete(row)
                     }
+                    for row in pendingBroadcastRows {
+                        backgroundContext.delete(row)
+                    }
                     try backgroundContext.save()
                 } else {
                     // Left by a wipe whose wallet row is already gone.
                     for row in p2pqkhAddressRows {
+                        backgroundContext.delete(row)
+                    }
+                    for row in pendingBroadcastRows {
                         backgroundContext.delete(row)
                     }
                 }

@@ -5,15 +5,16 @@
 //! the send. The load applies such a transaction to the wallet, which takes its coins again, and
 //! has it sent. One stored too long ago is given up instead, like a recorded send of that age
 //! ([`is_past_replay_limit`]): its coins are free, and the user may have paid in another way since.
-//! No row outlives the load: each is replaced by the record of its transaction, or deleted. The
-//! record takes the time of the row, so the age of the payment goes on from there.
+//! Each row is replaced by the record of its transaction, or deleted, unless the store refuses that;
+//! then the next load does it. The record takes the time of the row, so the age of the payment goes
+//! on from there.
 //!
 //! The store is not asked whether it has a record of the transaction. The record would have taken
 //! the row with it, and a host keeps one record for all its wallets: the one it has can be that of
 //! another wallet, which the payment went to. The coins tell: a payment this wallet has recorded
 //! holds them already.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dashcore::{OutPoint, Transaction, Txid};
@@ -25,8 +26,8 @@ use key_wallet_manager::WalletManager;
 
 use crate::changeset::core_bridge::recorded_send_changeset;
 use crate::changeset::{
-    CommitQueue, PendingBroadcast, PersistenceCapabilities, PersistenceError,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
+    CoreChangeSet, PendingBroadcast, PersistenceCapabilities, PersistenceError,
+    PlatformWalletChangeSet, PlatformWalletPersistence, WalletCommits,
 };
 use crate::manager::run_blocking_load;
 use crate::util::now_secs;
@@ -47,16 +48,17 @@ pub(super) struct StoredSends {
 pub(super) struct FoundRows {
     /// Every row, for the store to delete.
     pub(super) all: BTreeSet<Txid>,
-    /// Those applied to the wallet, for the store to record, with the time of the row.
-    applied: BTreeMap<Txid, u64>,
+    /// Those applied to the wallet, for the store to record, with the time of the row. A parent
+    /// comes before its child.
+    applied: Vec<(Txid, u64)>,
 }
 
 /// What [`StoredSends::replay`] did.
 #[derive(Debug, Default)]
 pub(super) struct ReplayedSends {
     pub(super) rows: FoundRows,
-    /// The applied ones, in the order they can be sent in.
-    pub(super) transactions: Vec<Transaction>,
+    /// The applied ones, in the order they can be sent in, each with the time of its row.
+    pub(super) transactions: Vec<(Transaction, u64)>,
     pub(super) locked_outpoints: Vec<OutPoint>,
 }
 
@@ -146,8 +148,8 @@ impl StoredSends {
                 )
                 .await;
             replayed.locked_outpoints.extend(result.locked_outpoints);
-            replayed.rows.applied.insert(transaction.txid(), first_seen);
-            replayed.transactions.push(transaction);
+            replayed.rows.applied.push((transaction.txid(), first_seen));
+            replayed.transactions.push((transaction, first_seen));
         }
         for row in self.to_send {
             tracing::warn!(
@@ -164,40 +166,58 @@ impl StoredSends {
 /// Delete every row in `rows`, and have the record of an applied transaction stored with that,
 /// unless the wallet does not hold it any more. Reads the record and stores it under the wallets'
 /// lock, so nothing the wallet learns later is overwritten.
+///
+/// The rows come with the commits of the registration that replayed them. One that was removed
+/// since keeps its rows, also when the wallet is registered again: that registration did not read
+/// them.
 pub(super) fn replace_rows_with_records(
-    queue: &CommitQueue,
     wallets: &WalletManager<PlatformWalletInfo>,
-    rows: BTreeMap<WalletId, FoundRows>,
+    rows: Vec<(Arc<WalletCommits>, FoundRows)>,
 ) {
-    for (wallet_id, FoundRows { all, applied }) in rows {
-        let (Some(commits), Some(info)) = (
-            queue.registered(&wallet_id),
-            wallets.get_wallet_info(&wallet_id),
-        ) else {
+    for (commits, FoundRows { mut all, applied }) in rows {
+        if commits.is_retired() {
+            continue;
+        }
+        let Some(info) = wallets.get_wallet_info(&commits.wallet_id()) else {
             continue;
         };
-        for txid in all {
-            let record = applied.get(&txid).and_then(|first_seen| {
-                let mut record = recorded_send_changeset(info, &txid)?;
-                record.first_seen.insert(txid, *first_seen);
-                Some(record)
+        for (txid, _) in &applied {
+            all.remove(txid);
+        }
+        for (txid, first_seen) in applied {
+            let record = recorded_send_changeset(info, &txid).map(|mut record| {
+                record.first_seen.insert(txid, first_seen);
+                record
             });
-            let mut core = record.unwrap_or_default();
-            core.pending_broadcasts.insert(txid, None);
-            let changeset = PlatformWalletChangeSet {
-                core: Some(core),
-                ..PlatformWalletChangeSet::default()
-            };
-            if let Err(error) = commits.commit_or_owe(changeset) {
-                tracing::warn!(
-                    wallet_id = %hex::encode(wallet_id),
-                    %txid,
-                    %error,
-                    "load: the row of a stored payment was not replaced; the next load does it"
-                );
+            // A store that has a child without its parent has no coin to link the spend to, and may
+            // not hand the child back at the next load. So the rows after a refused one stay.
+            if !replace_row(&commits, txid, record.unwrap_or_default()) {
+                break;
             }
         }
+        for txid in all {
+            replace_row(&commits, txid, CoreChangeSet::default());
+        }
     }
+}
+
+/// Have the row of `txid` deleted in one changeset with `core`. Whether the store took it.
+fn replace_row(commits: &WalletCommits, txid: Txid, mut core: CoreChangeSet) -> bool {
+    core.pending_broadcasts.insert(txid, None);
+    let changeset = PlatformWalletChangeSet {
+        core: Some(core),
+        ..PlatformWalletChangeSet::default()
+    };
+    let replaced = commits.commit_or_owe(changeset);
+    if let Err(error) = &replaced {
+        tracing::warn!(
+            wallet_id = %hex::encode(commits.wallet_id()),
+            %txid,
+            %error,
+            "load: the row of a stored payment was not replaced; the next load does it"
+        );
+    }
+    replaced.is_ok()
 }
 
 #[cfg(test)]
