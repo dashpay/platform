@@ -623,6 +623,8 @@ class ManagedPlatformWallet internal constructor(
      * `Long` and drops the object races GC and can find the reservation gone.
      * This overload keeps the object reachable for the whole native call and
      * disarms the backstop once the token is consumed.
+     *
+     * Cancellation: as for [sendToAddresses].
      */
     suspend fun broadcastSigned(payment: SignedCoreTransaction): String = gate.opReturningCompletedResult {
         try {
