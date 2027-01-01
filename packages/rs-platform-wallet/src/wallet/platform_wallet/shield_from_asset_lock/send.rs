@@ -29,6 +29,7 @@ use crate::outbox::record::{
 };
 use crate::outbox::resolve::{OutcomeSource, WaitProof};
 use crate::outbox::Reservation;
+use crate::wallet::asset_lock::orchestration::CL_FALLBACK_TIMEOUT;
 use crate::wallet::asset_lock::unfinished::OutpointRead;
 use crate::wallet::identity::network::{legacy_form, SpendAnswer};
 use crate::wallet::pending_operations::store_error;
@@ -45,6 +46,10 @@ use crate::WalletResult;
 
 /// What messages call the operation.
 const NOUN: &str = "shield";
+
+/// How long a resume waits for a ChainLock proof when Platform did not answer its read of the lock:
+/// long enough to take a proof the wallet can already make.
+const UNANSWERED_CHAIN_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The intent key of a shield paid by the lock at `out_point`. One per lock and not per wallet: a
 /// lock that lost on Core keeps its record until the user gives up on it, which must not stop a
@@ -120,7 +125,8 @@ pub(in crate::wallet) struct FundedLockShield<'a, B> {
     /// list has the row of the shield. `None` when no shielded account is bound.
     pub(in crate::wallet) account: Option<(u32, AccountViewingKeys)>,
     pub(in crate::wallet) settings: Option<PutSettings>,
-    /// How long a ChainLock of the lock's transaction is waited for; `None` is without a bound.
+    /// How long a ChainLock of the lock's transaction is waited for; `None` is without a bound,
+    /// but for the wait of [`bounded_chain_lock_wait`].
     pub(in crate::wallet) cl_wait: Option<Duration>,
 }
 
@@ -300,7 +306,14 @@ impl PlatformWallet {
                 // Nothing is signed yet, so whatever ends the call here leaves the lock to be
                 // resumed.
                 let content = self
-                    .settle_shield_content(&out_point, proof, bundles, cl_wait, &mut waits_left)
+                    .settle_shield_content(
+                        &out_point,
+                        proof,
+                        bundles,
+                        cl_wait,
+                        false,
+                        &mut waits_left,
+                    )
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
                 let SettledContent::Payable(content) = content else {
@@ -402,7 +415,14 @@ impl PlatformWallet {
             }
 
             let content = self
-                .settle_shield_content(&out_point, proof.clone(), bundles, cl_wait, &mut waits_left)
+                .settle_shield_content(
+                    &out_point,
+                    proof.clone(),
+                    bundles,
+                    cl_wait,
+                    answer.is_some(),
+                    &mut waits_left,
+                )
                 .await;
             let content = match content {
                 Ok(SettledContent::Payable(content)) => {
@@ -598,7 +618,9 @@ impl PlatformWallet {
     /// it as it is: what a node refuses still holds the lock, and may be taken by another one.
     ///
     /// May wait for a ChainLock of the lock's transaction, for as long as `cl_wait`, and for
-    /// Platform to know its height, for as many waits as `waits_left`.
+    /// Platform to know its height, for as many waits as `waits_left`. Before the call `has_sent`
+    /// an attempt, a shield that could be made without the ChainLock waits no longer than
+    /// [`bounded_chain_lock_wait`].
     ///
     /// A lock that holds only a rest pays for no shield: Platform charged it for a failed one, and
     /// the amount of a shield is worked out from the whole value of its lock. The rest can fund
@@ -611,17 +633,21 @@ impl PlatformWallet {
         mut proof: AssetLockProof,
         bundles: &B,
         cl_wait: Option<Duration>,
+        has_sent: bool,
         waits_left: &mut u32,
     ) -> WalletResult<SettledContent> {
         let before = self.signed_over_lock(out_point)?;
         let mut lock = self.asset_locks().read_outpoint(out_point).await;
         let is_instant = matches!(proof, AssetLockProof::Instant(_));
+        let needs_it = is_instant && bundles.needs_a_chain_lock_proof(&proof, self.sdk().version());
         // A node refuses an InstantSend proof for good once it is a few minutes old, and the lock's
         // row still holds it.
-        if is_instant
-            && (before.may_need_a_chain_lock_proof
-                || bundles.needs_a_chain_lock_proof(&proof, self.sdk().version()))
-        {
+        if needs_it || (is_instant && before.may_need_a_chain_lock_proof) {
+            let cl_wait = if needs_it || has_sent {
+                cl_wait
+            } else {
+                Some(bounded_chain_lock_wait(cl_wait, &lock))
+            };
             tracing::info!(outpoint = %out_point, "a {NOUN} waits for the ChainLock proof of its lock");
             proof = self
                 .asset_locks()
@@ -785,6 +811,20 @@ impl PlatformWallet {
 /// at the version of its block, and the lock pays for one.
 fn takes_another_attempt(record: &PendingOperation) -> bool {
     record.state == OperationState::Dispatched && record.attempts.len() < MAX_ATTEMPTS
+}
+
+/// How long a call that sent nothing yet waits for a ChainLock proof only because nodes may refuse
+/// the InstantSend proof of an earlier shield: at most `cl_wait`, and always with an end.
+///
+/// The user waits for the call, and ending it loses nothing: the lock stays to be resumed. Where
+/// `lock`, its last read, got no answer, a shield over a proof that comes later could not be sent
+/// either.
+fn bounded_chain_lock_wait(cl_wait: Option<Duration>, lock: &OutpointRead) -> Duration {
+    let longest = match lock {
+        OutpointRead::Failed => UNANSWERED_CHAIN_LOCK_WAIT,
+        OutpointRead::Proved { .. } | OutpointRead::NotServed => CL_FALLBACK_TIMEOUT,
+    };
+    cl_wait.map_or(longest, |wait| wait.min(longest))
 }
 
 #[cfg(test)]

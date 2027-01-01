@@ -80,7 +80,9 @@ impl PlatformWallet {
     ///
     /// `cl_wait = None` waits for the ChainLock fallback until the manager closes, which ends it
     /// with `FinalityWaitCancelled`. A bounded wait can return `FinalityTimeout`. Either way the
-    /// broadcast lock is pending, not a failed payment.
+    /// broadcast lock is pending, not a failed payment. A resume that waits only because nodes may
+    /// refuse the InstantSend proof of an earlier shield is bounded whatever `cl_wait` is, and has
+    /// signed and sent nothing when it returns `FinalityTimeout`.
     ///
     /// For any supplied surplus address the wallet checks address types at the SDK version. When a
     /// new lock or a `Built` or `Broadcast` resume could send on Core, it also obtains a proved

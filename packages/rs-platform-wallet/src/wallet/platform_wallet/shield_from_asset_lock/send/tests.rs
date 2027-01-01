@@ -51,6 +51,8 @@ const LOCK_DUFFS: u64 = 10_000_000;
 const AMOUNT: Credits = 9_000_000_000;
 /// The Core height of the ChainLock proof of the tracked lock.
 const PROOF_HEIGHT: u32 = 42;
+/// The Core height of the chain-locked block the transaction of the lock is seen in later.
+const MINED_AT: u32 = 120;
 /// The height of the block the shield executed in.
 const EXECUTED_AT: u64 = 100;
 
@@ -440,7 +442,7 @@ impl Fixture {
             transaction,
             fixtures::BIP44,
             TransactionContext::InChainLockedBlock(BlockInfo::new(
-                120,
+                MINED_AT,
                 dashcore::BlockHash::all_zeros(),
                 0,
             )),
@@ -1227,4 +1229,56 @@ async fn should_refuse_a_second_shield_from_a_lock_while_the_first_is_prepared()
         .wallet
         .admit_lock_shield(&OutPoint::new(fixture.out_point.txid, 7))
         .expect("another lock is another shield");
+}
+
+/// Nodes may refuse the InstantSend proof of the first shield, so a resume signs over a ChainLock
+/// proof. None comes: the resume ends, sooner when Platform does not answer either, and leaves
+/// everything as it was. The next one signs once the proof is there.
+#[tokio::test(start_paused = true)]
+async fn should_end_a_resume_when_no_chain_lock_proof_comes() {
+    for (gave_up, platform_answers, longest) in [
+        (false, true, CL_FALLBACK_TIMEOUT),
+        (false, false, UNANSWERED_CHAIN_LOCK_WAIT),
+        (true, true, CL_FALLBACK_TIMEOUT),
+        (true, false, UNANSWERED_CHAIN_LOCK_WAIT),
+    ] {
+        let fixture = Fixture::new().await;
+        let transaction = fixture.instant_send_lock().await;
+        let sent = fixture.sent(&mut Unproved::default()).await;
+        if gave_up {
+            fixture
+                .wallet
+                .outbox()
+                .give_up(&fixture.wallet, sent.id)
+                .await
+                .unwrap();
+        }
+        if platform_answers {
+            fixture.proves_lock(StoredAssetLockInfo::NotPresent).await;
+            let mut sdk = fixture.sdk.clone();
+            sdk.mock().set_response_core_chain_locked_height(MINED_AT);
+        }
+        let recorded = fixture.recorded();
+        let mut resumed = Unproved::default();
+        let started = tokio::time::Instant::now();
+
+        let error = timeout(longest * 2, fixture.shield(&mut resumed))
+            .await
+            .expect("the wait has an end")
+            .unwrap_err();
+
+        assert!(started.elapsed() >= longest);
+        assert_matches!(error.dispatched_source(),
+            PlatformWalletError::FinalityTimeout(out_point) if *out_point == fixture.out_point);
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
+        assert!(resumed.made.is_empty());
+        assert_eq!(fixture.recorded(), recorded);
+
+        fixture.chain_lock_after(Duration::ZERO, transaction).await;
+        let signed_again = fixture.sent(&mut resumed).await;
+        assert_eq!(chain_locked(&signed_again).last(), Some(&true));
+    }
 }
