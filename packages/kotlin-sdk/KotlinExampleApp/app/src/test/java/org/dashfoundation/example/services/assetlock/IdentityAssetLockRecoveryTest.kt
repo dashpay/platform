@@ -1,7 +1,9 @@
 package org.dashfoundation.example.services.assetlock
 
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
+import org.dashfoundation.example.util.PaymentFailure
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.test.runTest
@@ -40,6 +42,17 @@ class IdentityAssetLockRecoveryTest {
                 selectedIdentityIndex,
             ),
         )
+    }
+
+    @Test
+    fun `should preselect the wanted lock or none and never another one`() {
+        val first = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP, 2)
+        val second = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP, 3)
+        fun outPoint(lock: TrackedAssetLock) = PaymentFailure.outPoint(lock.outpointTxid, lock.outpointVout)
+
+        assertEquals(second, IdentityAssetLockRecovery.preselect(listOf(first, second), outPoint(second)))
+        assertNull("it settled meanwhile", IdentityAssetLockRecovery.preselect(listOf(first), outPoint(second)))
+        assertEquals(first, IdentityAssetLockRecovery.preselect(listOf(first, second), null))
     }
 
     @Test

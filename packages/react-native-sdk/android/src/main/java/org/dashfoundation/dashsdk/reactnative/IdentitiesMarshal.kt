@@ -4,6 +4,8 @@ import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
 import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.dashfoundation.dashsdk.identity.IdentityKeyLimitsUpdatePreview
@@ -16,9 +18,11 @@ import org.dashfoundation.dashsdk.identity.RegistrationKeySet
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
+import org.dashfoundation.dashsdk.wallet.UnfinishedAssetLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -222,6 +226,38 @@ internal object IdentitiesMarshal {
         "identityRecipient" to lock.identityRecipient?.let(Marshal::hex),
         "identityRecipientUnassigned" to lock.identityRecipientUnassigned,
     )
+
+    /** An `OutPoint` object (the txid in display order) as the SDK's own outpoint type. */
+    fun builtOutPoint(outPoint: Args): AssetLockBuiltOutPoint = AssetLockBuiltOutPoint.fromRawBytes(
+        outPoint.txid("txid") +
+            ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(outPoint.count("vout")).array(),
+    )
+
+    /** `UnfinishedAssetLock`; the txid in display order, as [trackedAssetLock] writes it. */
+    fun unfinishedAssetLock(lock: UnfinishedAssetLock): Map<String, Any?> = mapOf(
+        "outPointTxid" to Marshal.displayHex(lock.outPoint.txid),
+        "outPointVout" to Integer.toUnsignedLong(lock.outPoint.vout).toDouble(),
+        "fundingType" to lock.fundingType.raw,
+        "status" to lock.status.raw,
+        "amountDuffs" to Marshal.decimal(lock.amountDuffs),
+        "action" to unfinishedAssetLockAction(lock.action),
+        "acknowledged" to lock.acknowledged,
+    )
+
+    private fun unfinishedAssetLockAction(action: UnfinishedAssetLock.Action): Map<String, Any?> {
+        fun row(kind: String, identityIndex: Int? = null, identityId: ByteArray? = null): Map<String, Any?> = mapOf(
+            "kind" to kind,
+            "identityIndex" to identityIndex,
+            "identityId" to identityId?.let(Marshal::hex),
+        )
+        return when (action) {
+            is UnfinishedAssetLock.Action.RegisterIdentity -> row("registerIdentity", action.identityIndex)
+            is UnfinishedAssetLock.Action.RegistrationSlotTaken -> row("registrationSlotTaken", action.identityIndex)
+            is UnfinishedAssetLock.Action.TopUpIdentity -> row("topUpIdentity", identityId = action.identityId)
+            is UnfinishedAssetLock.Action.LoadIdentity -> row("loadIdentity", action.identityIndex)
+            UnfinishedAssetLock.Action.AssignRecipient -> row("assignRecipient")
+        }
+    }
 
     /** [ownedMainName] is `DpnsNameDao.ownedMainName(row)`: the row's own pick outlives a sale of the name. */
     fun storedIdentity(row: IdentityEntity, ownedMainName: String?): Map<String, Any?> = mapOf(

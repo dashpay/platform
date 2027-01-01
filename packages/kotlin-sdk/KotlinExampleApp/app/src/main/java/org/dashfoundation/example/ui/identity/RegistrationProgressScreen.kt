@@ -41,6 +41,8 @@ import org.dashfoundation.example.services.IdentityRegistrationController
 import org.dashfoundation.example.services.IdentityRegistrationController.Phase
 import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
+import org.dashfoundation.example.ui.components.UnfinishedLockWarningSection
+import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
 import org.dashfoundation.example.ui.wallet.toHexString
 
 /**
@@ -149,7 +151,22 @@ fun RegistrationProgressScreen(
                         navController.navigate(IdentityDetail(p.identityId.toHexString()))
                     }) { Text("View Identity") }
                 }
-                is Phase.Failed -> {
+                is Phase.Failed -> if (p.refusal != null) {
+                    // The refused attempt gave its slot back, so a new one
+                    // starts from the form, which picks a slot and its keys.
+                    UnfinishedLockWarningSection(
+                        refusal = p.refusal,
+                        wallet = rememberManagedWalletFor(controller.walletId),
+                        payAnywayLabel = "Allow a new registration",
+                        guidance = "If the earlier one is still running, wait for it. To finish one that " +
+                            "stopped, create an identity with the funding source " +
+                            "\"${CreateIdentityFundingSource.AssetLockResume.label}\". To pay for a new one " +
+                            "anyway, allow it here and tap Create Identity again.",
+                    ) {
+                        container.registrationCoordinator.dismiss(walletId, identityIndex)
+                        navController.popBackStack()
+                    }
+                } else {
                     Text(
                         p.message,
                         color = MaterialTheme.colorScheme.error,

@@ -44,12 +44,16 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.UnfinishedLockWarningSection
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
+import org.dashfoundation.example.services.assetlock.UnfinishedLockRefusal
 
 /**
  * Top up an identity's credit balance by either building a **new Core asset
@@ -80,6 +84,10 @@ import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
  * identity" action
  * ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]);
  * once assigned they resume like any other (dashpay/platform#5924).
+ *
+ * A new lock Rust refuses beside an unfinished one of the same identity
+ * ([UnfinishedLockRefusal]) shows [UnfinishedLockWarningSection] instead of an
+ * error: resume the earlier lock, or pay the refused amount anyway.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,6 +128,21 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     // whether anything may be submitted again (a new lock only after a
     // NOT_SENT failure, a resume only of the lock it holds).
     var failure by remember { mutableStateOf<PaymentFailure?>(null) }
+    // The last new top-up Rust refused beside unfinished locks, with the
+    // amount it asked for. Nothing was sent for it, so it is no failure that
+    // holds the form. It stays until the user agreed in its warning or a
+    // top-up succeeded: until then only the warning starts a new lock, because
+    // the earlier one may settle meanwhile, and Rust would then let a second
+    // payment through with no warning.
+    var refused by remember { mutableStateOf<RefusedTopUp?>(null) }
+    // True while that warning records the user's agreement, which its new lock
+    // follows. The funding operation cannot be switched then, nor while a
+    // top-up runs: so a resume and an agreement never run side by side, and no
+    // recorded agreement is left without its payment.
+    var isAgreeing by remember { mutableStateOf(false) }
+    // The lock the user chose to resume, in that warning or in the picker: a
+    // reload keeps it selected, or selects none when it is gone.
+    var lockToResume by remember { mutableStateOf<AssetLockBuiltOutPoint?>(null) }
 
     LaunchedEffect(manager, wallet, identity?.identityIndex, mode, reloadKey) {
         val loadKey = reloadKey
@@ -143,22 +166,72 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
         // Only a reload started after the assignment finished turns assigning
         // back on, so a lock it may already have assigned is never offered again.
         awaitedReloadKey?.let { if (loadKey >= it) awaitedReloadKey = null }
-        // A failure holding a lock preselects that lock for its resume.
-        val held = failure?.heldLock
-        selectedRecoveryLock = recoveryLocks.firstOrNull {
-            held != null && PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) == held
-        } ?: recoveryLocks.firstOrNull()
+        // A failure holding a lock preselects that lock for its resume, as
+        // the warning's Resume does.
+        selectedRecoveryLock =
+            IdentityAssetLockRecovery.preselect(recoveryLocks, failure?.heldLock ?: lockToResume)
     }
 
     val amount = amountText.toLongOrNull()
     val resuming = selectedRecoveryLock
         ?.takeIf { mode == TopUpCoreMode.EXISTING_LOCK }
         ?.let { PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) }
-    val canSubmit = wallet != null && manager != null &&
-        ((mode == TopUpCoreMode.NEW_LOCK && amount != null && amount > 0) ||
-            (mode == TopUpCoreMode.EXISTING_LOCK && selectedRecoveryLock != null)) &&
-        !isSubmitting && newBalance == null &&
-        failure?.permitsRestart(resuming) != false
+    val canSubmit = wallet != null && manager != null && !isSubmitting && newBalance == null &&
+        permitsTopUpSubmit(mode, amount, resuming, failure, refused?.refusal)
+
+    // One Rust-authoritative FFI call: either build a new lock of
+    // [newLockDuffs] or, when null, resume the selected lock's exact outpoint.
+    fun submit(newLockDuffs: Long?) {
+        val mgr = manager ?: return
+        val w = wallet ?: return
+        if (isSubmitting) return
+        isSubmitting = true
+        // A new lock starts only without a refusal or from its warning.
+        if (newLockDuffs != null) refused = null
+        scope.launch {
+            try {
+                val balance = if (newLockDuffs == null) {
+                    val lock = selectedRecoveryLock
+                        ?: error("No resumable identity top-up lock is selected")
+                    val paid = IdentityAssetLockRecovery.submitTopUpResume(lock) {
+                        mgr.identityCredits.resumeTopUpToRecordedRecipient(
+                            walletHandle = w.handle,
+                            lock = it,
+                            coreSignerHandle = mgr.mnemonicResolverHandle,
+                        )
+                    }
+                    paidIdentityHex = paid.identityId.toHex()
+                    paid.newBalance
+                } else {
+                    mgr.identityCredits.topUpFromCore(
+                        walletHandle = w.handle,
+                        identityId = idBytes,
+                        amountDuffs = newLockDuffs,
+                        accountIndex = 0,
+                        coreSignerHandle = mgr.mnemonicResolverHandle,
+                    )
+                }
+                newBalance = balance
+                failure = null
+                refused = null
+            } catch (e: Exception) {
+                val refusal = UnfinishedLockRefusal.of(e, UnfinishedLockRefusal.Payment.TOP_UP)
+                if (refusal != null && newLockDuffs != null) {
+                    refused = RefusedTopUp(refusal, newLockDuffs)
+                    failure = null
+                    return@launch
+                }
+                val paymentFailure = PaymentFailure.ofPayment(e)
+                error = paymentFailure?.message ?: e.message ?: "Top up failed"
+                failure = PaymentFailure.keptAfter(failure, e)
+                // A held lock goes on through the existing-lock
+                // resume, preselected above; never a new lock.
+                if (paymentFailure?.heldLock != null) mode = TopUpCoreMode.EXISTING_LOCK
+            } finally {
+                isSubmitting = false
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -197,6 +270,7 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                     selected = mode,
                     optionLabel = { it.label },
                     testTag = "topUpIdentityFromCore.mode",
+                    enabled = !isSubmitting && !isAgreeing,
                     onSelected = { mode = it },
                 )
                 if (mode == TopUpCoreMode.EXISTING_LOCK) {
@@ -215,13 +289,21 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                             modifier = Modifier.testTag("topUpIdentityFromCore.resume.empty"),
                         )
                     } else {
-                        AccessiblePicker(
+                        AccessiblePicker<TrackedAssetLock?>(
                             label = "Existing asset lock",
                             options = recoveryLocks,
-                            selected = selectedRecoveryLock ?: recoveryLocks.first(),
-                            optionLabel = IdentityAssetLockRecovery::label,
+                            selected = selectedRecoveryLock,
+                            optionLabel = {
+                                it?.let(IdentityAssetLockRecovery::label)
+                                    ?: "The lock to resume is no longer listed: pick one"
+                            },
                             testTag = "topUpIdentityFromCore.resume.outpoint",
-                            onSelected = { selectedRecoveryLock = it },
+                            onSelected = {
+                                selectedRecoveryLock = it
+                                lockToResume = it?.let { lock ->
+                                    PaymentFailure.outPoint(lock.outpointTxid, lock.outpointVout)
+                                }
+                            },
                         )
                         Text(
                             "Resumes this exact outpoint to the identity the lock pays. " +
@@ -305,53 +387,31 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                 ) { failure = null }
             }
 
+            refused?.takeIf { mode == TopUpCoreMode.NEW_LOCK && it.refusal.permitsPayAnyway(failure) }?.let { topUp ->
+                UnfinishedLockWarningSection(
+                    refusal = topUp.refusal,
+                    wallet = wallet,
+                    payAnywayLabel = "Pay ${formatDuffs(topUp.amountDuffs)} anyway",
+                    onResume = {
+                        lockToResume = it.outPoint
+                        // Not what an earlier read selected, until the reload.
+                        selectedRecoveryLock = IdentityAssetLockRecovery.preselect(recoveryLocks, it.outPoint)
+                        mode = TopUpCoreMode.EXISTING_LOCK
+                    },
+                    onAgreeing = { isAgreeing = it },
+                    onAgreed = { submit(newLockDuffs = topUp.amountDuffs) },
+                )
+            }
+
             SubmitButton(
                 text = if (newBalance != null) "Topped Up" else "Top Up from Core",
                 isLoading = isSubmitting,
                 enabled = canSubmit,
                 modifier = Modifier.fillMaxWidth().testTag("topUpIdentityFromCore.submit"),
             ) {
-                val mgr = manager ?: return@SubmitButton
-                val w = wallet ?: return@SubmitButton
-                isSubmitting = true
-                scope.launch {
-                    try {
-                        // One Rust-authoritative FFI call: either build a new
-                        // lock or resume the selected lock's exact outpoint.
-                        val balance = if (mode == TopUpCoreMode.EXISTING_LOCK) {
-                            val lock = selectedRecoveryLock
-                                ?: error("No resumable identity top-up lock is selected")
-                            val paid = IdentityAssetLockRecovery.submitTopUpResume(lock) {
-                                mgr.identityCredits.resumeTopUpToRecordedRecipient(
-                                    walletHandle = w.handle,
-                                    lock = it,
-                                    coreSignerHandle = mgr.mnemonicResolverHandle,
-                                )
-                            }
-                            paidIdentityHex = paid.identityId.toHex()
-                            paid.newBalance
-                        } else {
-                            mgr.identityCredits.topUpFromCore(
-                                walletHandle = w.handle,
-                                identityId = idBytes,
-                                amountDuffs = amount
-                                    ?: error("A positive amount is required for a new asset lock"),
-                                accountIndex = 0,
-                                coreSignerHandle = mgr.mnemonicResolverHandle,
-                            )
-                        }
-                        newBalance = balance
-                        failure = null
-                    } catch (e: Exception) {
-                        val paymentFailure = PaymentFailure.ofPayment(e)
-                        error = paymentFailure?.message ?: e.message ?: "Top up failed"
-                        failure = PaymentFailure.keptAfter(failure, e)
-                        // A held lock goes on through the existing-lock
-                        // resume, preselected above; never a new lock.
-                        if (paymentFailure?.heldLock != null) mode = TopUpCoreMode.EXISTING_LOCK
-                    } finally {
-                        isSubmitting = false
-                    }
+                when (mode) {
+                    TopUpCoreMode.NEW_LOCK -> amount?.let { submit(newLockDuffs = it) }
+                    TopUpCoreMode.EXISTING_LOCK -> submit(newLockDuffs = null)
                 }
             }
         }
@@ -431,7 +491,27 @@ private fun UnassignedTopUpLocks(
 internal fun isIdentityIdHex(value: String): Boolean =
     value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
-private enum class TopUpCoreMode(val label: String) {
+/** A new top-up of [amountDuffs] Rust refused beside unfinished asset locks. */
+private data class RefusedTopUp(val refusal: UnfinishedLockRefusal, val amountDuffs: Long)
+
+/**
+ * Whether the form's own button may start: in [TopUpCoreMode.NEW_LOCK] with an
+ * amount and no [refusal] waiting for the user's decision in its warning, in
+ * [TopUpCoreMode.EXISTING_LOCK] with a lock to resume ([resuming]), and never
+ * against the last [failure] ([PaymentFailure.permitsRestart]).
+ */
+internal fun permitsTopUpSubmit(
+    mode: TopUpCoreMode,
+    amountDuffs: Long?,
+    resuming: AssetLockBuiltOutPoint?,
+    failure: PaymentFailure?,
+    refusal: UnfinishedLockRefusal?,
+): Boolean = when (mode) {
+    TopUpCoreMode.NEW_LOCK -> amountDuffs != null && amountDuffs > 0 && refusal == null
+    TopUpCoreMode.EXISTING_LOCK -> resuming != null
+} && failure?.permitsRestart(resuming) != false
+
+internal enum class TopUpCoreMode(val label: String) {
     NEW_LOCK("Build new asset lock"),
     EXISTING_LOCK("Resume existing asset lock"),
 }

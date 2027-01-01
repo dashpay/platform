@@ -31,6 +31,11 @@ internal data class ErrorInfo(
     val message: String,
     /** `HeldAssetLock`: the outpoint a `lockHeld` delivery carries, `null` otherwise. */
     val heldAssetLock: Map<String, Any?>? = null,
+    /**
+     * `HeldAssetLock[]`: the locks a [DashSdkError.PlatformWallet.UnfinishedAssetLocks]
+     * names, `null` for every other error.
+     */
+    val unfinishedAssetLocks: List<Map<String, Any?>>? = null,
     /** `BatchIntent`: the signed batch a batch error names, `null` otherwise. */
     val batchIntent: Map<String, Any?>? = null,
     /** A batch error's `mayStillExecute`, `null` for any other error. */
@@ -63,6 +68,7 @@ internal data class ErrorInfo(
         "documentActionNotPermitted" to documentActionNotPermitted,
         "delivery" to delivery,
         "heldAssetLock" to heldAssetLock,
+        "unfinishedAssetLocks" to unfinishedAssetLocks,
         "retryable" to retryable,
         "platformRefusal" to platformRefusal,
         "refusalReceipt" to refusalReceipt,
@@ -214,6 +220,8 @@ internal data class ErrorInfo(
                 retryable = error.isRetryable,
                 message = error.userMessage.ifEmpty { messageOf(error) },
                 heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
+                unfinishedAssetLocks = (error as? DashSdkError.PlatformWallet.UnfinishedAssetLocks)
+                    ?.outPoints?.map(::heldAssetLock),
                 platformRefusal = error.isPlatformRefusal,
                 refusalReceipt = error.refusalReceipt?.let(::refusalReceipt),
                 refusalStateAroundBlock = error.refusalStateAroundBlock?.let(::refusalStateAroundBlock),

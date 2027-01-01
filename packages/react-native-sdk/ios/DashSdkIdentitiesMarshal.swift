@@ -210,6 +210,16 @@ enum DashSdkIdentitiesArguments {
         return (txid: try outPoint.read.txid("txid"), vout: try outPoint.read.number("vout"))
     }
 
+    /// An `OutPoint` object as the SDK's own outpoint type.
+    static func builtOutPoint(_ value: Any?, _ name: String) throws -> AssetLockBuiltOutPoint {
+        let given = try outPoint(value, name)
+        let vout = withUnsafeBytes(of: given.vout.littleEndian) { Data($0) }
+        guard let built = AssetLockBuiltOutPoint(rawBytes: given.txid + vout) else {
+            throw DashSdkBridgeError("\(name) is not an outpoint")
+        }
+        return built
+    }
+
     /// A `KeyLimitsUpdatePreview` object, as `previewIdentityKeyLimitsUpdate`
     /// returned it.
     static func keyLimitsPreview(_ value: Any?, _ name: String) throws -> ManagedPlatformWallet.IdentityKeyLimitsUpdatePreview {
@@ -299,6 +309,38 @@ enum DashSdkIdentitiesMarshal {
             "identityRecipient": DashSdkMarshal.orNull(lock.identityRecipient.map(DashSdkMarshal.hex)),
             "identityRecipientUnassigned": lock.identityRecipientUnassigned,
         ]
+    }
+
+    /// `UnfinishedAssetLock`; the txid in display order, as
+    /// `trackedAssetLock` writes it.
+    static func unfinishedAssetLock(_ lock: UnfinishedAssetLock) -> [String: Any] {
+        [
+            "outPointTxid": DashSdkMarshal.displayHex(lock.outPoint.txid),
+            "outPointVout": lock.outPoint.vout,
+            "fundingType": lock.fundingType.rawValue,
+            "status": lock.status.rawValue,
+            "amountDuffs": DashSdkMarshal.decimal(lock.amountDuffs),
+            "action": unfinishedAssetLockAction(lock.action),
+            "acknowledged": lock.acknowledged,
+        ]
+    }
+
+    private static func unfinishedAssetLockAction(_ action: UnfinishedAssetLock.Action) -> [String: Any] {
+        func row(_ kind: String, identityIndex: UInt32? = nil, identityId: Data? = nil) -> [String: Any] {
+            [
+                "kind": kind,
+                "identityIndex": DashSdkMarshal.orNull(identityIndex),
+                "identityId": DashSdkMarshal.orNull(identityId.map(DashSdkMarshal.hex)),
+            ]
+        }
+        switch action {
+        case .registerIdentity(let identityIndex): return row("registerIdentity", identityIndex: identityIndex)
+        case .registrationSlotTaken(let identityIndex):
+            return row("registrationSlotTaken", identityIndex: identityIndex)
+        case .topUpIdentity(let identityId): return row("topUpIdentity", identityId: identityId)
+        case .loadIdentity(let identityIndex): return row("loadIdentity", identityIndex: identityIndex)
+        case .assignRecipient: return row("assignRecipient")
+        }
     }
 
     static func storedIdentity(_ row: PersistentIdentity) -> [String: Any] {
