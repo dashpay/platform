@@ -735,6 +735,14 @@ struct DeleteDocumentView: View {
     @State private var confirmedId: String?
     @State private var persistWarning: String?
     @State private var actionError: DocumentActionErrorBox?
+    /// What the delete of an index-only document is sent with.
+    @State private var valuesText = ""
+    /// A delete that may have been sent: none is offered again here.
+    @State private var unconfirmed: String?
+
+    /// Platform keeps no row for a document of such a type, so its delete
+    /// carries the document's values and not only its id.
+    private var deletesByValues: Bool { document.documentTypeRow?.indexOnly == true }
 
     var body: some View {
         NavigationStack {
@@ -746,6 +754,9 @@ struct DeleteDocumentView: View {
                         persistWarning: persistWarning,
                         onDone: { dismiss() }
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(
+                        deletesByValues ? "documentDeleteByValues.result" : "documentDelete.result")
                 } else {
                     Section {
                         DetailRow(label: "Document ID", value: document.documentId)
@@ -753,7 +764,25 @@ struct DeleteDocumentView: View {
                     } footer: {
                         Text("This permanently deletes the document on Platform. This cannot be undone.")
                     }
+                    if deletesByValues {
+                        Section {
+                            PlainTextEditor(
+                                text: $valuesText, textStyle: .footnote,
+                                accessibilityIdentifier: "documentDeleteByValues.values")
+                                .frame(minHeight: 140)
+                        } header: {
+                            Text("Values")
+                        } footer: {
+                            Text("An index-only document is found by its values. These are the ones stored on this device. Platform finds nothing to delete when they differ from the ones it was created with.")
+                        }
+                    }
                     Section {
+                        if let unconfirmed {
+                            Text(unconfirmed)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                                .accessibilityIdentifier("documentDeleteByValues.result")
+                        }
                         Button(role: .destructive) {
                             submit()
                         } label: {
@@ -768,8 +797,11 @@ struct DeleteDocumentView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("documentDelete.submitButton")
-                        .disabled(isSubmitting)
+                        .accessibilityIdentifier(
+                            deletesByValues ? "documentDeleteByValues.submit" : "documentDelete.submitButton")
+                        .disabled(
+                            isSubmitting || unconfirmed != nil
+                                || (deletesByValues && !DeleteDocumentByValues.isObject(valuesText)))
                     }
                 }
             }
@@ -781,6 +813,9 @@ struct DeleteDocumentView: View {
                 }
             }
             .interactiveDismissDisabled(isSubmitting)
+            .onAppear {
+                if valuesText.isEmpty { valuesText = DeleteDocumentByValues.seed(from: document.properties) }
+            }
             .alert(item: $actionError) { err in
                 Alert(title: Text("Delete failed"), message: Text(err.message), dismissButton: .default(Text("OK")))
             }
@@ -816,16 +851,29 @@ struct DeleteDocumentView: View {
         let contractId = document.contractIdData
         let typeName = document.documentType
         let docId = document.id
+        let values = deletesByValues ? valuesText : nil
 
         Task {
             do {
-                let deletedId = try await wallet.deleteDocument(
-                    ownerIdentityId: ownerId,
-                    contractId: contractId,
-                    documentType: typeName,
-                    documentId: docId,
-                    signer: signer
-                )
+                let deletedId: Identifier
+                if let values {
+                    deletedId = try await wallet.deleteDocument(
+                        ownerIdentityId: ownerId,
+                        contractId: contractId,
+                        documentType: typeName,
+                        documentId: docId,
+                        propertiesJSON: values,
+                        signer: signer
+                    )
+                } else {
+                    deletedId = try await wallet.deleteDocument(
+                        ownerIdentityId: ownerId,
+                        contractId: contractId,
+                        documentType: typeName,
+                        documentId: docId,
+                        signer: signer
+                    )
+                }
                 _ = signer
                 await MainActor.run {
                     persistWarning = DocumentPersistence.applyDelete(
@@ -838,7 +886,13 @@ struct DeleteDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
+                    if values != nil, PaymentFailure.holdsSubmission(after: error) {
+                        unconfirmed = PlatformRefusalText.maybeSentMessage(
+                            "The delete may have gone through. Search for the document before you delete it again.",
+                            for: error)
+                    } else {
+                        actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
+                    }
                     isSubmitting = false
                 }
             }
