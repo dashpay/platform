@@ -382,6 +382,75 @@ final class ShieldedTipFlowTests: XCTestCase {
         XCTAssertEqual(sent.first?.review.recipient, recipient)
     }
 
+    // MARK: - The plan
+
+    private func makePlannedFlow(
+        unresolved: Bool = false, sendError: Error? = nil,
+        plan: @escaping @MainActor (UInt64) async throws -> ShieldedSpendPlan
+    ) -> ShieldedTipFlow {
+        let review = review(unresolved: unresolved)
+        return ShieldedTipFlow(username: "alice", actions: ShieldedTipFlow.Actions(
+            parseAmount: { _ in 100_000_000_000 }, review: { _, _ in review },
+            send: { [unowned self] tip in
+                sent.append(tip)
+                if let sendError { throw sendError }
+            },
+            plan: plan))
+    }
+
+    private func samplePlan(_ amount: UInt64) -> ShieldedSpendPlan {
+        .sample(ShieldedSpendRequest(spend: .transfer, amount: .exact(amount)))
+    }
+
+    func testShouldSendTheTipAgainstThePlanShownWithTheReview() async {
+        let flow = makePlannedFlow(plan: { self.samplePlan($0) })
+        await reviewAndSend(flow)
+        XCTAssertEqual(sent.map(\.plan), [samplePlan(100_000_000_000)])
+        XCTAssertEqual(flow.phase, .finished(.submitted))
+    }
+
+    /// The plan no longer held: nothing was sent, and only a new review, with a
+    /// new plan, can send.
+    func testShouldReviewAgainAfterThePlanChanged() async {
+        let flow = makePlannedFlow(
+            sendError: PlatformWalletError.shieldedPlanChanged(
+                "changed", payment: PlatformPaymentClass(delivery: .notSent, isRetryable: false)),
+            plan: { self.samplePlan($0) })
+        await reviewAndSend(flow)
+        guard case .finished(.notSent) = flow.phase else { return XCTFail("\(flow.phase)") }
+        XCTAssertFalse(flow.canSend)
+        XCTAssertTrue(flow.canReview)
+    }
+
+    func testShouldStillSendATipTheWalletCouldNotPlan() async {
+        let flow = makePlannedFlow(plan: { _ in throw PlatformWalletError.walletOperation("not known") })
+        flow.amountText = "1"
+        await flow.review()
+        guard case .failed(let reason) = flow.planning else { return XCTFail("\(flow.planning)") }
+        XCTAssertTrue(reason.contains("not known"))
+        XCTAssertTrue(flow.canSend)
+        await flow.send()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertNil(sent.first?.plan)
+    }
+
+    func testShouldDropThePlanWithTheReviewAndPlanNoRefusedTip() async {
+        let edited = makePlannedFlow(plan: { self.samplePlan($0) })
+        edited.amountText = "1"
+        await edited.review()
+        XCTAssertNotNil(edited.reviewed?.plan)
+        edited.memo = "hi"
+        XCTAssertNil(edited.reviewed)
+
+        let refused = makePlannedFlow(unresolved: true, plan: { _ in
+            XCTFail("the wallet refuses this tip for now")
+            throw CancellationError()
+        })
+        refused.amountText = "1"
+        await refused.review()
+        XCTAssertNil(refused.reviewed?.plan)
+    }
+
     func testShouldKeepSendOffWhileTheReviewIsUnresolved() async {
         let flow = makeFlow(review: review(unresolved: true))
         flow.amountText = "1"

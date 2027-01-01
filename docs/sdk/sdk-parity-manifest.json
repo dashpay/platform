@@ -1767,7 +1767,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a snapshot conflicting with a row terminal (consumed or drain-completed) before the round skipped whole, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller as soon as the lock is built, as Kotlin does, with a post-return fallback and never twice), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. The example app resumes an interrupted top-up through the recorded recipient and assigns an unassigned lock behind an acknowledgement that it may already be spent (ID-49), but has no screen for the external top-up itself. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a snapshot conflicting with a row terminal (consumed or drain-completed) before the round skipped whole, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller as soon as the lock is built, as Kotlin does, with a post-return fallback and never twice), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. The example app resumes an interrupted top-up through the recorded recipient and assigns an unassigned lock behind an acknowledgement that it may already be spent (ID-49), and starts an external top-up from the Identities tab (TopUpExternalIdentityView, ID-25), not run on a simulator yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         },
         "kotlin": {
           "sdk": "partial",
@@ -1872,6 +1872,13 @@
           "id": "should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
           "command": "cargo test -p platform-wallet-storage --test integration should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
           "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-25",
+          "covers_restart": false
         }
       ]
     },
@@ -1896,7 +1903,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "SwiftData keeps the opaque recipient record on PersistentAssetLock.platformAddressRecipients (written with its row in the atomic changeset, never changed, carried through later snapshots, fail-closed loads) and the handler attests bit 19; ManagedPlatformWallet binds the recipients read, ManagedPlatformAddressWallet the recorded-recipients resume, and both tracked-lock lists flag such a lock. The example app lists an unfinished payment to someone else apart from the wallet's own top-ups and resumes it only to the recorded recipients, shown before submit; it has no form that starts one. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
+          "reason": "SwiftData keeps the opaque recipient record on PersistentAssetLock.platformAddressRecipients (written with its row in the atomic changeset, never changed, carried through later snapshots, fail-closed loads) and the handler attests bit 19; ManagedPlatformWallet binds the recipients read, ManagedPlatformAddressWallet the recorded-recipients resume, and both tracked-lock lists flag such a lock. The example app lists an unfinished payment to someone else apart from the wallet's own top-ups and resumes it only to the recorded recipients, shown before submit; Top Up from Core starts one (ADDR-20), not run on a simulator yet. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
         },
         "kotlin": {
           "sdk": "partial",
@@ -2017,6 +2024,13 @@
           "id": "should_preserve_platform_address_recipients_and_reject_a_change",
           "command": "cargo test -p platform-wallet-storage --test integration should_preserve_platform_address_recipients_and_reject_a_change",
           "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ADDR-20",
+          "covers_restart": false
         }
       ]
     },
@@ -4954,9 +4968,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest, the selected notes' nullifiers) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp does not plan its shielded spends."
+          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest, the selected notes' nullifiers) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp plans every transfer, unshield and withdrawal of its Send form, shows the exact fee, total and note count, and spends only against that plan (SendViewModelSpendPlanTests); it plans the move of a private balance and a tip too. It is partial because the identity top-up from the pool still shows the minimum fee and passes no plan."
         },
         "kotlin": {
           "sdk": "partial",
@@ -5068,6 +5082,13 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
           "id": "shouldForwardTheWalletIdToTheWithdrawalPlanWalletSlot",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-36",
           "covers_restart": false
         }
       ]
@@ -9450,7 +9471,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip and shieldedIdentityBalance (PlatformWalletManagerShieldedTips.swift) marshal the four exports other than the plan-bound send (the review takes the paying source as the send does: tip baselines and holds are kept per paying identity or account) and decode the review and balance blobs, unit-tested in ShieldedTipDecodingTests; an overload of sendShieldedTip taking an explicit plan: (a ShieldedSpendPlan from shieldedPlanSpend) sends through platform_wallet_manager_send_shielded_tip_with_plan beside the unchanged original, its digest length checked before the FFI (ShieldedSpendPlanTests); SwiftExampleApp does not send a tip against a plan; the wallet decides the amount, the recipient, its change and every refusal. SwiftExampleApp tips a contact from its detail screen (the username this device knows for it) and any username from the own profile's Shielded tips section (ShieldedTipSheet): the amount parsed by the wallet, an optional memo, a review showing the recipient identity and address, the change (a changed recipient as a warning with the previous one; maybePaid, an earlier tip from this identity to the same recipient that may have been paid, as a warning with its recipient) and an unresolved earlier payment (Send off, with a caution that it may pay the recipient and a shielded sync), then a send from .identity of the acting identity; a tip from a contact passes the contact's identity id to the review and the send, and a name that now belongs to another identity (86) is refused with an explanation that a tip to the new owner starts from the name; sends that may have gone through (18, 20) or met an unresolved earlier payment (85) are never offered again and offer only a shielded sync, since the app cannot tell what became of that payment, and every other error, the typed refusals of a missing name (95), a missing shielded address (96) and a recipient that changed since the review (97) among them, reads not sent with the wallet's message. The paying identity's balance shows unverified (with Prepare through prepareShieldedIdentityAddress), unavailable and available; a busy store (shieldedBalanceBusy, code 87) keeps the last balance with a busy note and reads again every 2 seconds, every other read error (walletOperation included) shows as a failure without a retry, and only the latest read applies. ShieldedTipFlowTests pin that mapping with closures in place of the native calls. The app is partial and restart is required because none of TEST_PLAN DP-33 to DP-38 has been driven on a simulator: the unresolved tip that survives a relaunch (DP-35) is read from the wallet's saved payment, which only the Rust tests exercise, and the app keeps no record of its own."
+          "reason": "PlatformWalletManager.parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip and shieldedIdentityBalance (PlatformWalletManagerShieldedTips.swift) marshal the four exports other than the plan-bound send (the review takes the paying source as the send does: tip baselines and holds are kept per paying identity or account) and decode the review and balance blobs, unit-tested in ShieldedTipDecodingTests; an overload of sendShieldedTip taking an explicit plan: (a ShieldedSpendPlan from shieldedPlanSpend) sends through platform_wallet_manager_send_shielded_tip_with_plan beside the unchanged original, its digest length checked before the FFI (ShieldedSpendPlanTests); SwiftExampleApp plans the reviewed amount and sends the tip against that plan, or without one where the wallet could not make it (DP-54); the wallet decides the amount, the recipient, its change and every refusal. SwiftExampleApp tips a contact from its detail screen (the username this device knows for it) and any username from the own profile's Shielded tips section (ShieldedTipSheet): the amount parsed by the wallet, an optional memo, a review showing the recipient identity and address, the change (a changed recipient as a warning with the previous one; maybePaid, an earlier tip from this identity to the same recipient that may have been paid, as a warning with its recipient) and an unresolved earlier payment (Send off, with a caution that it may pay the recipient and a shielded sync), then a send from .identity of the acting identity; a tip from a contact passes the contact's identity id to the review and the send, and a name that now belongs to another identity (86) is refused with an explanation that a tip to the new owner starts from the name; sends that may have gone through (18, 20) or met an unresolved earlier payment (85) are never offered again and offer only a shielded sync, since the app cannot tell what became of that payment, and every other error, the typed refusals of a missing name (95), a missing shielded address (96) and a recipient that changed since the review (97) among them, reads not sent with the wallet's message. The paying identity's balance shows unverified (with Prepare through prepareShieldedIdentityAddress), unavailable and available; a busy store (shieldedBalanceBusy, code 87) keeps the last balance with a busy note and reads again every 2 seconds, every other read error (walletOperation included) shows as a failure without a retry, and only the latest read applies. ShieldedTipFlowTests pin that mapping with closures in place of the native calls. The app is partial and restart is required because none of TEST_PLAN DP-33 to DP-38 has been driven on a simulator: the unresolved tip that survives a relaunch (DP-35) is read from the wallet's saved payment, which only the Rust tests exercise, and the app keeps no record of its own."
         },
         "kotlin": {
           "sdk": "supported",
@@ -9891,6 +9912,13 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "DP-35",
           "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-54",
+          "covers_restart": false
         }
       ]
     },
@@ -10082,9 +10110,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedShieldFromIdentityToRecipient bridges the export; the example app has no screen that pays an identity's credits to another wallet's shielded address."
+          "reason": null
         },
         "kotlin": {
           "sdk": "supported",
@@ -10108,6 +10136,13 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldFromIdentityToRecipientBindingTest.kt",
           "id": "shouldReachTheFfiInvalidHandlePathForWellFormedCalls",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-35",
           "covers_restart": false
         }
       ]
@@ -11051,9 +11086,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedFundFromAssetLock and ManagedPlatformAddressWallet.fundFromAssetLock / fundFromAssetLockExternal (recipients: and destinations: overloads) take maxFeeDuffs:, and code 94 decodes to PlatformWalletError.assetLockFeeAboveCeiling(feeDuffs:maxFeeDuffs:payment:). SwiftExampleApp passes no ceiling and shows no Core miner fee before funding."
+          "reason": "PlatformWalletManager.shieldedFundFromAssetLock and ManagedPlatformAddressWallet.fundFromAssetLock / fundFromAssetLockExternal (recipients: and destinations: overloads) take maxFeeDuffs:, and code 94 decodes to PlatformWalletError.assetLockFeeAboveCeiling(feeDuffs:maxFeeDuffs:payment:). SwiftExampleApp takes an optional ceiling for the top-up of any identity (ID-25) only, and shows no Core miner fee before funding."
         },
         "kotlin": {
           "sdk": "partial",

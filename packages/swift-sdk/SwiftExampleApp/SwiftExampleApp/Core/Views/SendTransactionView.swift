@@ -144,6 +144,11 @@ struct SendTransactionView: View {
             .task(id: platformShieldQuoteKey) {
                 await resolvePlatformShieldFee()
             }
+            .task(id: viewModel.shieldedSpendRequest) {
+                await planShieldedSpend(debounce: true)
+            }
+            .onChange(of: viewModel.detectedAddressType, initial: true) { _, _ in resolveShieldRecipient() }
+            .onChange(of: viewModel.detectedFlow) { _, _ in resolveShieldRecipient() }
     }
 
     /// The send form's sections. `coreBalance` and `sources` are the
@@ -184,14 +189,11 @@ struct SendTransactionView: View {
                 additionalRecipientsSection
             }
 
-            // Memo (shielded → shielded only). The on-chain note
-            // carries an optional 32-byte UTF-8 memo. Gate on the
-            // flow, not the recipient type: an Orchard recipient
-            // with a Platform source is the self-shield path, which
-            // has no memo parameter — showing the field there would
-            // silently drop the text. Count UTF-8 bytes (not
-            // characters) so the limit matches Rust.
-            if viewModel.detectedFlow == .shieldedToShielded {
+            // Memo. The on-chain note carries an optional 32-byte UTF-8
+            // memo. A shield into this wallet has no memo parameter, so
+            // showing the field there would silently drop the text. Count
+            // UTF-8 bytes (not characters) so the limit matches Rust.
+            if viewModel.carriesMemo {
                 memoSection
             }
 
@@ -259,6 +261,7 @@ struct SendTransactionView: View {
                 TextField("Recipient Address", text: $viewModel.recipientAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .accessibilityIdentifier("send.recipientField")
                 Button {
                     showQRScanner = true
                 } label: {
@@ -285,6 +288,7 @@ struct SendTransactionView: View {
             HStack {
                 TextField("0.00000000", text: $viewModel.amountString)
                     .keyboardType(.decimalPad)
+                    .accessibilityIdentifier("send.amountField")
                 Text("DASH")
                     .foregroundColor(.secondary)
             }
@@ -344,6 +348,7 @@ struct SendTransactionView: View {
             TextField("Note for the recipient", text: $viewModel.memoText)
                 .textInputAutocapitalization(.sentences)
                 .autocorrectionDisabled()
+                .accessibilityIdentifier("send.memoField")
             HStack {
                 Spacer()
                 Text("\(viewModel.memoByteCount)/\(SendViewModel.memoByteLimit) bytes")
@@ -425,10 +430,31 @@ struct SendTransactionView: View {
                     .fontWeight(.medium)
             }
 
+            if viewModel.shieldsToSomeoneElse {
+                Text("Pays someone else's shielded address straight from "
+                    + (flow == .identityToShielded ? "the identity's credits" : "this wallet's Platform addresses")
+                    + ". This wallet's own shielded balance does not change.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("shieldToRecipient.notice")
+            } else if viewModel.shieldsToDefaultInstead {
+                Text("This is one of this wallet's own fresh addresses. A shield into this wallet goes to its "
+                    + "default shielded address, not to this one. To pay this address, send from the Shielded balance.")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("shieldToRecipient.ownNotice")
+            }
+
             if flow == .platformToPlatform {
                 platformTransferFeeRows
             } else if flow == .platformToShielded {
                 platformShieldFeeRows
+            } else if flow.spendsShieldedNotes, viewModel.shieldedSpendRequest != nil {
+                ShieldedSpendPlanRows(
+                    plan: viewModel.activeShieldedSpendPlan,
+                    isPlanning: viewModel.isPlanningShieldedSpend,
+                    problem: viewModel.shieldedSpendPlanProblem,
+                    onRefresh: { Task { await planShieldedSpend(debounce: false) } })
             } else if let fee = viewModel.estimatedFee {
                 HStack {
                     // The identity shield's value is the exact
@@ -439,6 +465,21 @@ struct SendTransactionView: View {
                          ? feeText(fee, flow: flow)
                          : "~\(feeText(fee, flow: flow))")
                         .foregroundColor(.secondary)
+                }
+            }
+
+            if flow.spendsShieldedNotes {
+                Button("Send the most the notes allow") {
+                    Task { await planEverythingShielded() }
+                }
+                .buttonStyle(.borderless)
+                .disabled(viewModel.isPlanningShieldedSpend)
+                .accessibilityIdentifier("shieldedPlan.max")
+                if viewModel.shieldedSpendRequest == nil, let problem = viewModel.shieldedSpendPlanProblem {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("shieldedPlan.error")
                 }
             }
 
@@ -582,6 +623,7 @@ struct SendTransactionView: View {
                 sendTapped()
             }
             .disabled(!viewModel.canSend)
+            .accessibilityIdentifier("send.submitButton")
         }
     }
 
@@ -633,6 +675,7 @@ struct SendTransactionView: View {
         let tappedRecipient = viewModel.recipientAddress
         let tappedIdentityId = viewModel.selectedIdentityId
         let tappedAmountText = viewModel.amountString
+        let tappedPlan = viewModel.activeShieldedSpendPlan
         Task {
             guard let sdk = platformState.sdk else { return }
             // Look up the managed wallet by the
@@ -683,8 +726,13 @@ struct SendTransactionView: View {
                 tappedFlow: tappedFlow,
                 tappedRecipient: tappedRecipient,
                 tappedIdentityId: tappedIdentityId,
-                tappedAmountText: tappedAmountText
+                tappedAmountText: tappedAmountText,
+                tappedPlan: tappedPlan
             )
+            // A plan the wallet refused is gone: show the new one.
+            if viewModel.error != nil, viewModel.activeShieldedSpendPlan == nil {
+                await planShieldedSpend(debounce: false)
+            }
             // A spend moved credits Rust holds for the P2PQKH addresses.
             refreshPostQuantumRecords()
         }
@@ -729,8 +777,8 @@ struct SendTransactionView: View {
         } footer: {
             Text(
                 "The identity's transfer key signs. It must hold the amount "
-                + "plus the estimated fee. The note goes to this wallet's own "
-                + "shielded address, so enter that as the recipient."
+                + "plus the estimated fee. The note goes to the recipient: this "
+                + "wallet's own shielded balance, or someone else's shielded address."
             )
         }
         .onAppear { syncSelectedIdentity() }
@@ -961,6 +1009,41 @@ struct SendTransactionView: View {
             network: network
         )
         await viewModel.resolvePlatformTransferQuote(addressWallet: addressWallet, signer: signer)
+    }
+
+    /// Have the wallet plan the shielded spend the form describes. Typing waits
+    /// for the amount to settle; `.task(id:)` cancels the wait when the request
+    /// changes. A plan in hand is kept until the user asks for another: the
+    /// wallet refuses it if it no longer holds.
+    private func planShieldedSpend(debounce: Bool) async {
+        guard viewModel.shieldedSpendRequest != nil else { return }
+        if debounce {
+            guard viewModel.activeShieldedSpendPlan == nil else { return }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+        }
+        await viewModel.planShieldedSpend(shieldedSpendPlanner)
+    }
+
+    private func planEverythingShielded() async {
+        Keyboard.close()
+        await viewModel.planEverythingShielded(shieldedSpendPlanner)
+    }
+
+    private var shieldedSpendPlanner: SendViewModel.ShieldedSpendPlanner {
+        { [walletManager, walletId = wallet.walletId] request in
+            try await walletManager.shieldedPlan(walletId: walletId, for: request)
+        }
+    }
+
+    /// Ask the wallet whether a shielded recipient is its own, which decides
+    /// whether a shield carries a memo and what the form says.
+    private func resolveShieldRecipient() {
+        guard case .orchard(let raw43) = viewModel.detectedAddressType else { return }
+        viewModel.applyShieldRecipient(
+            raw43,
+            isOwn: (try? walletManager.isOwnShieldedAddress(walletId: wallet.walletId, raw43: raw43)) ?? nil,
+            isDefault: (try? walletManager.shieldedDefaultAddress(walletId: wallet.walletId)) == raw43)
     }
 
     /// When the shield preflight is read again: the flow is shown, or the

@@ -77,6 +77,10 @@ struct AddressFundFromAssetLockProgressSection: View {
     /// follow a newer lock of the wallet; a fresh funding's lock is the
     /// newest row, the one it is building.
     private var trackedLock: PersistentAssetLock? {
+        if controller.destination.isSomeoneElse {
+            // It names its lock once it built one: never another payment's row.
+            return controller.knownLockOutPoint.flatMap { known in activeLocks.first { $0.outPointHex == known } }
+        }
         guard let resumed = controller.resumedLock else { return activeLocks.first }
         return activeLocks.first { $0.outPointHex == resumed.outPointHex }
     }
@@ -364,7 +368,9 @@ struct AddressFundFromAssetLockProgressView: View {
                     Label(controller.attempt.completedTitle, systemImage: "checkmark.seal.fill")
                         .foregroundColor(.green)
                         .font(.headline)
-                        .accessibilityIdentifier("fundPlatformAddress.completed")
+                        .accessibilityIdentifier(
+                            controller.destination.isSomeoneElse
+                                ? "fundExternalAddress.result" : "fundPlatformAddress.completed")
                     if let note = controller.attempt.completedNote {
                         Text(note)
                             .font(.callout)
@@ -396,6 +402,9 @@ struct AddressFundFromAssetLockProgressView: View {
                     Label(failure.title, systemImage: "xmark.octagon.fill")
                         .foregroundColor(.red)
                         .font(.headline)
+                        .accessibilityIdentifier(
+                            controller.destination.isSomeoneElse
+                                ? "fundExternalAddress.result" : "fundPlatformAddress.failed")
                     Text(failure.message)
                         .font(.callout)
                         .foregroundColor(.primary)
@@ -403,7 +412,7 @@ struct AddressFundFromAssetLockProgressView: View {
                     // The class says what this attempt sent. A refusal such as
                     // a lock that is no longer tracked does not say that the
                     // original payment never went out.
-                    if controller.paysSomeoneElse {
+                    if controller.paysSomeoneElse, !controller.destination.isSomeoneElse {
                         Text("This is only about finishing the payment now. Do not pay these recipients again before the history shows that the original payment did not go through.")
                             .font(.caption)
                             .foregroundColor(.secondary)
