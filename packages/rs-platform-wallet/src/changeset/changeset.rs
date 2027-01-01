@@ -483,6 +483,32 @@ impl CoreChangeSet {
             .filter(|record| !self.records_lacking_inputs.contains(&record.txid))
             .filter_map(record_accounting)
     }
+
+    /// Whether it stores or deletes payments ([`Self::pending_broadcasts`]) and changes nothing
+    /// else.
+    pub fn has_only_pending_broadcasts(&self) -> bool {
+        !self.pending_broadcasts.is_empty() && self.is_empty_but_for_pending_broadcasts()
+    }
+
+    fn is_empty_but_for_pending_broadcasts(&self) -> bool {
+        self.records.is_empty()
+            && self.account_records.is_empty()
+            && self.records_lacking_inputs.is_empty()
+            && self.first_seen.is_empty()
+            && self.sweeps.is_empty()
+            && self.spent_utxos.is_empty()
+            && self.new_utxos.is_empty()
+            && self.instant_locks_for_non_final_records.is_empty()
+            && self.last_processed_height.is_none()
+            && self.synced_height.is_none()
+            && self.addresses_derived.is_empty()
+            && self.addresses_marked_used.is_empty()
+            && self.account_highest_used.is_empty()
+            && self.last_applied_chain_lock.is_none()
+            && self.utxo_credit_verdicts.is_empty()
+            && self.outpoint_locks.is_empty()
+            && self.account_balances.is_empty()
+    }
 }
 
 impl Merge for CoreChangeSet {
@@ -633,24 +659,7 @@ impl Merge for CoreChangeSet {
     }
 
     fn is_empty(&self) -> bool {
-        self.records.is_empty()
-            && self.account_records.is_empty()
-            && self.records_lacking_inputs.is_empty()
-            && self.first_seen.is_empty()
-            && self.sweeps.is_empty()
-            && self.spent_utxos.is_empty()
-            && self.new_utxos.is_empty()
-            && self.instant_locks_for_non_final_records.is_empty()
-            && self.last_processed_height.is_none()
-            && self.synced_height.is_none()
-            && self.addresses_derived.is_empty()
-            && self.addresses_marked_used.is_empty()
-            && self.account_highest_used.is_empty()
-            && self.last_applied_chain_lock.is_none()
-            && self.utxo_credit_verdicts.is_empty()
-            && self.outpoint_locks.is_empty()
-            && self.pending_broadcasts.is_empty()
-            && self.account_balances.is_empty()
+        self.pending_broadcasts.is_empty() && self.is_empty_but_for_pending_broadcasts()
     }
 }
 

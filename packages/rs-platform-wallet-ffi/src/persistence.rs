@@ -1664,7 +1664,9 @@ pub struct PersistenceCallbacks {
     >,
     /// Called with core wallet changeset (accounts, transactions, UTXOs,
     /// chain state, balance deltas). The pointer is valid only for the
-    /// duration of the callback.
+    /// duration of the callback. Not called for a round whose core part is
+    /// only the rows of
+    /// [`PersistenceCallbacksExtension::on_persist_wallet_changeset_pending_broadcasts_fn`].
     pub on_persist_wallet_changeset_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -4135,7 +4137,14 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
             }
 
-            if let Some(cb) = self.callbacks.on_persist_wallet_changeset_fn {
+            // A round with nothing but payments stored before they are sent is none of this
+            // callback's. A host may fail on the way to doing nothing, and that answer would hide
+            // the one about the payments: whether any of them was kept.
+            let changeset_callback = self
+                .callbacks
+                .on_persist_wallet_changeset_fn
+                .filter(|_| !core_cs.has_only_pending_broadcasts());
+            if let Some(cb) = changeset_callback {
                 let ffi_cs = WalletChangeSetFFI::from_changeset(core_cs);
                 let result = unsafe { cb(self.callbacks.context, wallet_id.as_ptr(), &ffi_cs) };
                 unsafe { free_wallet_changeset_ffi(&ffi_cs) };

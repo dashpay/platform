@@ -47,6 +47,35 @@ private enum AssetLockPersistenceError: Error {
     }
 }
 
+/// Why the transactions stored before they are sent could not be written, or
+/// handed back at a load. Every case comes before the round's `save()`.
+private enum PendingBroadcastPersistenceError: Error {
+    /// The store could not be read. It may be the next time.
+    case unreadable
+    case requiresChangeset
+    case walletMissing
+    case networkUnknown
+    case malformedTxid
+
+    /// What the callbacks return for it. Both answers say that nothing was
+    /// kept, so Rust may tell the user that a payment was not sent and free
+    /// its coins. Only a failed `save()` leaves that open, and keeps the plain
+    /// failure (`changesetEndCallback`).
+    var rc: Int32 {
+        switch self {
+        case .unreadable:
+            return PlatformWalletPersistRC.transient
+        case .requiresChangeset, .walletMissing, .networkUnknown, .malformedTxid:
+            return PlatformWalletPersistRC.constraint
+        }
+    }
+
+    /// `-1` for an error of another type: it says nothing about what was kept.
+    static func rc(for error: Error) -> Int32 {
+        (error as? Self)?.rc ?? -1
+    }
+}
+
 struct LiveModelFetcher: ModelFetching {
     func fetch<T: PersistentModel>(
         _ descriptor: FetchDescriptor<T>,
@@ -118,7 +147,9 @@ public enum PlatformWalletPersistRC {
 /// done (`0`). The handlers below return `0` / `1` / `-1`, which read as
 /// fatal, except the identity-recipient and Platform-address-recipient
 /// callbacks, which return `PlatformWalletPersistRC.constraint` for a
-/// refused recipient; opting in is a per-callback change.
+/// refused recipient, and the pending-broadcast callbacks, which classify
+/// every failure of their own (`PendingBroadcastPersistenceError`); opting in
+/// is a per-callback change.
 // All mutable state (`backgroundContext`, caches) is confined to `serialQueue`
 // — the handler's de-facto actor — so it is safe to hand to a `@Sendable`
 // closure (e.g. the off-main `serialQueue.async` backfill dispatch).
@@ -6291,32 +6322,34 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// transaction to store for it is refused, because it would be sent
     /// without being kept. A deletion is refused in a round that could not
     /// read a coin (`roundMissedACoin`): the whole round rolls back, and the
-    /// next load finds the payment by its row.
+    /// row stays until Rust delivers the round again or the next load finds it.
+    ///
+    /// Throws `PendingBroadcastPersistenceError` only: its callback tells Rust
+    /// by it that nothing was kept.
     func persistWalletChangesetPendingBroadcasts(
         walletId: Data, changes: [PendingBroadcastChange]
     ) throws {
         try onQueue {
             guard inChangeset else {
-                throw PlatformWalletError.walletOperation("Pending broadcasts require a changeset")
+                throw PendingBroadcastPersistenceError.requiresChangeset
             }
             let wallet: PersistentWallet
             switch roundWalletLookup(walletId: walletId, callback: "wallet_changeset_pending_broadcasts") {
             case .failed:
-                throw PlatformWalletError.walletOperation("Could not read the wallet of the pending broadcasts")
+                throw PendingBroadcastPersistenceError.unreadable
             case .absent:
                 let stores = changes.contains { if case .store = $0 { true } else { false } }
                 guard !stores else {
-                    throw PlatformWalletError.walletOperation("No wallet to store the pending broadcast for")
+                    throw PendingBroadcastPersistenceError.walletMissing
                 }
                 return
             case .found(let row): wallet = row
             }
             guard let networkRaw = (self.network ?? wallet.network)?.rawValue else {
-                throw PlatformWalletError.walletOperation("No network to store the pending broadcasts under")
+                throw PendingBroadcastPersistenceError.networkUnknown
             }
             var stored: [Data: PersistentPendingBroadcast] = [:]
-            for row in try backgroundContext.fetch(FetchDescriptor<PersistentPendingBroadcast>(
-                predicate: #Predicate { $0.networkRaw == networkRaw && $0.walletId == walletId })) {
+            for row in try fetchPendingBroadcastRows(walletId: walletId, networkRaw: networkRaw) {
                 stored[row.txid] = row
             }
             for change in changes {
@@ -6324,8 +6357,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 case .delete(let txid):
                     if let row = stored.removeValue(forKey: txid) {
                         guard !roundMissedACoin else {
-                            throw PlatformWalletError.walletOperation(
-                                "Could not read a coin of the round that replaces a pending broadcast")
+                            throw PendingBroadcastPersistenceError.unreadable
                         }
                         backgroundContext.delete(row)
                     }
@@ -6346,19 +6378,36 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    private func fetchPendingBroadcastRows(
+        walletId: Data, networkRaw: UInt32
+    ) throws -> [PersistentPendingBroadcast] {
+        do {
+            return try modelFetcher.fetch(FetchDescriptor<PersistentPendingBroadcast>(
+                predicate: #Predicate { $0.networkRaw == networkRaw && $0.walletId == walletId }),
+                in: backgroundContext)
+        } catch {
+            throw PendingBroadcastPersistenceError.unreadable
+        }
+    }
+
     /// Every transaction stored for `walletId` and not deleted since. Throws
     /// when the store cannot be read, the wallet's network included, so the
-    /// load fails rather than forgetting a payment. With no network known
-    /// there is none: none can be stored then.
+    /// load fails rather than forgetting a payment. So it does for a txid that
+    /// is not 32 bytes: it names no row Rust could delete. With no network
+    /// known there is none: none can be stored then.
     func loadWalletPendingBroadcasts(walletId: Data) throws -> [PendingBroadcast] {
         try onQueue {
-            guard let networkRaw = try (self.network ?? walletNetworkChecked(walletId: walletId))?.rawValue else {
-                return []
+            let known: Network?
+            do {
+                known = try self.network ?? walletNetworkChecked(walletId: walletId)
+            } catch {
+                throw PendingBroadcastPersistenceError.unreadable
             }
-            let rows = try backgroundContext.fetch(FetchDescriptor<PersistentPendingBroadcast>(
-                predicate: #Predicate { $0.networkRaw == networkRaw && $0.walletId == walletId }))
-            return rows.map {
-                PendingBroadcast(txid: $0.txid, transactionData: $0.transactionData, storedAtMs: $0.storedAtMs)
+            guard let networkRaw = known?.rawValue else { return [] }
+            return try fetchPendingBroadcastRows(walletId: walletId, networkRaw: networkRaw).map {
+                guard $0.txid.count == 32 else { throw PendingBroadcastPersistenceError.malformedTxid }
+                return PendingBroadcast(
+                    txid: $0.txid, transactionData: $0.transactionData, storedAtMs: $0.storedAtMs)
             }
         }
     }
@@ -8270,7 +8319,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 } else {
                     pendingBroadcasts = FetchDescriptor(predicate: #Predicate { $0.walletId == walletId })
                 }
-                let pendingBroadcastRows = try backgroundContext.fetch(pendingBroadcasts)
+                let pendingBroadcastRows = try modelFetcher.fetch(pendingBroadcasts, in: backgroundContext)
                     .filter { !claimedNetworks.contains($0.networkRaw) }
                 // So do the wallet's own post-quantum Platform addresses,
                 // which go whether or not this handler stores new ones. They
@@ -15159,13 +15208,15 @@ private func loadWalletLockedOutpointsFreeCallback(
 /// C shim for `on_persist_wallet_changeset_pending_broadcasts_fn`. Copies
 /// every entry and its bytes before calling the handler, so Rust can drop them
 /// on return. An entry with no bytes deletes its row. A non-zero return fails
-/// the round, and Rust then does not send the transaction.
+/// the round, and Rust then does not send the transaction; which one says
+/// whether trying again can help (`PendingBroadcastPersistenceError.rc`).
 private func persistWalletChangesetPendingBroadcastsCallback(
     context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
     rows: UnsafePointer<PendingBroadcastFFI>?, rowsCount: UInt
 ) -> Int32 {
-    guard let context, let walletId else { return -1 }
-    guard rowsCount == 0 || rows != nil else { return -1 }
+    guard let context, let walletId, rowsCount == 0 || rows != nil else {
+        return PlatformWalletPersistRC.constraint
+    }
     let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
     let changes = UnsafeBufferPointer(start: rows, count: Int(rowsCount)).map {
         row -> PlatformWalletPersistenceHandler.PendingBroadcastChange in
@@ -15179,29 +15230,29 @@ private func persistWalletChangesetPendingBroadcastsCallback(
         try handler.persistWalletChangesetPendingBroadcasts(
             walletId: Data(bytes: walletId, count: 32), changes: changes)
         return 0
-    } catch { return -1 }
+    } catch { return PendingBroadcastPersistenceError.rc(for: error) }
 }
 
 /// C shim for `on_load_wallet_pending_broadcasts_fn`. Hands Rust one array
 /// whose entries point to bytes of their own, all released by the free shim
 /// below; no row crosses as a null array with a zero count. Whether the bytes
-/// are a transaction is for Rust to see. A stored txid that is not 32 bytes
-/// names no row Rust could delete, and fails the load as an unreadable store
-/// does.
+/// are a transaction is for Rust to see. A failure is answered as in
+/// `persistWalletChangesetPendingBroadcastsCallback`.
 private func loadWalletPendingBroadcastsCallback(
     context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
     outRows: UnsafeMutablePointer<UnsafePointer<PendingBroadcastFFI>?>?,
     outCount: UnsafeMutablePointer<UInt>?
 ) -> Int32 {
-    guard let context, let walletId, let outRows, let outCount else { return -1 }
+    guard let context, let walletId, let outRows, let outCount else {
+        return PlatformWalletPersistRC.constraint
+    }
     outRows.pointee = nil
     outCount.pointee = 0
     let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
     let pending: [PlatformWalletPersistenceHandler.PendingBroadcast]
     do {
         pending = try handler.loadWalletPendingBroadcasts(walletId: Data(bytes: walletId, count: 32))
-    } catch { return -1 }
-    guard pending.allSatisfy({ $0.txid.count == 32 }) else { return -1 }
+    } catch { return PendingBroadcastPersistenceError.rc(for: error) }
     guard !pending.isEmpty else { return 0 }
     let buffer = UnsafeMutablePointer<PendingBroadcastFFI>.allocate(capacity: pending.count)
     for (index, row) in pending.enumerated() {

@@ -21,6 +21,7 @@ struct Sink {
     events: std::sync::Mutex<Vec<&'static str>>,
     rows: std::sync::Mutex<Vec<Row>>,
     stored: Vec<PendingBroadcastFFI>,
+    changeset_rc: i32,
     persist_rc: i32,
     load_rc: i32,
 }
@@ -43,7 +44,7 @@ unsafe extern "C" fn record_changeset(
 ) -> i32 {
     let sink = &*(ctx as *const Sink);
     sink.events.lock().unwrap().push("changeset");
-    0
+    sink.changeset_rc
 }
 
 unsafe extern "C" fn record_rows(
@@ -205,21 +206,60 @@ fn should_hand_rows_to_store_and_to_delete_over_after_the_rounds_records() {
     assert_eq!(*sink.rows.lock().unwrap(), expected);
 }
 
+/// The round of a payment before it is sent, and the one that deletes its row.
+fn round_of_payments_alone() -> PlatformWalletChangeSet {
+    let mut round = round(BTreeMap::from([(transaction(1).txid(), None)]));
+    round.core.as_mut().unwrap().synced_height = None;
+    round
+}
+
+/// A host's changeset callback may look its wallet up before it finds that
+/// there is nothing to do, and fail on that.
 #[test]
-fn should_fail_and_roll_back_the_round_when_the_host_refuses_a_row() {
+fn should_not_call_the_changeset_callback_for_a_round_of_payments_alone() {
     let sink = Sink {
-        persist_rc: 1,
+        changeset_rc: 1,
         ..Sink::default()
     };
     let persister = persister(callbacks(&sink), trio());
 
-    let refused = persister.store(
-        WALLET,
-        round(BTreeMap::from([(transaction(1).txid(), None)])),
-    );
+    persister
+        .store(WALLET, round_of_payments_alone())
+        .expect("only the row callback has a say");
 
-    assert!(refused.is_err());
-    assert_eq!(sink.events.lock().unwrap().last(), Some(&"roll back"));
+    assert_eq!(*sink.events.lock().unwrap(), ["rows", "commit"]);
+}
+
+/// What the host says about the row is what the wallet learns: whether it may
+/// be there after all.
+#[test]
+fn should_roll_back_and_report_a_refused_row_as_the_host_classifies_it() {
+    for (answer, kind) in [
+        (
+            PLATFORM_WALLET_PERSIST_RC_TRANSIENT,
+            PersistenceErrorKind::Transient,
+        ),
+        (
+            PLATFORM_WALLET_PERSIST_RC_CONSTRAINT,
+            PersistenceErrorKind::Constraint,
+        ),
+        (1, PersistenceErrorKind::Fatal),
+        (-1, PersistenceErrorKind::Fatal),
+    ] {
+        let sink = Sink {
+            changeset_rc: 1,
+            persist_rc: answer,
+            ..Sink::default()
+        };
+        let persister = persister(callbacks(&sink), trio());
+
+        let refused = persister
+            .store(WALLET, round_of_payments_alone())
+            .expect_err("the host refused the row");
+
+        assert_eq!(refused.kind(), Some(kind), "{answer}");
+        assert_eq!(*sink.events.lock().unwrap(), ["rows", "roll back"]);
+    }
 }
 
 #[test]
@@ -268,13 +308,26 @@ fn should_read_the_hosts_rows_back_and_report_the_unreadable_ones() {
 
 #[test]
 fn should_fail_the_load_when_the_host_cannot_say_what_it_keeps() {
-    let sink = Sink {
-        load_rc: 1,
-        ..Sink::default()
-    };
-    assert!(persister(callbacks(&sink), trio())
-        .load_pending_broadcasts(WALLET)
-        .is_err());
+    for (answer, kind) in [
+        (
+            PLATFORM_WALLET_PERSIST_RC_TRANSIENT,
+            PersistenceErrorKind::Transient,
+        ),
+        (
+            PLATFORM_WALLET_PERSIST_RC_CONSTRAINT,
+            PersistenceErrorKind::Constraint,
+        ),
+        (1, PersistenceErrorKind::Fatal),
+    ] {
+        let sink = Sink {
+            load_rc: answer,
+            ..Sink::default()
+        };
+        let failed = persister(callbacks(&sink), trio())
+            .load_pending_broadcasts(WALLET)
+            .expect_err("the host could not answer");
+        assert_eq!(failed.kind(), Some(kind), "{answer}");
+    }
 
     let sink = Sink::default();
     let no_buffer = PersistenceExtensionCallbacks {

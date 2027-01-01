@@ -32,7 +32,12 @@ pub struct PendingBroadcastFFI {
 /// rounds that carry such a change. The deletion of a row comes in the round
 /// that brings the record of its transaction, so both commit together or not
 /// at all. A non-zero return fails the round like any other per-kind callback,
-/// and the wallet does not send a transaction whose row was refused.
+/// and the wallet does not send a transaction whose row was refused. Return
+/// `PLATFORM_WALLET_PERSIST_RC_TRANSIENT` when the store could not be read, and
+/// `PLATFORM_WALLET_PERSIST_RC_CONSTRAINT` for a row it can never keep: both
+/// say that nothing was kept, so the coins of the transaction are free. After
+/// any other value the row may be there, and the coins are free only once the
+/// wallet has deleted it.
 pub type PersistWalletChangesetPendingBroadcastsFn = unsafe extern "C" fn(
     context: *mut c_void,
     wallet_id: *const u8,
@@ -43,7 +48,8 @@ pub type PersistWalletChangesetPendingBroadcastsFn = unsafe extern "C" fn(
 /// Return every row the host keeps for `wallet_id`, in any order, as it was
 /// stored. The host allocates the array and the bytes its entries point to,
 /// and keeps them valid until Rust hands the array back through the matching
-/// free callback. Called for every wallet of a load.
+/// free callback. Called for every wallet of a load. A non-zero return fails
+/// the load, classified like that of any other load callback.
 pub type LoadWalletPendingBroadcastsFn = unsafe extern "C" fn(
     context: *mut c_void,
     wallet_id: *const u8,
