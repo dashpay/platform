@@ -619,11 +619,9 @@ test('should say under the amount what the Core fee is and what arrives, and nam
   expect(text('withdrawCredits-payout')).toBe('0.0097264 DASH');
   await type('withdrawCredits-toAddress-input', 'yAddress');
   await press('withdrawCredits-button');
-  expect(output('withdrawCredits')).toMatchObject({
-    ok: true,
-    note:
-      'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
-  });
+  expect(text('withdrawCredits-submitted')).toBe(
+    'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
+  );
   // Always at the SDK's default rate, which is the one it pays, and again after the withdrawal.
   expect(nativeCalls().withdrawalPayout).toStrictEqual([
     ['m', '28360000', null],
@@ -648,10 +646,9 @@ test('should name what arrives by the rules the withdrawal ran at', async () => 
   await type('withdrawCredits-amount-input', '1000000000');
   expect(text('withdrawCredits-payout')).toBe('0.01 DASH');
   await press('withdrawCredits-button');
-  expect(output('withdrawCredits')).toMatchObject({
-    note:
-      'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
-  });
+  expect(text('withdrawCredits-submitted')).toBe(
+    'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
+  );
 });
 
 test('should list a registration made with the evidence of its wait under the identity id of its value', async () => {

@@ -4,7 +4,7 @@
  * Neither app offers a fee rate for an identity withdrawal. The Core fee and
  * what arrives show under the amount and follow it.
  */
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   identityWithdrawals,
   withdrawCredits,
@@ -15,6 +15,7 @@ import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { Field } from '../addresses/common';
 import { shortId } from './format';
 import { RowList } from './rows';
 import { CORE_FEE_NOTE, submittedText, useWithdrawalPayout, WithdrawalPayoutRows } from './withdrawalPayout';
@@ -28,12 +29,13 @@ export function WithdrawScreen({ params }: ScreenProps) {
   const [toAddress, setToAddress] = useState('');
   const [rows, setRows] = useState<IdentityWithdrawal[]>([]);
   const payout = useWithdrawalPayout(managerId, amount);
-  // What the withdrawal that just went through comes to, for its output.
-  const receipt = useRef<string | null>(null);
+  // What the last withdrawal that went through comes to. It names its own
+  // amount, so it reads right whichever press is still running.
+  const [submitted, setSubmitted] = useState<string | null>(null);
 
   const withdraw = async <T,>(send: (args: WithdrawCreditsArgs) => Promise<T>): Promise<T> => {
     const result = await send({ identityId, amount, toAddress });
-    receipt.current = amount === '' ? null : await submittedText(managerId, amount);
+    submittedText(managerId, amount).then(setSubmitted);
     return result;
   };
 
@@ -47,10 +49,12 @@ export function WithdrawScreen({ params }: ScreenProps) {
         call="withdrawCredits"
         note={`Uses managerId, walletId and identityId. ${CORE_FEE_NOTE}`}
         run={() => withdraw(args => withdrawCredits(managerId, walletId, args))}
-        noteOf={() => receipt.current}
       >
         <TextField testID="withdrawCredits-amount-input" label="amount (credits)" value={amount} onChangeText={setAmount} />
         <WithdrawalPayoutRows amount={amount} payout={payout} prefix="withdrawCredits-" />
+        {submitted === null ? null : (
+          <Field testID="withdrawCredits-submitted" label="Last withdrawal" value={submitted} />
+        )}
         <TextField testID="withdrawCredits-toAddress-input" label="toAddress (Core)" value={toAddress} onChangeText={setToAddress} />
       </Action>
 
@@ -58,7 +62,6 @@ export function WithdrawScreen({ params }: ScreenProps) {
         call="withdrawCreditsWithWaitResult"
         note="The same withdrawal with the fields above, returning the evidence of its wait alone (the withdrawal returns nothing). It is a withdrawal of its own: press one of the two."
         run={() => withdraw(args => withdrawCreditsWithWaitResult(managerId, walletId, args))}
-        noteOf={() => receipt.current}
       />
 
       <Action

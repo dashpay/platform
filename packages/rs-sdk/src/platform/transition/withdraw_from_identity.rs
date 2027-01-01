@@ -34,6 +34,16 @@ use dpp::withdrawal::Pooling;
 /// smallest accepted rate at or above it.
 pub const DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE: u32 = 144;
 
+/// The Core fee rate a withdrawal pays for the rate a caller of the C interface gave, where 0
+/// means [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`]. Any other rate is kept, valid or not: the
+/// protocol judges it.
+pub fn withdrawal_core_fee_per_byte_or_default(core_fee_per_byte: u32) -> u32 {
+    match core_fee_per_byte {
+        0 => DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+        rate => rate,
+    }
+}
+
 #[async_trait::async_trait]
 pub trait WithdrawFromIdentity {
     /// Function to withdraw credits from an identity. Returns the final identity balance.
@@ -361,7 +371,7 @@ mod core_fee_tests {
 
 #[cfg(test)]
 mod default_core_fee_tests {
-    use super::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+    use super::{withdrawal_core_fee_per_byte_or_default, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE};
     use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
     use dpp::version::PlatformVersion;
 
@@ -370,6 +380,14 @@ mod default_core_fee_tests {
     #[test]
     fn should_default_to_144_duffs_per_byte() {
         assert_eq!(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE, 144);
+    }
+
+    /// 4 is no rate Platform accepts, and is not replaced.
+    #[test]
+    fn should_read_only_a_rate_of_zero_as_the_default() {
+        for (given, paid) in [(0, 144), (1, 1), (4, 4), (144, 144)] {
+            assert_eq!(withdrawal_core_fee_per_byte_or_default(given), paid);
+        }
     }
 
     #[test]

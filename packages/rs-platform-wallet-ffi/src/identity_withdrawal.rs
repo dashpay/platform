@@ -6,7 +6,9 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::str::FromStr;
 
-use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+use dash_sdk::platform::transition::{
+    withdrawal_core_fee_per_byte_or_default, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+};
 use dashcore::Address as DashAddress;
 use dpp::withdrawal::withdrawal_reserve;
 use dpp::ProtocolError;
@@ -137,13 +139,9 @@ pub unsafe extern "C" fn platform_wallet_manager_withdrawal_payout(
     else {
         return invalid_manager_handle();
     };
-    let core_fee_per_byte = match core_fee_per_byte {
-        0 => DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
-        rate => rate,
-    };
     let reserve = unwrap_result_or_return!(withdrawal_reserve(
         amount_credits,
-        core_fee_per_byte,
+        withdrawal_core_fee_per_byte_or_default(core_fee_per_byte),
         platform_version
     )
     .map_err(ProtocolError::from));
