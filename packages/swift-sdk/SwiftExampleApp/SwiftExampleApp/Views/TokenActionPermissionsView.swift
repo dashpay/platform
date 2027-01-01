@@ -873,6 +873,10 @@ struct TokenActionPermissionsView: View {
     /// overwrite a newer one.
     @State private var tokenStatusGeneration: Int = 0
 
+    /// Why the acting identity's balance of an unsaved contract's token could
+    /// not be read. Nothing else reads it, so the user is offered a retry.
+    @State private var balanceError: String?
+
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var walletManager: PlatformWalletManager
     @Environment(\.modelContext) private var modelContext
@@ -969,6 +973,18 @@ struct TokenActionPermissionsView: View {
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
                     }
+                }
+            }
+
+            if let balanceError, storedBalance == nil {
+                Section {
+                    Text("The balance could not be read, so Transfer and Burn show 0. \(balanceError)")
+                        .font(.subheadline)
+                        .foregroundColor(.red)
+                    Button("Read the Balance Again") {
+                        Task { await syncTokenBalance() }
+                    }
+                    .accessibilityIdentifier("tokenActions.retryBalance")
                 }
             }
 
@@ -1078,11 +1094,18 @@ struct TokenActionPermissionsView: View {
     /// Best effort: the stored balance stays when the pass fails.
     private func syncTokenBalance() async {
         guard let identityId = resolvedIdentity?.identityId, let sdk = appState.sdk else { return }
-        do {
-            guard token.isStored(in: modelContext) else {
+        guard token.isStored(in: modelContext) else {
+            balanceError = nil
+            do {
                 try await IdentityTokenWatch.readBalance(of: token, identityId: identityId, sdk: sdk)
-                return
+            } catch {
+                // The user may have picked another identity meanwhile
+                guard resolvedIdentity?.identityId == identityId else { return }
+                balanceError = error.localizedDescription
             }
+            return
+        }
+        do {
             try await IdentityTokenWatch.syncNow(
                 walletManager,
                 sdk: sdk,
@@ -1106,7 +1129,11 @@ struct TokenActionPermissionsView: View {
     private func refreshTokenStatus() async {
         tokenStatusGeneration &+= 1
         let gen = tokenStatusGeneration
-        guard let sdk = appState.sdk else { return }
+        // The network can change while the screen is open; another one says
+        // nothing about this token.
+        guard let sdk = appState.sdk,
+              token.dataContract.map({ $0.networkRaw == sdk.network.rawValue }) ?? true
+        else { return }
         guard let position = UInt16(exactly: token.position) else { return }
         let contractIdString = token.contractId.toBase58String()
         do {

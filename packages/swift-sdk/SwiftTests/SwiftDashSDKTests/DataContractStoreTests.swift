@@ -182,11 +182,23 @@ final class DataContractStoreTests: XCTestCase {
         let elsewhere = insertDocument("elsewhere", network: .devnet)
         try fixture.main.save()
 
-        let contract = try save(["version": 1, "documentSchemas": [:]], in: fixture).contract
+        let contract = try save(
+            [
+                "version": 1,
+                "documentSchemas": [
+                    "note": noteType(properties: ["message"], messageMaxLength: 63, index: "byMessage")
+                ]
+            ],
+            in: fixture
+        ).contract
 
+        let type = try XCTUnwrap(contract.documentTypes?.first)
         XCTAssertTrue(document.dataContract === contract)
+        XCTAssertTrue(document.documentType_relation === type)
         XCTAssertEqual(contract.documents.map(\.documentId), ["here"])
+        XCTAssertEqual(type.documents?.map(\.documentId), ["here"])
         XCTAssertNil(elsewhere.dataContract)
+        XCTAssertNil(elsewhere.documentType_relation)
     }
 
     func testShouldStoreANewContractUnderTheNameGivenUnlessItIsBlank() throws {

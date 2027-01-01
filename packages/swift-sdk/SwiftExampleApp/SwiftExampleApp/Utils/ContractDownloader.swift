@@ -115,9 +115,9 @@ public enum ContractDownloader {
     /// the app's SDK and registered the contract with its context provider
     /// before returning it.
     ///
-    /// - Parameter modelContext: a context of the store the contract is in
-    ///   (``PersistentModel/ownContext(or:)`` of its token), so that an update
-    ///   of a previewed contract does not save it on the device.
+    /// It is stored where `token`, the updated one, is: an update made from a
+    /// preview does not save the contract on the device. When the user saved
+    /// it meanwhile, the saved copy in `appContext` is updated too.
     /// - Returns: nil when the stored contract is current, otherwise why it
     ///   still has the old configuration (the update itself is confirmed
     ///   either way).
@@ -125,7 +125,8 @@ public enum ContractDownloader {
         _ outcome: TokenConfigUpdateOutcome,
         contractId: Data,
         network: Network,
-        modelContext: ModelContext
+        token: PersistentToken,
+        appContext: ModelContext
     ) -> String? {
         switch outcome {
         case .pending:
@@ -134,15 +135,24 @@ public enum ContractDownloader {
             return reason
         case .applied(let contractJSON, let serialization):
             do {
-                _ = try DataContractStore.save(
-                    DataContractWithSerialization(
-                        json: String(decoding: contractJSON, as: UTF8.self),
-                        binarySerialization: serialization
-                    ),
-                    contractId: contractId,
-                    network: network,
-                    in: modelContext
+                let updated = DataContractWithSerialization(
+                    json: String(decoding: contractJSON, as: UTF8.self),
+                    binarySerialization: serialization
                 )
+                var contexts = [token.ownContext(or: appContext)]
+                if !token.isStored(in: appContext) {
+                    let networkRaw = network.rawValue
+                    let saved = try appContext.fetchCount(
+                        FetchDescriptor<PersistentDataContract>(
+                            predicate: #Predicate { $0.id == contractId && $0.networkRaw == networkRaw }
+                        )
+                    )
+                    if saved > 0 { contexts.append(appContext) }
+                }
+                for context in contexts {
+                    _ = try DataContractStore.save(
+                        updated, contractId: contractId, network: network, in: context)
+                }
                 return nil
             } catch {
                 return error.localizedDescription

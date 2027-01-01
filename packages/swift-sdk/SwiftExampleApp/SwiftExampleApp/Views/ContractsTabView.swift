@@ -813,7 +813,13 @@ struct ContractsTabView: View {
         isSavingPreview = true
         previewSaveError = nil
         do {
-            _ = try await sdk.saveDataContract(id: preview.contractIdBase58, in: modelContext)
+            // Not an older version than the preview shows: an update made from
+            // it may not have reached the node that answers.
+            _ = try await sdk.saveDataContract(
+                id: preview.contractIdBase58,
+                minimumVersion: UInt32(clamping: preview.contract.version ?? 0),
+                in: modelContext
+            )
             isSavingPreview = false
             pendingPreview = nil
         } catch {

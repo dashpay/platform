@@ -232,6 +232,7 @@ public enum DataContractStore {
         )
         for document in documentsBefore where document.dataContract == nil {
             document.dataContract = row
+            document.documentType_relation = document.documentTypeRow
         }
     }
 
@@ -291,7 +292,7 @@ public enum DataContractStore {
             var documents = FetchDescriptor<PersistentDocument>(
                 predicate: #Predicate { $0.contractId == contractIdBase58 }
             )
-            documents.relationshipKeyPathsForPrefetching = [\.dataContract]
+            documents.relationshipKeyPathsForPrefetching = [\.dataContract, \.documentType_relation]
             _ = try modelContext.fetch(documents)
             guard let row else {
                 throw SDKError.notFound("no row under its id")

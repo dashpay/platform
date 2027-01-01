@@ -243,7 +243,7 @@ struct DataContractDetailsView: View {
     @ViewBuilder
     private var ownerRow: some View {
         if let ownerId = contract.ownerId {
-            ContractOwnerRow(ownerId: ownerId)
+            ContractOwnerRow(ownerId: ownerId, network: contract.network)
         }
     }
 
@@ -468,18 +468,19 @@ private struct OwnerRoute: Hashable {
     let identityId: Data
 }
 
-/// A contract's owner: a link to the identity when this device holds it,
-/// the truncated base58 id otherwise. Looked up by id, because a previewed
-/// contract is in another store than the identities.
+/// A contract's owner: a link to the identity when this device holds it on
+/// the contract's network, the truncated base58 id otherwise. Looked up by
+/// id, because a previewed contract is in another store than the identities.
 private struct ContractOwnerRow: View {
     let ownerId: Data
     @Query private var matches: [PersistentIdentity]
 
-    init(ownerId: Data) {
+    init(ownerId: Data, network: Network) {
         self.ownerId = ownerId
+        let targetNetwork = network.rawValue
         _matches = Query(
             filter: #Predicate<PersistentIdentity> { identity in
-                identity.identityId == ownerId
+                identity.identityId == ownerId && identity.networkRaw == targetNetwork
             }
         )
     }

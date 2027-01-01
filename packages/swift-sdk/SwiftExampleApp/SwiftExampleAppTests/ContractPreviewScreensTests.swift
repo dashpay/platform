@@ -6,8 +6,6 @@ import XCTest
 
 /// A contract opened from a search result is in a throwaway store, and the
 /// screens below it still find the wallet's identities (TEST_PLAN DC-02).
-/// Shown by a group whose member is one of them: only then does its row open
-/// the identity.
 @MainActor
 final class ContractPreviewScreensTests: XCTestCase {
     private var previousNetwork: Any?
@@ -29,6 +27,7 @@ final class ContractPreviewScreensTests: XCTestCase {
         UserDefaults.standard.set(previousNetwork, forKey: "currentNetwork")
     }
 
+    /// A group member's row opens the identity only when it is found.
     func testShouldFindTheWalletsIdentityBelowAPreview() async throws {
         let identityId = Data(repeating: 0x11, count: 32)
         container = try DashModelContainer.createInMemory()
@@ -75,5 +74,39 @@ final class ContractPreviewScreensTests: XCTestCase {
         try await screens.open(section: 2, title: "Group 0")
         // After the group itself
         try await screens.open(section: 1, title: "Identity Details")
+    }
+
+    /// The actions of a token are listed only once an identity of a wallet is
+    /// found to act as. Without an SDK, so nothing is read from a network.
+    func testShouldOfferTheActionsOfAPreviewedToken() async throws {
+        container = try DashModelContainer.createInMemory()
+        let wallet = PersistentWallet(walletId: Data(repeating: 0x22, count: 32), network: .regtest)
+        let identity = PersistentIdentity(identityId: Data(repeating: 0x11, count: 32), network: .regtest)
+        container.mainContext.insert(wallet)
+        container.mainContext.insert(identity)
+        identity.wallet = wallet
+        try container.mainContext.save()
+
+        let previewed = PersistentDataContract(
+            id: Data(repeating: 0xC8, count: 32),
+            name: "Previewed",
+            serializedContract: Data("{}".utf8),
+            network: .regtest
+        )
+        let token = PersistentToken(contractId: previewed.id, position: 0, name: "Coin", baseSupply: "1")
+        let previewContext = try ContractDownloader.previewStore(sdkGeneration: -2).mainContext
+        previewContext.insert(previewed)
+        previewContext.insert(token)
+        token.dataContract = previewed
+        try previewContext.save()
+
+        screens = try await HostedScreens.show(
+            NavigationStack { TokenActionPermissionsView(token: token) }
+                .environmentObject(AppState())
+                .environmentObject(PlatformWalletManager())
+                .environment(\.modelContext, container.mainContext))
+        try await screens.waitForTitle("Token Actions")
+        // After the identity and the history
+        try await screens.open(section: 2, title: "Transfer")
     }
 }

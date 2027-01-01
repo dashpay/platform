@@ -63,6 +63,19 @@ final class ContractPreviewStoreTests: XCTestCase {
             in: ContractDownloader.previewStore(sdkGeneration: Self.nextGeneration).mainContext)
     }
 
+    private func storeUpdate(toVersion version: Int, of token: PersistentToken) throws -> String? {
+        let updated = try contract(version: version)
+        return ContractDownloader.storeConfigUpdateOutcome(
+            .applied(
+                contractJSON: Data(updated.json.utf8),
+                serialization: try XCTUnwrap(updated.binarySerialization)),
+            contractId: contractId,
+            network: .testnet,
+            token: token,
+            appContext: app.mainContext
+        )
+    }
+
     private func createDocument() throws {
         try DocumentPersistence.insertCreated(
             documentId: documentId,
@@ -119,19 +132,23 @@ final class ContractPreviewStoreTests: XCTestCase {
     func testShouldKeepAConfigurationUpdateOfAPreviewInThePreview() throws {
         let token = try XCTUnwrap(try preview().tokens?.first)
         XCTAssertFalse(token.isStored(in: app.mainContext))
-        let updated = try contract(version: 2)
 
-        XCTAssertNil(ContractDownloader.storeConfigUpdateOutcome(
-            .applied(
-                contractJSON: Data(updated.json.utf8),
-                serialization: try XCTUnwrap(updated.binarySerialization)),
-            contractId: contractId,
-            network: .testnet,
-            modelContext: token.ownContext(or: app.mainContext)
-        ))
+        XCTAssertNil(try storeUpdate(toVersion: 2, of: token))
 
         XCTAssertEqual(token.maxSupply, "10000")
         XCTAssertEqual(try savedContracts(), 0)
+    }
+
+    /// The user can save the contract while its update is still pending.
+    func testShouldAlsoUpdateACopySavedWhileTheUpdateWasPending() throws {
+        let token = try XCTUnwrap(try preview().tokens?.first)
+        let saved = try save(in: app.mainContext)
+
+        XCTAssertNil(try storeUpdate(toVersion: 2, of: token))
+
+        XCTAssertEqual(token.maxSupply, "10000")
+        XCTAssertEqual(saved.version, 2)
+        XCTAssertEqual(saved.tokens?.first?.maxSupply, "10000")
     }
 
     /// A request started from the preview may come back after it was closed,

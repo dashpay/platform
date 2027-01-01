@@ -228,7 +228,8 @@ struct TokenUpdateMaxSupplyActionView: View {
                         outcome,
                         contractId: contractId,
                         network: network,
-                        modelContext: token.ownContext(or: modelContext)
+                        token: token,
+                        appContext: modelContext
                     ) {
                         self.formAlert = FormAlert(
                             title: "Max supply updated",
