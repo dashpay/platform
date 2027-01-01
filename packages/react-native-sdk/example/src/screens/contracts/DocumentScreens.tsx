@@ -6,7 +6,7 @@
  * the lifecycle re-read, transfer, set price, purchase, the document with
  * price lookup), and count, sum and average.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   averageDocuments,
   checkDocumentPropertyConstraints,
@@ -229,15 +229,18 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
   const [tolerance, setTolerance] = useState('20');
   const [agreement, setAgreement] = useState('');
   const [termChanges, setTermChanges] = useState(0);
+  const termEpoch = useRef(0);
   const [serialization, setSerialization] = useState(
     loadedContract(params.contractId)?.serialization ?? '',
   );
 
   /**
    * Sets a field the fee quote reads. The agreement in the form was for the
-   * terms before, so it is emptied, and a quote still on its way is dropped.
+   * terms before, so it is emptied, and a quote still on its way is dropped,
+   * one that settles before this edit renders included (the epoch).
    */
   const setTerm = (set: (text: string) => void) => (text: string) => {
+    termEpoch.current += 1;
     set(text);
     setAgreement('');
     setTermChanges(count => count + 1);
@@ -295,6 +298,7 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
       <Action
         call="documentActionFeeQuote"
         clearKey={termChanges}
+        clearEpoch={termEpoch}
         note="What the type charges for an action, for the user to see before agreeing to it. Uses the serialized contract above. null: not charged. The quote fills the agreement below; the create then agrees to pay it. Changing what was quoted empties it. For another action, copy the agreement to the document transitions screen."
         run={() =>
           documentActionFeeQuote(managerId, {

@@ -9,11 +9,13 @@
  */
 
 import {
+  allByTestId,
   inputValue,
   open,
   output,
   press,
   renderApp,
+  settle,
   shownTestIds,
   text,
   type,
@@ -266,17 +268,33 @@ describe('contract screens', () => {
       expect(inputValue(agreement)).toBe('');
     }
 
-    let answer: (value: typeof quote) => void = () => {};
-    nativeModule.documentActionFeeQuote.mockReturnValueOnce(
-      new Promise(resolve => {
-        answer = resolve;
-      }),
-    );
-    await press('documentActionFeeQuote-button');
-    await type('documentActionFeeQuote-tolerance-input', '0');
-    answer(quote);
-    await press('createDocument-button');
+    const tolerance = 'documentActionFeeQuote-tolerance-input';
+    const pendingQuote = async () => {
+      let answer: (value: typeof quote) => void = () => {};
+      nativeModule.documentActionFeeQuote.mockReturnValueOnce(
+        new Promise(resolve => {
+          answer = resolve;
+        }),
+      );
+      await press('documentActionFeeQuote-button');
+      return () => answer(quote);
+    };
+    const answerAfterTheEdit = await pendingQuote();
+    await type(tolerance, '0');
+    await settle(answerAfterTheEdit);
     expect(inputValue(agreement)).toBe('');
+
+    // Settled before the edit renders, when only the epoch tells them apart.
+    const answerWithTheEdit = await pendingQuote();
+    const field = allByTestId(tolerance).find(node => node.props.onChangeText);
+    await settle(async () => {
+      field?.props.onChangeText('1');
+      answerWithTheEdit();
+    });
+    expect(inputValue(tolerance)).toBe('1');
+    expect(inputValue(agreement)).toBe('');
+
+    await press('createDocument-button');
     expect(nativeCalls().createDocument[0]).not.toHaveProperty(
       '2.actionFeeAgreement',
     );
