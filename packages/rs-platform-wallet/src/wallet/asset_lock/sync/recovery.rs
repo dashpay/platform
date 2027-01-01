@@ -29,7 +29,7 @@ use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
 use super::super::orchestration::{CatchUpSend, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT};
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
-use super::super::unsettled_spends::undo_replayed_spend;
+use super::super::unsent_locks::{give_back_coins_of, was_sent, UnsentLock};
 use super::tracking::{ResumeAuthorization, ResumeDispatchClaim, TrackedResumeMetadata};
 
 enum ResumeStep<'a> {
@@ -43,6 +43,8 @@ struct PendingDispatch<'a> {
     claim: ResumeDispatchClaim<'a>,
     built: bool,
     conflict: bool,
+    /// The lock's coins are the wallet's to spend again.
+    given_back: bool,
     proof: Option<AssetLockProof>,
     shield_amount_and_minimum: Option<(u64, Option<u64>)>,
     /// From the read of the row on: a load or an earlier send already recorded the transaction.
@@ -724,13 +726,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     return CatchUpAttempt::NotCredited;
                 }
                 Ok(CatchUpSend::BelowMinimum(refusal)) => {
+                    if !self.give_back_coins_of_unsent(out_point).await {
+                        return CatchUpAttempt::InOtherHands;
+                    }
                     tracing::warn!(
                         %out_point,
                         %refusal,
                         "catch-up: this asset lock is too small for its registration and was never \
-                         sent; giving its coins back"
+                         sent; its coins are spendable again"
                     );
-                    self.give_back_coins_of_unsent(out_point).await;
                     return CatchUpAttempt::BelowMinimum;
                 }
                 Err(error) => return CatchUpAttempt::Failed(error),
@@ -764,34 +768,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Make the coins of the lock at `out_point`, which the load took and the catch-up does not
-    /// send, spendable again. Its row stays, so the user sees why and can still resume it with keys
-    /// it covers; that send takes the coins anew, unless another payment did.
-    ///
-    /// Nothing is given back while a resume of the user may send the lock.
-    async fn give_back_coins_of_unsent(&self, out_point: &OutPoint) {
-        let coins = {
-            let Ok(mut state) = self.core.ledger().write().await else {
-                return;
-            };
-            let unsent = state
-                .tracked_asset_locks
-                .get(out_point)
-                .is_some_and(|lock| lock.status == AssetLockStatus::Built);
-            if !unsent || self.resume_cleanup_excluded(out_point) {
-                return;
-            }
-            let (wallet, info) = state.wallet_and_info_mut();
-            undo_replayed_spend(wallet, info, &out_point.txid)
+    /// Give back the coins held for the lock at `out_point`, which the catch-up does not send. Its
+    /// row stays, so that the user sees why. Returns whether the coins are spendable: not while a
+    /// resume of the user may send the lock, nor once the wallet has seen its transaction.
+    async fn give_back_coins_of_unsent(&self, out_point: &OutPoint) -> bool {
+        let Ok(mut info) = self.core.write_info().await else {
+            return false;
         };
-        // News about a transaction linked to the lock may have stored them as spent by it.
-        self.queue_changeset(PlatformWalletChangeSet {
-            core: (!coins.is_empty()).then(|| CoreChangeSet {
-                new_utxos: coins,
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+        let unsent = info
+            .tracked_asset_locks
+            .get(out_point)
+            .is_some_and(|lock| lock.status == AssetLockStatus::Built)
+            && !was_sent(
+                &info.core_wallet,
+                &info.tracked_asset_locks,
+                &out_point.txid,
+            );
+        // A resume claims the lock under the same guard, so it sees what is decided here.
+        if !unsent || self.resume_cleanup_excluded(out_point) {
+            return false;
+        }
+        give_back_coins_of(&mut info, out_point);
+        true
     }
 
     /// Whether the tracked lock at `out_point` still [needs a proof](needs_a_proof). `false` for
@@ -848,10 +846,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             mut claim,
             built,
             conflict,
+            given_back,
             shield_amount_and_minimum,
             watched,
             ..
         } = pending;
+        if given_back {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "asset lock {out_point} holds less than a new identity needs and was not sent: its \
+                 coins are spendable again, so it is not sent now either; register with a new lock"
+            )));
+        }
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
             return Err(error);
         }
@@ -1023,6 +1028,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         claim: self.claim_resume_dispatch(*out_point),
                         built: lock.status == AssetLockStatus::Built,
                         conflict: conflict.is_some(),
+                        given_back: info.unsent_locks.get(out_point)
+                            == Some(&UnsentLock::GivenBack),
                         proof: lock.proof.clone(),
                         watched: info.generation.sends_in_flight().watch(&lock.transaction),
                         shield_amount_and_minimum: (lock.funding_type

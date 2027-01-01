@@ -90,9 +90,8 @@ pub enum AssetLockStuckReason {
     /// The attempt failed otherwise. The loop tries again.
     Other,
     /// The lock holds less than a new identity needs at the protocol version the network runs, so
-    /// the loop does not send it, and the coins it was to spend are the wallet's again. A new
-    /// registration can spend them. Only a resume the user asks for, with keys the lock covers,
-    /// sends it.
+    /// the loop did not send it, and the coins it was to spend are the wallet's again. A new
+    /// registration can spend them. A resume is refused until the wallet is loaded again.
     BelowMinimum,
 }
 
@@ -115,8 +114,12 @@ pub(crate) enum CatchUpAttempt {
     NotConnected,
     /// Platform would not credit what the lock pays, so nothing was sent.
     NotCredited,
-    /// The lock holds less than its registration needs, so nothing was sent.
+    /// The lock holds less than its registration needs, so nothing was sent and its coins were given
+    /// back.
     BelowMinimum,
+    /// Nothing was sent: the lock is too small, but a resume of the user has it, or the wallet has
+    /// seen its transaction meanwhile.
+    InOtherHands,
     /// Another failure.
     Failed(PlatformWalletError),
 }
@@ -206,7 +209,7 @@ impl InterruptedLocks {
     ) {
         let reason = match attempt {
             CatchUpAttempt::Settled => return self.settled(&[out_point]),
-            CatchUpAttempt::AwaitingProof => None,
+            CatchUpAttempt::AwaitingProof | CatchUpAttempt::InOtherHands => None,
             CatchUpAttempt::NotConnected => Some(AssetLockStuckReason::NotConnected),
             CatchUpAttempt::NotCredited => Some(AssetLockStuckReason::NotCredited),
             CatchUpAttempt::BelowMinimum => Some(AssetLockStuckReason::BelowMinimum),

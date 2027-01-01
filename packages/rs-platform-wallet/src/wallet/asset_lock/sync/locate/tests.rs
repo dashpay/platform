@@ -245,6 +245,10 @@ struct FakeHeaders(HeaderLookup);
 
 #[async_trait]
 impl BlockHeaderSource for FakeHeaders {
+    async fn finished_scan_tip(&self) -> Option<u32> {
+        None
+    }
+
     async fn header_hash_at(&self, _height: u32) -> HeaderLookup {
         self.0.clone()
     }

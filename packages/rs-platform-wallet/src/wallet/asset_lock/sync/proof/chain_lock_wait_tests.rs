@@ -128,6 +128,10 @@ impl ScriptedLocator {
 
 #[async_trait]
 impl MinedHeightLocator for ScriptedLocator {
+    async fn finished_scan_tip(&self) -> Option<u32> {
+        None
+    }
+
     async fn locate(&self, _txid: &Txid) -> Located {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut script = self.script.lock().unwrap();
@@ -156,6 +160,10 @@ struct HangingLocator;
 
 #[async_trait]
 impl MinedHeightLocator for HangingLocator {
+    async fn finished_scan_tip(&self) -> Option<u32> {
+        None
+    }
+
     async fn locate(&self, _txid: &Txid) -> Located {
         std::future::pending().await
     }
@@ -187,6 +195,10 @@ impl HangThenScript {
 
 #[async_trait]
 impl MinedHeightLocator for HangThenScript {
+    async fn finished_scan_tip(&self) -> Option<u32> {
+        None
+    }
+
     async fn locate(&self, _txid: &Txid) -> Located {
         let first = {
             let mut times = self.call_times.lock().unwrap();

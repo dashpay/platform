@@ -207,8 +207,9 @@ impl PlatformWalletInfo {
 
 impl PlatformWallet {
     /// The outpoints this wallet keeps out of coin selection, in outpoint order: the collateral of
-    /// the masternode registrations the wallet has processed (see the module docs for when), and
-    /// every outpoint locked with [`Self::lock_outpoint`].
+    /// the masternode registrations the wallet has processed (see the module docs for when), every
+    /// outpoint locked with [`Self::lock_outpoint`], and, until the network was asked about it, the
+    /// coins of a registration lock that may be too small to send.
     pub async fn locked_outpoints(&self) -> WalletResult<Vec<OutPoint>> {
         let info = self.ledger().read().await?;
         Ok(info

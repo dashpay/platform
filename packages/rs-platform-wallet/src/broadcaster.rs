@@ -175,6 +175,12 @@ pub(crate) trait SpvChannel: Send + Sync {
     ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
         crate::wallet::asset_lock::sync::locate::HeaderLookup::NoSource
     }
+
+    /// See [`BlockHeaderSource::finished_scan_tip`](crate::wallet::asset_lock::sync::locate::BlockHeaderSource::finished_scan_tip).
+    /// A channel that scans nothing answers `None`.
+    async fn finished_scan_tip(&self) -> Option<u32> {
+        None
+    }
 }
 
 #[async_trait]
@@ -203,6 +209,10 @@ impl SpvChannel for SpvRuntime {
         height: u32,
     ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
         SpvRuntime::header_hash_at(self, height).await
+    }
+
+    async fn finished_scan_tip(&self) -> Option<u32> {
+        SpvRuntime::finished_scan_tip(self).await
     }
 }
 
@@ -261,6 +271,10 @@ impl crate::wallet::asset_lock::sync::locate::BlockHeaderSource for SpvBroadcast
         height: u32,
     ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
         self.spv.header_hash_at(height).await
+    }
+
+    async fn finished_scan_tip(&self) -> Option<u32> {
+        self.spv.finished_scan_tip().await
     }
 }
 

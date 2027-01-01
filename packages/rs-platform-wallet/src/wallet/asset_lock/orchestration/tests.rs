@@ -1362,12 +1362,11 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
     assert_downgraded_to_already_consumed(&ctx).await;
 }
 
-/// The catch-up asks the network for its version only about a lock below the latest minimum.
+/// A load keeps the coins of a lock back only below the latest minimum.
 #[test]
 fn should_ask_no_more_of_a_new_identity_at_an_earlier_version_than_at_the_latest() {
     let minimum_at = |version: &PlatformVersion| {
-        new_identity_funding_minimum(dashcore::Network::Testnet, false, version.protocol_version)
-            .unwrap()
+        new_identity_minimum_duffs(dashcore::Network::Testnet, version.protocol_version).unwrap()
     };
     let latest = minimum_at(PlatformVersion::latest());
     for version in PLATFORM_VERSIONS {

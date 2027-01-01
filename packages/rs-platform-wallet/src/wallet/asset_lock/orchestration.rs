@@ -11,7 +11,6 @@ use std::time::Duration;
 use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
-use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
@@ -22,6 +21,7 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
 use dash_sdk::platform::transition::asset_lock_submission::chain_lock_proof_covers_archive_shortfall;
 pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
@@ -32,6 +32,7 @@ use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
+use crate::manager::txo_reconcile::txo_reconcile_wallet_gate;
 use crate::outbox::kind::IdentityCreateOrigin;
 use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
@@ -40,8 +41,8 @@ use crate::wallet::asset_lock::sync::locate::Located;
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::unfinished::{LockReconciliation, NewLockAdmission};
+use crate::wallet::asset_lock::unsent_locks::{new_identity_minimum_duffs, was_sent};
 use crate::wallet::asset_lock::AssetLockOperationContext;
-use crate::wallet::identity::network::new_identity_funding_minimum;
 use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
 
@@ -318,30 +319,51 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         })
     }
 
-    /// [`Self::catch_up_send`] for the lock of a registration, read as `row`. An amount that was
-    /// enough when the lock was built can be too small for the keys a new identity registers after
-    /// a protocol upgrade, and an outpoint cannot be made larger once it exists.
+    /// [`Self::catch_up_send`] for the lock of a registration, read as `row`.
     ///
-    /// Only a lock that was never sent is held back. A `Broadcast` row was handed to the network,
-    /// and so may a `Built` one have been, by an app that ended before it wrote that down: such a
-    /// lock is withheld only when the network does not know its transaction.
+    /// Only a lock the load found never sent and small ([`unsent_locks`]) is held back, when it is
+    /// too small at the version the network runs. That the wallet has no trace of a send does not
+    /// prove there was none, so the chain is asked too: the wallet has to have scanned it to the
+    /// tip, and the network must not know the transaction.
+    ///
+    /// [`unsent_locks`]: crate::wallet::asset_lock::unsent_locks
     async fn catch_up_registration_send(
         &self,
         out_point: &OutPoint,
         row: &TrackedResumeMetadata,
     ) -> WalletResult<CatchUpSend> {
-        // No version this build knows asks for more than the latest one does.
-        if row.status != AssetLockStatus::Built
-            || row.amount_duffs
-                >= self.new_identity_minimum_duffs(PlatformVersion::latest().protocol_version)?
+        if row.status != AssetLockStatus::Built {
+            return Ok(CatchUpSend::Allowed);
+        }
+        // What a new identity needs there is not known here, whatever the lock holds.
+        let observed = self.core.sdk.protocol_version_info();
+        if let (true, Some(network)) =
+            (observed.newer_protocol_available, observed.verified_version)
         {
+            return Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network,
+                latest_supported: observed.maximum_supported_version,
+            });
+        }
+        if !self.may_stay_unsent(out_point).await {
             return Ok(CatchUpSend::Allowed);
         }
         let network_version =
-            verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
-        let minimum_duffs = self.new_identity_minimum_duffs(network_version.protocol_version)?;
+            verified_network_version(|| self.core.sdk.network_protocol_version_now())
+                .await?
+                .protocol_version;
+        let minimum_duffs = new_identity_minimum_duffs(self.core.sdk.network, network_version)?;
         if row.amount_duffs >= minimum_duffs {
             return Ok(CatchUpSend::Allowed);
+        }
+        let unknown = |why: &str| {
+            PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
+                "asset lock {out_point} holds less than a new identity needs, and whether the \
+                 network has its transaction is not known: {why}"
+            ))
+        };
+        if !self.has_scanned_to_the_tip().await {
+            return Err(unknown("the wallet has not scanned the chain to its tip"));
         }
         match self.mined_height_locator.locate(&out_point.txid).await {
             Located::NotFound => Ok(CatchUpSend::BelowMinimum(
@@ -350,12 +372,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     minimum_duffs,
                 },
             )),
-            Located::Unavailable(reason) => Err(
-                PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
-                    "asset lock {out_point} holds less than a new identity needs, and whether \
-                         the network has its transaction could not be learnt: {reason}"
-                )),
-            ),
+            Located::Unavailable(reason) => Err(unknown(&reason)),
             Located::Mined { .. }
             | Located::NotMined
             | Located::HeaderMissing { .. }
@@ -365,12 +382,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// The duffs a lock must hold for the keys a new identity registers at protocol version
-    /// `network_version`, rounded up. The least a registration of this wallet asks for: a host can
-    /// add keys or a fee increase, and the resume it starts checks its own.
-    fn new_identity_minimum_duffs(&self, network_version: u32) -> WalletResult<u64> {
-        let credits = new_identity_funding_minimum(self.core.sdk.network, false, network_version)?;
-        Ok(credits.div_ceil(CREDITS_PER_DUFF))
+    /// Whether the load found the lock at `out_point` never sent and small, and the wallet has not
+    /// seen its transaction since.
+    async fn may_stay_unsent(&self, out_point: &OutPoint) -> bool {
+        self.core.read_info().await.is_ok_and(|info| {
+            info.unsent_locks.contains_key(out_point)
+                && !was_sent(
+                    &info.core_wallet,
+                    &info.tracked_asset_locks,
+                    &out_point.txid,
+                )
+        })
+    }
+
+    /// Whether the wallet has scanned the chain to its tip: a transaction of it that was mined is
+    /// then in its records.
+    async fn has_scanned_to_the_tip(&self) -> bool {
+        let Some(tip) = self.mined_height_locator.finished_scan_tip().await else {
+            return false;
+        };
+        let synced = self.core.read_info().await.ok();
+        let synced = synced.map(|info| info.core_wallet.synced_height());
+        txo_reconcile_wallet_gate(synced, tip).is_ok()
     }
 }
 

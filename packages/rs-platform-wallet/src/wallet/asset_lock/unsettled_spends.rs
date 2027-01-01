@@ -14,29 +14,17 @@ use key_wallet::managed_account::managed_account_type::ManagedAccountType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::transaction_context::TransactionContext;
 use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
-use key_wallet::Utxo;
 
 use super::funding_account::funding_family;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::platform_wallet::PlatformWalletInfo;
-
-/// The spend of an asset lock transaction the load applied.
-#[derive(Debug)]
-pub(crate) struct ReplayedSpend {
-    /// The wallet's own records of the transaction.
-    pub(crate) records: Vec<TransactionRecord>,
-    /// The coins it took, as they were.
-    coins: Vec<Utxo>,
-}
 
 /// What [`replay_unsettled_lock_spends`] did, counted in lock transactions.
 #[derive(Debug, Default)]
 pub(crate) struct LockSpendReplay {
-    /// Applied: the inputs are spent and the change is held.
-    pub(crate) replayed: BTreeMap<Txid, ReplayedSpend>,
+    /// Applied: the inputs are spent and the change is held. The wallet's own records of each one.
+    pub(crate) replayed: BTreeMap<Txid, Vec<TransactionRecord>>,
     /// In a block or InstantSend-locked by the wallet's own record: nothing to apply.
     pub(crate) settled: usize,
     /// None of the inputs is a coin of the wallet any more. A lock the network took keeps its claim
@@ -48,7 +36,8 @@ pub(crate) struct LockSpendReplay {
 }
 
 /// Applies the spend of every lock transaction in `locks` that Core has not settled and whose
-/// inputs are all still coins of the wallet.
+/// inputs are all still coins of the wallet. `locks` leaves out the ones that may never be sent
+/// ([`unsent_locks`](super::unsent_locks)).
 ///
 /// The state of the transaction decides, not the row's status: a `Built` row does not prove that
 /// nothing was sent, and a `Consumed` one can still wait for its block. A lock that lost an input
@@ -67,17 +56,16 @@ pub(crate) struct LockSpendReplay {
 /// This is bookkeeping only. Sending the transaction again stays with
 /// [`catch_up_asset_lock`](super::manager::AssetLockManager::catch_up_asset_lock), which refuses
 /// some locks. A lock whose transaction never confirms therefore keeps its inputs for as long as
-/// its row exists, as it does in a running app, unless the catch-up gives them back
-/// ([`undo_replayed_spend`]).
-pub(crate) async fn replay_unsettled_lock_spends(
+/// its row exists, as it does in a running app.
+pub(crate) async fn replay_unsettled_lock_spends<'a>(
     wallet: &mut Wallet,
     wallet_info: &mut ManagedWalletInfo,
-    locks: &BTreeMap<OutPoint, TrackedAssetLock>,
+    locks: impl IntoIterator<Item = &'a TrackedAssetLock>,
 ) -> LockSpendReplay {
     let mut outcome = LockSpendReplay::default();
     // One transaction can fund several rows, and only some of them may have the network's answer.
     let mut transactions: BTreeMap<Txid, &TrackedAssetLock> = BTreeMap::new();
-    for lock in locks.values() {
+    for lock in locks {
         let kept = transactions.entry(lock.transaction.txid()).or_insert(lock);
         if order(lock) < order(kept) {
             *kept = lock;
@@ -98,7 +86,6 @@ pub(crate) async fn replay_unsettled_lock_spends(
     while let Some(next) = next_to_apply(wallet_info, &waiting, &accepted) {
         let (txid, lock) = waiting.remove(next);
         let missing = missing_inputs(wallet_info, &txid, &lock.transaction);
-        let coins = held_coins(wallet_info, &lock.transaction);
         forget_restored_record(wallet_info, &txid);
         let result = wallet_info
             .check_core_transaction(
@@ -114,10 +101,7 @@ pub(crate) async fn replay_unsettled_lock_spends(
                 .new_records
                 .iter()
                 .filter(|record| !record.account_type.is_contact_owned());
-            let records = own.cloned().collect();
-            outcome
-                .replayed
-                .insert(txid, ReplayedSpend { records, coins });
+            outcome.replayed.insert(txid, own.cloned().collect());
         }
         wallet_info.restore_spent_outpoints(&missing);
     }
@@ -135,55 +119,6 @@ pub(crate) async fn replay_unsettled_lock_spends(
         }
     }
     outcome
-}
-
-/// Undoes the spend of the lock transaction `txid` that the load applied, for a lock the wallet
-/// does not send: its inputs are coins of the wallet again, and its change, which will not exist,
-/// is gone. Returns the coins given back.
-///
-/// Gives back nothing when the load did not apply the lock, when the network has settled it since,
-/// and when something spends its change: only a transaction that was sent has a spender.
-pub(crate) fn undo_replayed_spend(
-    wallet: &Wallet,
-    info: &mut PlatformWalletInfo,
-    txid: &Txid,
-) -> Vec<Utxo> {
-    let history = info.core_wallet.transaction_history();
-    let recorded = history.iter().map(|record| &record.transaction);
-    let locks = info.tracked_asset_locks.values();
-    let change_is_spent = recorded
-        .chain(locks.map(|lock| &lock.transaction))
-        .any(|transaction| inputs(transaction).any(|coin| coin.txid == *txid));
-    if change_is_spent || info.core_wallet.transaction_is_settled(txid) {
-        return Vec::new();
-    }
-    let Some(ReplayedSpend { coins, .. }) = info.replayed_lock_spends.remove(txid) else {
-        return Vec::new();
-    };
-    info.core_wallet.abandon_transaction(*txid);
-    // The balance follows whatever was given back.
-    let restored = info
-        .core_wallet
-        .restore_utxos(wallet, coins.iter().cloned());
-    info.core_wallet.update_balance();
-    info.publish_core_balance();
-    match restored {
-        Ok(unmatched) if unmatched.is_empty() => {}
-        Ok(unmatched) => tracing::error!(
-            %txid,
-            coins = unmatched.len(),
-            "no account of the wallet holds some coins of an asset lock it does not send"
-        ),
-        Err(error) => tracing::error!(
-            %txid,
-            %error,
-            "the coins of an asset lock the wallet does not send come back at the next load only"
-        ),
-    }
-    coins
-        .into_iter()
-        .filter(|coin| is_held(&info.core_wallet, &coin.outpoint))
-        .collect()
 }
 
 /// The first lock of `waiting` that can be applied. Asked again after each one, because a lock built
@@ -261,22 +196,10 @@ fn network_took(lock: &TrackedAssetLock) -> bool {
 }
 
 /// How many inputs of `transaction` are coins the wallet can still spend.
-fn held_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> usize {
+pub(super) fn held_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> usize {
     inputs(transaction)
         .filter(|coin| is_held(wallet_info, coin))
         .count()
-}
-
-/// The inputs of `transaction` the wallet can still spend, as its coins.
-fn held_coins(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> Vec<Utxo> {
-    let accounts = wallet_info.accounts.all_funding_accounts();
-    inputs(transaction)
-        .filter_map(|coin| {
-            accounts
-                .iter()
-                .find_map(|account| account.utxos.get(&coin).cloned())
-        })
-        .collect()
 }
 
 /// The inputs of the lock `txid` that are no coin of the wallet, as claims of that lock. The lock
@@ -303,7 +226,7 @@ fn is_held(wallet_info: &ManagedWalletInfo, coin: &OutPoint) -> bool {
         .any(|account| account.utxos.contains_key(coin))
 }
 
-fn inputs(transaction: &Transaction) -> impl Iterator<Item = OutPoint> + '_ {
+pub(super) fn inputs(transaction: &Transaction) -> impl Iterator<Item = OutPoint> + '_ {
     transaction.input.iter().map(|input| input.previous_output)
 }
 

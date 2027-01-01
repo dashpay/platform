@@ -82,10 +82,10 @@ public enum AssetLockStuckReason: Sendable, Equatable, CaseIterable {
     case notCredited
     /// The attempt failed otherwise.
     case other
-    /// The lock holds less than a new identity needs now, so Rust does not
+    /// The lock holds less than a new identity needs now, so Rust did not
     /// send it, and the coins it was to spend are spendable again. A new
-    /// registration can use them. Only a resume the user asks for, with keys
-    /// the lock covers, sends it.
+    /// registration can use them. A resume is refused until the wallet is
+    /// loaded again.
     case belowMinimum
 }
 

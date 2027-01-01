@@ -58,6 +58,7 @@ use dpp::prelude::CoreBlockHeight;
 use key_wallet::account::AccountType;
 #[cfg(feature = "shielded")]
 use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
@@ -70,7 +71,7 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::sync::locate::{BlockHeaderSource, DapiSpvLocator};
 use super::asset_lock::tracked::TrackedAssetLock;
-use super::asset_lock::unsettled_spends::ReplayedSpend;
+use super::asset_lock::unsent_locks::UnsentLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 #[cfg(feature = "shielded")]
 use super::identity::network::ConfiguredBatchStore;
@@ -536,10 +537,12 @@ pub struct PlatformWalletInfo {
     /// Outpoints of this wallet's coins that a ChainLocked transaction
     /// spent, kept for the records the ChainLock dropped.
     pub finalized_spends: std::collections::HashSet<OutPoint>,
-    /// The spend of each asset lock transaction the load replayed: the wallet's own records of it,
-    /// which the store may not have and the wallet drops with a ChainLock or a sweep, and the coins
-    /// to give back when the lock is not sent.
-    pub(crate) replayed_lock_spends: BTreeMap<Txid, ReplayedSpend>,
+    /// The wallet's own records of each asset lock transaction the load replayed. The store may not
+    /// have them, and the wallet drops them with a ChainLock or a sweep.
+    pub(crate) replayed_lock_spends: BTreeMap<Txid, Vec<TransactionRecord>>,
+    /// The registration locks the load found that were never sent and may be too small to send,
+    /// and what became of their coins.
+    pub(crate) unsent_locks: BTreeMap<OutPoint, UnsentLock>,
     /// DPNS name states with sale price (username marketplace), one per
     /// wallet identity and domain document.
     pub dpns_name_states:
@@ -572,6 +575,7 @@ impl PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
             replayed_lock_spends: Default::default(),
+            unsent_locks: Default::default(),
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
