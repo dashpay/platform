@@ -9,7 +9,6 @@ use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dash_sdk::{RequestSettings, SdkBuilder};
 use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use dpp::data_contract::factory::DataContractFactory;
 use dpp::data_contract::DataContract;
 use dpp::document::DocumentV0;
