@@ -35,3 +35,34 @@ struct StoredWalletSeed: Equatable {
         try storage.storeMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
     }
 }
+
+extension PlatformWalletManager {
+    /// Store the seed of a wallet this app just created. Without it the wallet
+    /// could not sign, nor be made again after a relaunch, so a wallet whose
+    /// seed cannot be stored is removed again.
+    ///
+    /// - Returns: `nil` once it is stored, else what to tell the person.
+    func storeSeedOrRemoveWallet(
+        _ seed: StoredWalletSeed, walletId: Data, storage: WalletStorage = WalletStorage()
+    ) async -> String? {
+        let failure: Error
+        do {
+            try seed.store(for: walletId, in: storage)
+            return nil
+        } catch {
+            failure = error
+        }
+        SDKLogger.error("Failed to persist a wallet's seed to the keychain: \(failure.localizedDescription)")
+        let reason = "Its recovery phrase could not be stored on this device (\(failure.localizedDescription))"
+        do {
+            // The manager refuses a deletion while such a search runs.
+            try await p2pqkhDiscoveryCoordinator.withSearchesPaused {
+                try deleteWallet(walletId: walletId)
+            }
+            return "\(reason), so the wallet was not kept."
+        } catch {
+            return "\(reason), and the wallet could not be removed again: \(error.localizedDescription) "
+                + "It cannot sign. Delete it and create it again."
+        }
+    }
+}

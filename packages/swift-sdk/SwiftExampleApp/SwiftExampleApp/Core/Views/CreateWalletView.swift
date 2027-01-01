@@ -483,28 +483,17 @@ struct CreateWalletView: View {
                     // `isImported` on its row, and mirror the wallet
                     // metadata under that id. Each scoped wallet is
                     // independently recoverable, so its metadata records
-                    // just THAT network. All writes are best-effort —
-                    // failures are logged, not fatal.
+                    // just THAT network. A wallet whose phrase cannot be
+                    // stored is removed again and reported; the other
+                    // writes are best-effort: logged, not fatal.
                     let storage = WalletStorage()
                     for created in createdWallets {
                         let walletId = created.walletId
 
-                        do {
-                            try seed.store(for: walletId, in: storage)
-                        } catch {
-                            SDKLogger.error(
-                                "Failed to persist mnemonic to keychain for \(created.network.displayName): \(error.localizedDescription)"
-                            )
-                            // The phrase alone does not restore this wallet,
-                            // so the person has to know it was not stored.
-                            if seed.passphrase != nil {
-                                failures.append((
-                                    created.network,
-                                    "created, but its recovery phrase and passphrase could not be stored, "
-                                        + "so it cannot sign. Delete it and create it again. "
-                                        + error.localizedDescription
-                                ))
-                            }
+                        if let problem = await created.manager.storeSeedOrRemoveWallet(
+                            seed, walletId: walletId, storage: storage) {
+                            failures.append((created.network, problem))
+                            continue
                         }
 
                         // Stamp `isImported` on the per-network row for
@@ -558,7 +547,7 @@ struct CreateWalletView: View {
                         struct PartialCreate: LocalizedError {
                             let detail: String
                             var errorDescription: String? {
-                                "Wallet created, but not completely on every selected network:\n\(detail)"
+                                "The wallet is not on every selected network:\n\(detail)"
                             }
                         }
                         let detail = failures

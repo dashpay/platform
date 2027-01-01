@@ -540,6 +540,10 @@ struct WalletInfoView: View {
     // "View Seed Phrase" flow.
     @State private var isAuthorizingSeedPhrase = false
     @State private var revealedSeed: StoredWalletSeed?
+    /// Token of the reveal in flight. Reset when the app goes to the
+    /// background, so a prompt that ends after that shows nothing.
+    @State private var revealRequest: UUID?
+    @Environment(\.scenePhase) private var scenePhase
 
     // "Verify Identity Keys" diagnostic sheet — runs the per-key
     // health check + offers re-derive / delete-orphan repair actions.
@@ -846,6 +850,15 @@ struct WalletInfoView: View {
             .onAppear {
                 loadNetworkStates()
             }
+            .onChange(of: scenePhase) { _, phase in
+                // Only `.background`: the authentication prompt itself makes
+                // the scene `.inactive`.
+                if phase == .background {
+                    revealedSeed = nil
+                    revealRequest = nil
+                    isAuthorizingSeedPhrase = false
+                }
+            }
             .alert("Error", isPresented: $showError) {
                 Button("OK") { }
             } message: {
@@ -934,12 +947,16 @@ struct WalletInfoView: View {
     @MainActor
     private func authorizeAndRevealMnemonic() async {
         guard !isAuthorizingSeedPhrase else { return }
+        let request = UUID()
+        revealRequest = request
         isAuthorizingSeedPhrase = true
-        defer { isAuthorizingSeedPhrase = false }
-
-        switch await DeviceOwnerAuthentication.authorize(
+        let outcome = await DeviceOwnerAuthentication.authorize(
             reason: "Reveal your wallet's recovery phrase."
-        ) {
+        )
+        guard revealRequest == request else { return }
+        isAuthorizingSeedPhrase = false
+
+        switch outcome {
         case .authorized:
             break
         case .cancelled:
@@ -1102,15 +1119,16 @@ struct WalletInfoView: View {
             // `metadata.resolvedNetworks`, so without it a wiped wallet
             // falls back to whatever network is active and could be
             // recreated on the wrong chain. Mirror the same blob shape
-            // `CreateWalletView` writes per network. Best-effort — a
-            // failure here doesn't undo the successful create.
+            // `CreateWalletView` writes per network. A wallet whose
+            // mnemonic cannot be stored is removed again; the metadata is
+            // best-effort.
             let storage = WalletStorage()
-            do {
-                try seed.store(for: created.walletId, in: storage)
-            } catch {
-                SDKLogger.error(
-                    "Failed to persist mnemonic to keychain for \(network.displayName): \(error.localizedDescription)"
-                )
+            if let problem = await mgr.storeSeedOrRemoveWallet(
+                seed, walletId: created.walletId, storage: storage) {
+                errorMessage = "Failed to add \(network.displayName): \(problem)"
+                showError = true
+                loadNetworkStates()
+                return
             }
             // The phrase may have used post-quantum addresses on this network
             // before. After the store above, as the search reads the mnemonic.
@@ -1213,6 +1231,7 @@ struct WalletInfoView: View {
                 "Wallet deleted, but its Max transfer markers were not removed: \(error.localizedDescription)"
             )
         }
+        await SignedPaymentModel.forget(walletId)
         // The record of a shielded transfer that may have gone through stays, as the
         // confirmation said: a re-imported wallet could pay a second time.
 
@@ -1750,7 +1769,10 @@ private struct SeedPhraseRevealSheet: View {
     /// The wallet's BIP-39 passphrase: the phrase alone does not restore it.
     let passphrase: String?
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var copied: Secret?
+
+    private enum Secret { case phrase, passphrase }
 
     private var words: [String] {
         mnemonic.split(separator: " ").map(String.init)
@@ -1758,73 +1780,94 @@ private struct SeedPhraseRevealSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Label(
-                        "Never share this phrase. Anyone who sees it can spend your funds.",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red)
-                    .cornerRadius(10)
-
-                    let columns = [GridItem(.flexible()), GridItem(.flexible())]
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(Array(words.enumerated()), id: \.offset) { idx, word in
-                            HStack(spacing: 8) {
-                                Text(String(format: "%2d.", idx + 1))
-                                    .font(.body.monospacedDigit())
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 28, alignment: .trailing)
-                                Text(word)
-                                    .font(.body)
-                                Spacer()
-                            }
-                            .padding(8)
-                            .background(Color(.secondarySystemBackground))
-                            .cornerRadius(8)
-                        }
-                    }
-
-                    if let passphrase {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Passphrase, needed with the phrase to restore this wallet")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Text(passphrase)
-                                .font(.system(.body, design: .monospaced))
-                                .privacySensitive()
-                                .accessibilityIdentifier("seedReveal.passphrase")
-                        }
-                    }
-
-                    Button {
-                        UIPasteboard.general.setSecret(mnemonic)
-                        copied = true
-                        Task {
-                            try? await Task.sleep(nanoseconds: 2_000_000_000)
-                            copied = false
-                        }
-                    } label: {
-                        Label(
-                            copied ? "Copied!" : "Copy to Clipboard",
-                            systemImage: copied ? "checkmark" : "doc.on.doc"
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding()
+            // The app switcher keeps a picture of the screen, so nothing of
+            // the seed is on it while the app is not active.
+            if scenePhase == .active {
+                secrets
+            } else {
+                Text("Hidden while the app is not active")
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("seedReveal.hidden")
             }
-            .navigationTitle("Recovery Phrase")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
+        }
+    }
+
+    private func copyButton(_ title: String, _ value: String, _ secret: Secret, _ identifier: String) -> some View {
+        Button {
+            UIPasteboard.general.setSecret(value)
+            copied = secret
+            Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if copied == secret { copied = nil }
+            }
+        } label: {
+            Label(
+                copied == secret ? "Copied!" : title,
+                systemImage: copied == secret ? "checkmark" : "doc.on.doc"
+            )
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var secrets: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Label(
+                    "Never share this phrase. Anyone who sees it can spend your funds.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red)
+                .cornerRadius(10)
+
+                let columns = [GridItem(.flexible()), GridItem(.flexible())]
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(Array(words.enumerated()), id: \.offset) { idx, word in
+                        HStack(spacing: 8) {
+                            Text(String(format: "%2d.", idx + 1))
+                                .font(.body.monospacedDigit())
+                                .foregroundColor(.secondary)
+                                .frame(width: 28, alignment: .trailing)
+                            Text(word)
+                                .font(.body)
+                            Spacer()
+                        }
+                        .padding(8)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(8)
+                    }
                 }
+
+                if let passphrase {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Passphrase, needed with the phrase to restore this wallet")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(passphrase)
+                            .font(.system(.body, design: .monospaced))
+                            .privacySensitive()
+                            .accessibilityIdentifier("seedReveal.passphrase")
+                    }
+                }
+
+                copyButton("Copy Recovery Phrase", mnemonic, .phrase, "seedReveal.copyPhrase")
+                if let passphrase {
+                    copyButton("Copy Passphrase", passphrase, .passphrase, "seedReveal.copyPassphrase")
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("Recovery Phrase")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Done") { dismiss() }
             }
         }
     }
