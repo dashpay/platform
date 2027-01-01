@@ -1,7 +1,8 @@
 #![allow(clippy::field_reassign_with_default)]
 
 //! The status-filtered asset-lock reader excludes terminal `Consumed`
-//! rows so a spent one-shot lock never resurrects as actionable on
+//! rows once their transactions are in a block. Until then they come back
+//! as used, so a spent one-shot lock never resurrects as actionable on
 //! rehydration, while the historical row stays on disk.
 
 use crate::common;
@@ -56,9 +57,71 @@ fn op(b: u8) -> OutPoint {
     }
 }
 
+/// Store a `core_transactions` row for the lock's transaction, as the writer of a record or, with
+/// `has_record` off, of a coin does.
+fn store_transaction(
+    conn: &rusqlite::Connection,
+    wallet_id: &[u8],
+    lock: OutPoint,
+    height: Option<u32>,
+    has_record: bool,
+) {
+    conn.execute(
+        "INSERT OR REPLACE INTO core_transactions \
+            (wallet_id, txid, height, finalized, record_blob) VALUES (?1, ?2, ?3, 0, ?4)",
+        rusqlite::params![
+            wallet_id,
+            AsRef::<[u8]>::as_ref(&lock.txid),
+            height,
+            has_record.then_some([0u8]),
+        ],
+    )
+    .expect("store the transaction");
+}
+
+/// A used lock's row says which coins it took until the store has the lock's transaction in a
+/// block. A height without a record is not that: it comes with the lock's change. Nor is the record
+/// of another wallet in the same store.
+#[test]
+fn should_return_a_used_lock_until_the_store_has_its_transaction_in_a_block() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w = wid(0xB6);
+    let other_wallet = wid(0xB7);
+    for wallet_id in [&w, &other_wallet] {
+        ensure_wallet_meta(&persister, wallet_id);
+    }
+    let used = op(0x50);
+    let mut cs = AssetLockChangeSet::default();
+    cs.asset_locks
+        .insert(used, entry(used, AssetLockStatus::Consumed));
+    persister
+        .store(
+            w,
+            platform_wallet::changeset::PlatformWalletChangeSet {
+                asset_locks: Some(cs),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let conn = persister.lock_conn_for_test();
+    let feed = || {
+        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+            .unwrap()
+    };
+
+    store_transaction(&conn, &other_wallet, used, Some(100), true);
+    assert_eq!(feed()[&0][&used].status, AssetLockStatus::Consumed);
+    for (height, has_record) in [(Some(100), false), (None, true)] {
+        store_transaction(&conn, &w, used, height, has_record);
+        assert_eq!(feed()[&0].len(), 1, "{height:?} {has_record}");
+    }
+    store_transaction(&conn, &w, used, Some(100), true);
+    assert!(feed().is_empty());
+}
+
 /// Store a mix including one terminal `Consumed`. After reopen: the
 /// `Consumed` row is still on disk, is absent from the filtered
-/// rehydration feed, and non-terminal rows survive.
+/// rehydration feed once its transaction is in a block, and non-terminal rows survive.
 #[test]
 fn rt4_consumed_excluded_from_rehydration_feed() {
     let (persister, _tmp, path) = fresh_persister();
@@ -88,6 +151,7 @@ fn rt4_consumed_excluded_from_rehydration_feed() {
 
     let p2 = reopen(&path);
     let conn = p2.lock_conn_for_test();
+    store_transaction(&conn, &w, op_consumed, Some(100), true);
 
     // (a) the Consumed row is still physically on disk.
     let consumed_rows: i64 = conn
@@ -148,6 +212,7 @@ fn a2_all_consumed_yields_empty_feed() {
     drop(persister);
     let p2 = reopen(&path);
     let conn = p2.lock_conn_for_test();
+    store_transaction(&conn, &w, o, Some(100), true);
     let feed = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
         .unwrap();
     drop(conn);
@@ -543,6 +608,9 @@ fn should_restore_consumed_identity_top_ups_that_record_their_recipient() {
 
     let persister = reopen(&path);
     let conn = persister.lock_conn_for_test();
+    for lock in [paid, legacy] {
+        store_transaction(&conn, &w, lock, Some(100), true);
+    }
     let locks =
         asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
             .unwrap();
@@ -1189,6 +1257,9 @@ fn should_restore_consumed_external_fundings_that_record_their_recipients() {
 
     let persister = reopen(&path);
     let conn = persister.lock_conn_for_test();
+    for lock in [paid, owned] {
+        store_transaction(&conn, &w, lock, Some(100), true);
+    }
     let locks =
         asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
             .unwrap();

@@ -28,6 +28,9 @@ internal object ByteLength {
     /** `Txid`: a Core transaction id. */
     const val TXID = 32
 
+    /** `PendingOperation.id`. */
+    const val PENDING_OPERATION_ID = 16
+
     /** A Core outpoint as the SDKs store it: the txid in wire order, then the vout as 4 little-endian bytes. */
     const val RAW_OUT_POINT = 36
 }

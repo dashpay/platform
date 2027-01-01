@@ -666,11 +666,12 @@ impl SqlitePersister {
     /// One asset lock's persisted status by outpoint, `Consumed` rows
     /// included, or `None` when `wallet_id` stored none for it.
     ///
-    /// `load()` does not rehydrate a consumed lock without an operation ID,
-    /// so a lock missing from the live wallet after a reopen may have been
-    /// spent or never stored here;
-    /// this read tells them apart. A wallet delete removes every row, so a
-    /// re-imported wallet reads `None` for locks it held before.
+    /// `load()` leaves out a consumed lock without an operation ID or a
+    /// recorded recipient once its transaction is in a block, so a lock
+    /// missing from the live wallet after a reopen may have been spent or
+    /// never stored here; this read tells them apart. A wallet delete removes
+    /// every row, so a re-imported wallet reads `None` for locks it held
+    /// before.
     ///
     /// Status drift between the typed column and the lifecycle blob follows
     /// the load policy: under [`LoadPolicy::Strict`] it is
