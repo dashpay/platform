@@ -1128,8 +1128,19 @@ impl Outbox {
     /// attempt is refused with nothing sent, or reads the record with the
     /// attempt in it.
     ///
+    /// `once_recorded` is run once, when the attempt is durably recorded and
+    /// nothing of it is sent yet: where an operation tells the host of what
+    /// this attempt changed, as [`Reservation::on_dispatch_claimed`] does for
+    /// the first one. The record outlives a stop, and its outcome settles what
+    /// the host was told. Nor can the hook stop the send: the attempt is
+    /// recorded, so it goes out also when the host did not take what it was
+    /// told. It is not run for an attempt that is refused. It runs under the
+    /// record's resolving lock and the generation payment guard, so it must
+    /// wait for neither, and must not call the outbox.
+    ///
     /// It takes the wallet's generation payment guard itself, as
     /// [`Self::send_recorded`] does. The caller must not hold it.
+    #[allow(clippy::too_many_arguments)] // what is sent, how, and what the host is told
     pub(crate) async fn send_further_attempt(
         &self,
         sdk: &dash_sdk::Sdk,
@@ -1137,6 +1148,7 @@ impl Outbox {
         id: OperationId,
         signed: &(impl BroadcastRequestForStateTransition + Sync),
         settings: Option<PutSettings>,
+        once_recorded: impl FnOnce() + Send,
         version: &PlatformVersion,
     ) -> Result<Sent, FurtherAttemptError> {
         // In the order a resolver takes them: its lock, then the guard.
@@ -1188,6 +1200,7 @@ impl Outbox {
         self.store
             .note_delivery(id, DispatchState::MaybeSent)
             .map_err(FurtherAttemptError::Store)?;
+        once_recorded();
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 

@@ -1519,6 +1519,7 @@ async fn should_stay_open_and_send_nothing_more_when_an_attempt_failed_paid_and_
                 id,
                 &asset_lock_transition(1, 2),
                 None,
+                || {},
                 sdk.version(),
             )
             .await;
@@ -1747,6 +1748,7 @@ async fn should_send_nothing_more_once_state_shows_that_an_attempt_failed_paid()
             id,
             &asset_lock_transition(1, 2),
             None,
+            || {},
             sdk.version(),
         )
         .await;

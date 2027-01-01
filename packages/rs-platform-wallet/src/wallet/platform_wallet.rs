@@ -38,6 +38,8 @@ mod shield_from_addresses;
 #[cfg(feature = "shielded")]
 pub use shield_from_addresses::BegunAddressShield;
 #[cfg(feature = "shielded")]
+mod shield_from_asset_lock;
+#[cfg(feature = "shielded")]
 mod shield_from_identity;
 #[cfg(feature = "shielded")]
 mod shield_from_p2pqkh;
