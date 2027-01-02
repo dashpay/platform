@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
@@ -28,13 +29,16 @@ private const val CREATED_AT = "\$createdAt"
 
 /**
  * The values that identify the entries of [document], as a search returned it:
- * its own properties and, when it has one, its `$createdAt`. Every other system
- * field is left out, as the wallet refuses them. The result carries both side by
+ * its own properties and, when it has one, its `$createdAt` (a document without one
+ * is returned with null, which the wallet refuses). Every other system field is left
+ * out, as the wallet refuses them. The result carries both side by
  * side (`document_to_json` in rs-sdk-ffi), a system field by its `$`, so a
  * property may have any other name, `data` and `id` included.
  */
 internal fun indexOnlyDeleteValues(document: JsonObject): JsonObject {
-    return JsonObject(document.filterKeys { !it.startsWith("$") || it == CREATED_AT })
+    return JsonObject(
+        document.filter { (name, value) -> !name.startsWith("$") || (name == CREATED_AT && value !is JsonNull) },
+    )
 }
 
 /** [indexOnlyDeleteValues] of the document JSON a row passed on, ready to edit; empty object without one. */
