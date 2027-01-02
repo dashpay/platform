@@ -35,6 +35,8 @@ struct DocumentFieldsView: View {
     /// booleans are omitted from the payload (absence ≠ `false` for some
     /// schemas) rather than broadcast as the seeded `false` default.
     @State private var touchedBoolFields: Set<String> = []
+    /// The document type the fields above were emptied for.
+    @State private var emptiedFor = ShownSubject<Data>()
 
     init(
         documentType: PersistentDocumentType,
@@ -74,6 +76,17 @@ struct DocumentFieldsView: View {
         .padding()
         .cornerRadius(12)
         .onAppear {
+            // Also runs when the form's owner list closes or this row is
+            // scrolled back: what was typed stays then
+            guard emptiedFor.changes(to: documentType.id) else {
+                // The form empties its values when the type changes, which
+                // can come after this editor was set up for the new type.
+                // Nothing is published when nothing was lost: a form takes
+                // it for an edit, and a private entry's hold ends with one
+                let entered = enteredValues()
+                if fieldValues.isEmpty, !entered.isEmpty { fieldValues = entered }
+                return
+            }
             initializeFields()
         }
     }
@@ -299,6 +312,11 @@ struct DocumentFieldsView: View {
     }
 
     private func updateFieldValues() {
+        fieldValues = enteredValues()
+    }
+
+    /// The fields as entered, in the form `fieldValues` has.
+    private func enteredValues() -> [String: Any] {
         var values: [String: Any] = [:]
 
         // Check for identifier fields and convert base58 to Data
@@ -403,7 +421,7 @@ struct DocumentFieldsView: View {
             }
         }
 
-        fieldValues = values
+        return values
     }
 
     private func isRequired(_ propertyName: String) -> Bool {
