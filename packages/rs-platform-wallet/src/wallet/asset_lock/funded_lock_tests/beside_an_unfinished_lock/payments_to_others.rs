@@ -168,6 +168,53 @@ async fn should_fund_an_own_platform_address_beside_any_unfinished_lock() {
     payer.payer.assert_sent(&sent, 1);
 }
 
+/// The two payments share an address that gets an amount, but it is the wallet's own.
+#[tokio::test]
+async fn should_pay_someone_else_beside_a_lock_that_shares_only_an_own_address() {
+    let mut payer = AddressPayer::sending_to(CountingSpvChannel::default()).await;
+    let change = *payer.recipients.remainder().unwrap();
+    let own = payer
+        .payer
+        .wallet
+        .wallet_manager()
+        .read()
+        .await
+        .info(&payer.payer.wallet.wallet_id())
+        .core_wallet
+        .platform_payment_managed_account_at_index(ChildIndex::ZERO)
+        .unwrap()
+        .addresses
+        .all_addresses()
+        .into_iter()
+        .map(|address| PlatformAddress::try_from(address).unwrap())
+        .find(|address| *address != change)
+        .unwrap();
+    let paying = |payee| {
+        PlatformAddressRecipients::new(BTreeMap::from([
+            (PlatformAddress::P2pkh([payee; 20]), Some(1_000_000)),
+            (own, Some(1_000_000)),
+            (change, None),
+        ]))
+        .unwrap()
+    };
+    let earlier = payer
+        .payer
+        .left_unfinished_to_an_address(|row| {
+            row.funding_type = AssetLockAddressTopUp;
+            row.platform_address_recipients = Some(paying(0x78));
+        })
+        .await;
+
+    payer.recipients = paying(0x78);
+    let (refused, _) = payer.pay(exact_amount()).await;
+    assert_not_sent_beside(&refused, earlier);
+
+    payer.recipients = paying(0x77);
+    let (sent, built) = payer.pay(exact_amount()).await;
+    payer.payer.assert_sent(&sent, 1);
+    assert_eq!(built.len(), 1);
+}
+
 /// Both are let through before either has built its lock, so only the check at the build can
 /// refuse the second.
 #[tokio::test]

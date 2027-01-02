@@ -289,10 +289,12 @@ pub enum PlatformWalletFFIResultCode {
     /// else's Platform address, returns it with `NotSent`, once, when the check
     /// for unfinished locks (132) finds that Platform has used an earlier lock
     /// for the same purpose: that payment has most likely gone through, and the
-    /// user may be repeating it. The message names the locks.
-    /// The identity or the identity balance it changed is in the wallet by
-    /// then, unless it could not be read. Show the message; the same call made
-    /// again is a new payment and goes ahead.
+    /// user may be repeating it. The message names the locks. Show it.
+    /// For a registration or top-up the identity or its balance is in the
+    /// wallet by then, unless it could not be read. For a payment to an address
+    /// the wallet has nothing else to show.
+    /// The same call made again is a new payment: these locks no longer refuse
+    /// it, another unfinished one still can (132).
     ErrorAssetLockAlreadyConsumed = 24,
     /// Existing-lock recovery attempted to use a lock for the wrong funding
     /// family or bound identity index. A registration lock resumed for
