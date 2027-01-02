@@ -291,6 +291,32 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }
     }
 
+    @objc(documentActionFeeQuote:args:resolve:reject:)
+    public func documentActionFeeQuote(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject(args, "args")
+            let action = try given.string("action")
+            guard let feeAction = DocumentFeeAction(rawValue: action) else {
+                let names = DocumentFeeAction.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
+                throw DashSdkBridgeError("args.action must be one of \(names)")
+            }
+            return (
+                manager: try Self.manager(managerId),
+                contract: try given.bytes("serializedContract"),
+                type: try given.string("documentType"),
+                action: feeAction,
+                feeMultiplier: try DashSdkBatchMarshal.feeMultiplier(given.object("feeMultiplier").batchArgs))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            DashSdkContractsMarshal.actionFeeQuote(
+                try Self.sdk(input.manager).documentActionFeeQuote(
+                    serializedContract: input.contract, documentType: input.type,
+                    action: input.action, feeMultiplier: input.feeMultiplier))
+        }
+    }
+
     @objc(splitDataContractUpdateSource:resolve:reject:)
     public func splitDataContractUpdateSource(
         _ text: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -577,7 +603,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
     /// The arguments of `createDocument` and its `...WithWaitResult` sibling.
     private static func createDocumentInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
         -> (ids: (manager: String, wallet: Data), owner: Data, contract: Data, type: String, properties: String,
-            maxContestFund: UInt64?)
+            maxContestFund: UInt64?,
+            fee: DocumentActionFeeAgreement?)
     {
         let given = try DashSdkContractsObject(args, "args")
         return (
@@ -586,7 +613,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             contract: try given.id("contractId"),
             type: try given.string("documentType"),
             properties: try given.string("propertiesJson"),
-            maxContestFund: try given.optionalUInt64("maxContestFund"))
+            maxContestFund: try given.optionalUInt64("maxContestFund"),
+            fee: try DashSdkBatchMarshal.actionFeeAgreement(given.batchArgs))
     }
 
     @objc(createDocument:walletId:args:resolve:reject:)
@@ -603,7 +631,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).createDocument(
                 ownerIdentityId: input.owner, contractId: input.contract, documentType: input.type,
-                propertiesJSON: input.properties, signer: signer, maxContestFund: input.maxContestFund)
+                propertiesJSON: input.properties, signer: signer, maxContestFund: input.maxContestFund,
+                actionFeeAgreement: input.fee)
             return json
         }
     }
@@ -622,7 +651,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).createDocumentWithWaitResult(
                 ownerIdentityId: input.owner, contractId: input.contract, documentType: input.type,
-                propertiesJSON: input.properties, signer: signer, maxContestFund: input.maxContestFund)
+                propertiesJSON: input.properties, signer: signer, maxContestFund: input.maxContestFund,
+                actionFeeAgreement: input.fee)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: written.value.1, evidence: written.evidence)
         }
@@ -630,14 +660,16 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
 
     /// The arguments of `replaceDocument` and its `...WithWaitResult` sibling.
     private static func replaceDocumentInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
-        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data, properties: String)
+        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data, properties: String,
+            fee: DocumentActionFeeAgreement?)
     {
         let given = try DashSdkContractsObject(args, "args")
         return (
             ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
             ref: try DocumentRef(given),
             owner: try given.id("ownerIdentityId"),
-            properties: try given.string("propertiesJson"))
+            properties: try given.string("propertiesJson"),
+            fee: try DashSdkBatchMarshal.actionFeeAgreement(given.batchArgs))
     }
 
     @objc(replaceDocument:walletId:args:resolve:reject:)
@@ -654,7 +686,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).replaceDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer)
+                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer,
+                actionFeeAgreement: input.fee)
             return json
         }
     }
@@ -673,7 +706,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).replaceDocumentWithWaitResult(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer)
+                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer,
+                actionFeeAgreement: input.fee)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: written.value.1, evidence: written.evidence)
         }
@@ -681,13 +715,15 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
 
     /// The arguments of `deleteDocument` and its `...WithWaitResult` sibling.
     private static func deleteDocumentInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
-        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data)
+        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data,
+            fee: DocumentActionFeeAgreement?)
     {
         let given = try DashSdkContractsObject(args, "args")
         return (
             ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
             ref: try DocumentRef(given),
-            owner: try given.id("ownerIdentityId"))
+            owner: try given.id("ownerIdentityId"),
+            fee: try DashSdkBatchMarshal.actionFeeAgreement(given.batchArgs))
     }
 
     @objc(deleteDocument:walletId:args:resolve:reject:)
@@ -704,7 +740,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let id = try await DashSdkCalls.wallet(entry, input.ids.wallet).deleteDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, signer: signer)
+                documentId: input.ref.document, signer: signer,
+                actionFeeAgreement: input.fee)
             return DashSdkMarshal.hex(id)
         }
     }
@@ -723,7 +760,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).deleteDocumentWithWaitResult(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, signer: signer)
+                documentId: input.ref.document, signer: signer,
+                actionFeeAgreement: input.fee)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkMarshal.hex(written.value), evidence: written.evidence)
         }
@@ -740,7 +778,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
                 ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
                 ref: try DocumentRef(given),
                 owner: try given.id("ownerIdentityId"),
-                properties: try given.string("propertiesJson"))
+                properties: try given.string("propertiesJson"),
+                fee: try DashSdkBatchMarshal.actionFeeAgreement(given.batchArgs))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
@@ -748,7 +787,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let id = try await DashSdkCalls.wallet(entry, input.ids.wallet).deleteDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer)
+                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer,
+                actionFeeAgreement: input.fee)
             return DashSdkMarshal.hex(id)
         }
     }
@@ -807,14 +847,16 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
 
     /// The arguments of `transferDocument` and its `...WithWaitResult` sibling.
     private static func transferDocumentInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
-        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data, recipient: Data)
+        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data, recipient: Data,
+            fee: DocumentActionFeeAgreement?)
     {
         let given = try DashSdkContractsObject(args, "args")
         return (
             ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
             ref: try DocumentRef(given),
             owner: try given.id("ownerIdentityId"),
-            recipient: try given.id("recipientId"))
+            recipient: try given.id("recipientId"),
+            fee: try DashSdkBatchMarshal.actionFeeAgreement(given.batchArgs))
     }
 
     @objc(transferDocument:walletId:args:resolve:reject:)
@@ -831,7 +873,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).transferDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, recipientId: input.recipient, signer: signer)
+                documentId: input.ref.document, recipientId: input.recipient, signer: signer,
+                actionFeeAgreement: input.fee)
             return json
         }
     }
@@ -850,7 +893,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).transferDocumentWithWaitResult(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, recipientId: input.recipient, signer: signer)
+                documentId: input.ref.document, recipientId: input.recipient, signer: signer,
+                actionFeeAgreement: input.fee)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: written.value.1, evidence: written.evidence)
         }
@@ -858,14 +902,16 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
 
     /// The arguments of `setDocumentPrice` and its `...WithWaitResult` sibling.
     private static func setDocumentPriceInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
-        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data, price: UInt64)
+        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, owner: Data, price: UInt64,
+            fee: DocumentActionFeeAgreement?)
     {
         let given = try DashSdkContractsObject(args, "args")
         return (
             ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
             ref: try DocumentRef(given),
             owner: try given.id("ownerIdentityId"),
-            price: try given.uint64("price"))
+            price: try given.uint64("price"),
+            fee: try DashSdkBatchMarshal.actionFeeAgreement(given.batchArgs))
     }
 
     @objc(setDocumentPrice:walletId:args:resolve:reject:)
@@ -882,7 +928,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).setDocumentPrice(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, price: input.price, signer: signer)
+                documentId: input.ref.document, price: input.price, signer: signer,
+                actionFeeAgreement: input.fee)
             return json
         }
     }
@@ -901,7 +948,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).setDocumentPriceWithWaitResult(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, price: input.price, signer: signer)
+                documentId: input.ref.document, price: input.price, signer: signer,
+                actionFeeAgreement: input.fee)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: written.value.1, evidence: written.evidence)
         }
@@ -909,14 +957,16 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
 
     /// The arguments of `purchaseDocument` and its `...WithWaitResult` sibling.
     private static func purchaseDocumentInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
-        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, purchaser: Data, price: UInt64)
+        -> (ids: (manager: String, wallet: Data), ref: DocumentRef, purchaser: Data, price: UInt64,
+            fee: DocumentActionFeeAgreement?)
     {
         let given = try DashSdkContractsObject(args, "args")
         return (
             ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
             ref: try DocumentRef(given),
             purchaser: try given.id("purchaserId"),
-            price: try given.uint64("price"))
+            price: try given.uint64("price"),
+            fee: try DashSdkBatchMarshal.actionFeeAgreement(given.batchArgs))
     }
 
     @objc(purchaseDocument:walletId:args:resolve:reject:)
@@ -933,7 +983,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).purchaseDocument(
                 purchaserId: input.purchaser, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, price: input.price, signer: signer)
+                documentId: input.ref.document, price: input.price, signer: signer,
+                actionFeeAgreement: input.fee)
             return json
         }
     }
@@ -952,7 +1003,8 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
             defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).purchaseDocumentWithWaitResult(
                 purchaserId: input.purchaser, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, price: input.price, signer: signer)
+                documentId: input.ref.document, price: input.price, signer: signer,
+                actionFeeAgreement: input.fee)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: written.value.1, evidence: written.evidence)
         }

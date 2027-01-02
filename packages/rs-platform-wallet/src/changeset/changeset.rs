@@ -34,6 +34,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 
 use crate::changeset::merge::Merge;
+use crate::changeset::pending_broadcast::PendingBroadcast;
 use crate::changeset::platform_address_recipients::PlatformAddressRecipients;
 use crate::wallet::identity::state::managed_identity::{
     BlockTime, DpnsNameInfo, IdentityStatus, ManagedIdentity,
@@ -82,6 +83,12 @@ pub struct CoreChangeSet {
     /// the newest record of a transaction decides.
     #[cfg_attr(feature = "serde", serde(default))]
     pub records_lacking_inputs: BTreeSet<Txid>,
+
+    /// When the wallet first had a transaction of [`Self::records`] that it records only now, in
+    /// Unix seconds, `0` for no time: a load records a payment an earlier process stored. Without
+    /// an entry the host takes the time of the write for a transaction that is not in a block.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub first_seen: BTreeMap<Txid, u64>,
 
     /// UTXOs to remove — outpoints that records in this batch spent.
     pub spent_utxos: Vec<Utxo>,
@@ -167,6 +174,14 @@ pub struct CoreChangeSet {
     /// `true` locks the outpoint, `false` unlocks it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub outpoint_locks: BTreeMap<OutPoint, bool>,
+
+    /// Changes to the signed transactions stored before they are sent: `Some` stores the row,
+    /// `None` deletes it, if there is one. On merge the later change of a transaction wins.
+    ///
+    /// A record or a sweep of such a transaction carries the deletion of its row with it, so a
+    /// store that applies a changeset as one unit never holds both and never neither.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub pending_broadcasts: BTreeMap<Txid, Option<PendingBroadcast>>,
 
     /// This wallet's balance in each account that holds its own coins, for the store's account
     /// rows. Computed by the rule the live per-account read uses ([`own_account_balances`]), so a
@@ -468,6 +483,32 @@ impl CoreChangeSet {
             .filter(|record| !self.records_lacking_inputs.contains(&record.txid))
             .filter_map(record_accounting)
     }
+
+    /// Whether it stores or deletes payments ([`Self::pending_broadcasts`]) and changes nothing
+    /// else.
+    pub fn has_only_pending_broadcasts(&self) -> bool {
+        !self.pending_broadcasts.is_empty() && self.is_empty_but_for_pending_broadcasts()
+    }
+
+    fn is_empty_but_for_pending_broadcasts(&self) -> bool {
+        self.records.is_empty()
+            && self.account_records.is_empty()
+            && self.records_lacking_inputs.is_empty()
+            && self.first_seen.is_empty()
+            && self.sweeps.is_empty()
+            && self.spent_utxos.is_empty()
+            && self.new_utxos.is_empty()
+            && self.instant_locks_for_non_final_records.is_empty()
+            && self.last_processed_height.is_none()
+            && self.synced_height.is_none()
+            && self.addresses_derived.is_empty()
+            && self.addresses_marked_used.is_empty()
+            && self.account_highest_used.is_empty()
+            && self.last_applied_chain_lock.is_none()
+            && self.utxo_credit_verdicts.is_empty()
+            && self.outpoint_locks.is_empty()
+            && self.account_balances.is_empty()
+    }
 }
 
 impl Merge for CoreChangeSet {
@@ -610,26 +651,15 @@ impl Merge for CoreChangeSet {
 
         self.outpoint_locks.extend(other.outpoint_locks);
 
+        self.pending_broadcasts.extend(other.pending_broadcasts);
+
+        self.first_seen.extend(other.first_seen);
+
         self.account_balances.extend(other.account_balances);
     }
 
     fn is_empty(&self) -> bool {
-        self.records.is_empty()
-            && self.account_records.is_empty()
-            && self.records_lacking_inputs.is_empty()
-            && self.sweeps.is_empty()
-            && self.spent_utxos.is_empty()
-            && self.new_utxos.is_empty()
-            && self.instant_locks_for_non_final_records.is_empty()
-            && self.last_processed_height.is_none()
-            && self.synced_height.is_none()
-            && self.addresses_derived.is_empty()
-            && self.addresses_marked_used.is_empty()
-            && self.account_highest_used.is_empty()
-            && self.last_applied_chain_lock.is_none()
-            && self.utxo_credit_verdicts.is_empty()
-            && self.outpoint_locks.is_empty()
-            && self.account_balances.is_empty()
+        self.pending_broadcasts.is_empty() && self.is_empty_but_for_pending_broadcasts()
     }
 }
 

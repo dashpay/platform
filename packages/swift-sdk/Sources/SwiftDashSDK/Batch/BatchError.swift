@@ -66,9 +66,10 @@ public struct BatchIntent: Sendable, Equatable {
         /// A block holds the attempt `attemptId`, with the result `receipt`
         /// proves: code 0 executed, any other code a paid refusal.
         case included(attemptId: Data, receipt: VerifiedTransactionReceipt)
-        /// The batch's first nonce is proved consumed, so no attempt can be
-        /// included any more. Which transition consumed it, this batch or
-        /// another one of the signer, is not proved: whether the batch
+        /// The batch's first nonce on at least one of its contracts is proved
+        /// consumed, so no attempt can be included any more. On which
+        /// contract is not said, and which transition consumed it, this batch
+        /// or another one of the signer, is not proved: whether the batch
         /// executed before is unknown.
         case firstNonceConsumed
         /// A state this SDK version does not model.

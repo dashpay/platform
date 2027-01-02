@@ -264,24 +264,95 @@ final class IdentityKeyContractBoundsTests: XCTestCase {
         XCTAssertEqual(row.contractBoundsKind, 0)
     }
 
-    /// The DPP-layer `ContractBounds` has no group variant and a group
-    /// id is not a contract id, so a kind 3 row reports no bounds
-    /// there rather than claiming a whole-contract bound.
-    func testGroupBoundRowProjectsNoDPPContractBounds() throws {
-        let row = PersistentPublicKey(
-            keyId: 1,
+    private func key(boundTo bounds: ContractBounds?) -> IdentityPublicKey {
+        IdentityPublicKey(
+            id: 1,
             purpose: .authentication,
             securityLevel: .high,
+            contractBounds: bounds,
             keyType: .ecdsaSecp256k1,
-            publicKeyData: publicKeyData,
-            contractBounds: [boundId],
-            contractBoundsKind: 3,
-            identityId: identityId.toBase58String())
-        XCTAssertNil(try XCTUnwrap(row.toIdentityPublicKey()).contractBounds)
+            readOnly: false,
+            data: publicKeyData)
+    }
 
-        row.contractBoundsKind = 1
-        let projected = try XCTUnwrap(row.toIdentityPublicKey()).contractBounds
-        XCTAssertEqual(projected, ContractBounds.singleContract(id: boundId))
+    /// Every bound an `IdentityPublicKey` can carry survives the SwiftData
+    /// row, read back from the store: a group bound stays a group bound and
+    /// never turns into a whole-contract one or into none.
+    func testEveryBoundRoundTripsThroughTheStoredRow() throws {
+        let cases: [(bounds: ContractBounds?, kind: Int)] = [
+            (nil, 0),
+            (.singleContract(id: boundId), 1),
+            (.singleContractDocumentType(id: boundId, documentTypeName: "contactRequest"), 2),
+            (.contractGroup(id: boundId), 3)
+        ]
+        for (bounds, kind) in cases {
+            let container = try DashModelContainer.createInMemory()
+            let original = key(boundTo: bounds)
+            let writer = ModelContext(container)
+            writer.insert(try XCTUnwrap(
+                PersistentPublicKey.from(original, identityId: identityId.toBase58String())))
+            try writer.save()
+
+            let row = try XCTUnwrap(
+                try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>()).first)
+            XCTAssertEqual(row.contractBoundsKind, kind)
+            XCTAssertEqual(row.contractBounds, kind == 0 ? nil : [boundId])
+            XCTAssertEqual(row.toIdentityPublicKey(), original)
+        }
+    }
+
+    /// A group id that is not 32 bytes, and a kind this build does not know,
+    /// report no bounds; the rest of the key is still readable.
+    func testUnusableGroupRowsProjectNoBounds() throws {
+        func row(id: Data, kind: Int) -> PersistentPublicKey {
+            PersistentPublicKey(
+                keyId: 1,
+                purpose: .authentication,
+                securityLevel: .high,
+                keyType: .ecdsaSecp256k1,
+                publicKeyData: publicKeyData,
+                contractBounds: [id],
+                contractBoundsKind: kind,
+                identityId: identityId.toBase58String())
+        }
+        for count in [0, 31, 33] {
+            let unusable = row(id: Data(repeating: 0x6B, count: count), kind: 3)
+            XCTAssertEqual(unusable.toIdentityPublicKey(), key(boundTo: nil))
+        }
+        XCTAssertEqual(row(id: boundId, kind: 4).toIdentityPublicKey(), key(boundTo: nil))
+    }
+
+    /// The names the `Codable` form uses are this type's own. The two older
+    /// ones may not change: a consumer may hold text written with them.
+    func testCodableFormOfEveryBound() throws {
+        let id = boundId.base64EncodedString()
+        let cases: [(bounds: ContractBounds, json: [String: String])] = [
+            (.singleContract(id: boundId), ["type": "singleContract", "id": id]),
+            (
+                .singleContractDocumentType(id: boundId, documentTypeName: "note"),
+                ["type": "singleContractDocumentType", "id": id, "documentType": "note"]
+            ),
+            (.contractGroup(id: boundId), ["type": "contractGroup", "id": id])
+        ]
+        for (bounds, json) in cases {
+            let encoded = try JSONEncoder().encode(bounds)
+            XCTAssertEqual(
+                try JSONSerialization.jsonObject(with: encoded) as? [String: String], json)
+            let written = try JSONSerialization.data(withJSONObject: json)
+            XCTAssertEqual(try JSONDecoder().decode(ContractBounds.self, from: written), bounds)
+        }
+    }
+
+    /// A group id is never handed out as a contract id.
+    func testContractIdIsAbsentForAGroupBound() {
+        XCTAssertEqual(ContractBounds.singleContract(id: boundId).contractId, boundId)
+        XCTAssertEqual(
+            ContractBounds.singleContractDocumentType(id: boundId, documentTypeName: "note").contractId,
+            boundId)
+        XCTAssertNil(ContractBounds.contractGroup(id: boundId).contractId)
+        XCTAssertEqual(
+            ContractBounds.contractGroup(id: boundId).description,
+            "Limited to contract group: \(boundId.toBase58String())")
     }
 
     // MARK: - FFI marshalling

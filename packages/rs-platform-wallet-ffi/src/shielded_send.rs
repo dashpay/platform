@@ -2872,8 +2872,8 @@ unsafe fn shield_preflight(
 ///   again shields again.
 /// - `ErrorPendingOperationStore` (103): the operation could not be recorded,
 ///   so nothing was sent.
-/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
-///   message that says to check the balance: an earlier shield from this
+/// - `ErrorEarlierOperationUnattributed` (134), with a message that says to
+///   check the balance: an earlier shield from this
 ///   payment account was closed by this call with nothing to show whether it
 ///   executed. Nothing was signed. The refusal is made once; calling again
 ///   shields.
@@ -3554,8 +3554,8 @@ unsafe fn shielded_shield_inner(
 ///   shields again.
 /// - `ErrorPendingOperationStore` (103): the operation could not be recorded,
 ///   so nothing was sent.
-/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
-///   message that says to check the balance: an earlier shield from this
+/// - `ErrorEarlierOperationUnattributed` (134), with a message that says to
+///   check the balance: an earlier shield from this
 ///   identity was closed by this call with nothing to show whether it
 ///   executed. Nothing was signed. The refusal is made once; calling again
 ///   shields.
@@ -9615,7 +9615,7 @@ mod tests {
             ),
             (
                 PlatformWalletError::EarlierOperationUnattributed { operation },
-                99,
+                134,
             ),
         ];
         for (error, code) in cases {

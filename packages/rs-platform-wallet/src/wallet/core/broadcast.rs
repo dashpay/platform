@@ -15,7 +15,7 @@ pub(crate) enum GuardedDispatch {
     /// The reservation aged past the bound, or the wallet was registered again under its id
     /// since the reservation was made; nothing was sent.
     Stale,
-    /// The outcome of [`CoreWallet::send`].
+    /// The outcome of [`CoreWallet::send_stored`].
     Sent(Result<dashcore::Txid, BroadcastError>),
 }
 
@@ -42,7 +42,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             info.as_ref()
                 .map(|info| info.generation.pin_in_broadcast(transaction))
         };
-        let outcome = self.send(transaction).await;
+        let outcome = self.send_stored(transaction).await;
         if let Some(pin) = in_broadcast_pin {
             if outcome.as_ref().is_err_and(BroadcastError::frees_inputs) {
                 pin.settle_released();

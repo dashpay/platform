@@ -366,6 +366,10 @@ pub struct TransactionRecordFFI {
     pub fee: u64,
     pub has_fee: bool,
     pub label: *mut c_char,
+    /// Unix seconds. The time of the block for a transaction in one. Otherwise
+    /// the time the wallet first had it, or `0` if that is now: the host then
+    /// takes the time of the write, and keeps the one it has for a row that is
+    /// there already.
     pub first_seen: u64,
     /// Outpoints of every input in this transaction, in input index
     /// order. Always populated from `tx.input.iter()` directly so the
@@ -781,8 +785,10 @@ impl WalletChangeSetFFI {
 
             // Transaction rows for this account (wallet-level,
             // folded — see the bucketing comment above).
-            let transactions: Vec<TransactionRecordFFI> =
-                tx_rows.into_iter().map(tx_record_to_ffi).collect();
+            let transactions: Vec<TransactionRecordFFI> = tx_rows
+                .into_iter()
+                .map(|record| tx_record_to_ffi(record, cs.first_seen.get(&record.txid).copied()))
+                .collect();
 
             let utxos_added_count = utxos_added.len();
             let utxos_spent_count = utxos_spent.len();
@@ -1722,6 +1728,7 @@ impl From<&WalletAccounting> for TransactionAccountingFFI {
 
 fn tx_record_to_ffi(
     tr: &key_wallet::managed_account::transaction_record::TransactionRecord,
+    first_seen: Option<u64>,
 ) -> TransactionRecordFFI {
     use key_wallet::transaction_checking::TransactionContext;
     use std::ffi::CString;
@@ -1834,11 +1841,14 @@ fn tx_record_to_ffi(
         // the event-bus refactor — there's no equivalent timestamp on
         // the new type. The Swift persister still indexes by it, so we
         // surface the block timestamp when the record is confirmed
-        // (a usable proxy for "first seen" in the in-block case) and 0
-        // for mempool / instant-send records, which the Swift side can
-        // refresh from `Date.now()` on insert if it needs a real
-        // observation timestamp.
-        first_seen: blk_ts as u64,
+        // (a usable proxy for "first seen" in the in-block case). For
+        // mempool / instant-send records it is the time the changeset
+        // carries, or 0, which the Swift side can refresh from
+        // `Date.now()` on insert if it needs a real observation timestamp.
+        first_seen: match blk_ts {
+            0 => first_seen.unwrap_or(0),
+            mined_at => u64::from(mined_at),
+        },
         input_outpoints,
         input_outpoints_count,
         provider_service_address,
@@ -2425,6 +2435,48 @@ mod tests {
         assert!(!change.is_confirmed);
         assert_eq!(change.height, 0);
         unsafe { free_wallet_changeset_ffi(&ffi) };
+    }
+
+    /// The age of a payment a load records goes on from the time its stored row had.
+    #[test]
+    fn should_give_an_unmined_record_the_time_the_changeset_has_for_it() {
+        use key_wallet::managed_account::transaction_record::{
+            TransactionDirection, TransactionRecord,
+        };
+        use key_wallet::transaction_checking::transaction_router::TransactionType;
+        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+        let bip44 = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let SendWithChange { tx, .. } = send_with_change();
+        let block = BlockInfo::new(7, dashcore::BlockHash::all_zeros(), 2_000);
+        for (context, known, expected) in [
+            (TransactionContext::Mempool, Some(1_000), 1_000),
+            (TransactionContext::Mempool, None, 0),
+            (TransactionContext::InBlock(block), Some(1_000), 2_000),
+        ] {
+            let record = TransactionRecord::new(
+                tx.clone(),
+                bip44,
+                context,
+                TransactionType::Standard,
+                TransactionDirection::Outgoing,
+                vec![],
+                vec![],
+                0,
+            );
+            let cs = CoreChangeSet {
+                first_seen: known.map(|time| (tx.txid(), time)).into_iter().collect(),
+                records: vec![record],
+                ..CoreChangeSet::default()
+            };
+            let ffi = WalletChangeSetFFI::from_changeset(&cs);
+            let row = unsafe { &*(*ffi.accounts).transactions };
+            assert_eq!(row.first_seen, expected);
+            unsafe { free_wallet_changeset_ffi(&ffi) };
+        }
     }
 
     /// The exact shape behind the provider-restoration P1: a ProReg-like

@@ -120,9 +120,9 @@ const ADDRESS_TOP_UP_PANIC_GUIDANCE: &str = "The top-up may have been signed and
 /// shows after 24 hours whether this top-up used them, it is closed with the
 /// outcome unknown and the hold ends. So check the identity's balance before
 /// paying again. When it is a second top-up of this identity that ends that
-/// wait, that top-up is refused once, before it is signed: `ErrorUnknown`
-/// (99), classed as not sent and not retryable, with a message that says
-/// the earlier top-up may have executed and to check the balance. The same
+/// wait, that top-up is refused once, before it is signed:
+/// `ErrorEarlierOperationUnattributed` (134), with a message that says the
+/// earlier top-up may have executed and to check the balance. The same
 /// top-up asked again goes ahead. The record lasts only as long as the
 /// manager unless the manager was given a pending operation store that
 /// keeps it.
@@ -522,9 +522,9 @@ unsafe fn funding_rows(
 ///
 /// `amount_duffs` must be at least Platform's top-up minimum, the largest
 /// across the protocol versions this build supports
-/// ([`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs),
-/// 50_500 duffs today); the wallet rejects a smaller amount with
-/// `ErrorInvalidParameter` before any lock is built.
+/// ([`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs)),
+/// with room for the SDK's retries; the wallet rejects a smaller amount with
+/// `ErrorInvalidParameter`, which names the minimum, before any lock is built.
 ///
 /// Refused with `ErrorUnfinishedAssetLocks` (132) while an unfinished lock of
 /// the wallet pays this identity, before anything is built: that top-up may
@@ -533,6 +533,11 @@ unsafe fn funding_rows(
 /// or, after the user agreed to a warning that names those locks, pass each to
 /// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`] and call
 /// again: a new payment.
+///
+/// Refused once with `ErrorAssetLockAlreadyConsumed` (24, `NotSent`) when that
+/// check finds that Platform has used an earlier lock that paid this identity:
+/// the user may be repeating a top-up that went through. The identity's balance
+/// is read again first. Show the message; the same call made again goes ahead.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
@@ -700,8 +705,8 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 ///
 /// Errors before anything is built: `ErrorInvalidParameter` for an amount
 /// below [`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs)
-/// (the largest top-up minimum across the supported protocol versions, 50_500
-/// duffs today), `ErrorIdentityNotFound` (7) for an identity
+/// (the largest top-up minimum across the supported protocol versions, with
+/// room for the SDK's retries; the message names it), `ErrorIdentityNotFound` (7) for an identity
 /// Platform does not know, and a persistence error when the host's persister
 /// does not declare `ASSET_LOCK_IDENTITY_RECIPIENTS` with `ATOMIC_CHANGESETS` and
 /// `ASSET_LOCK_FUNDING_INDICES`, and
@@ -716,6 +721,11 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 /// user agreed to a warning that names those locks, pass each to
 /// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`]. A new call
 /// then pays the identity a second time when the earlier top-up executes too.
+///
+/// `ErrorAssetLockAlreadyConsumed` (24) with an outpoint that is all zero is
+/// made once: that check found an earlier lock for this identity used, so the
+/// top-up it was built for has most likely gone through. A new call goes ahead
+/// and pays again.
 ///
 /// `out_asset_lock_outpoint` receives the outpoint of the lock this call
 /// built, on success and on failure alike (a panic included), and is all zero

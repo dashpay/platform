@@ -9,11 +9,13 @@
  */
 
 import {
+  allByTestId,
   inputValue,
   open,
   output,
   press,
   renderApp,
+  settle,
   shownTestIds,
   text,
   type,
@@ -196,6 +198,123 @@ describe('contract screens', () => {
       'domain',
     );
     expect(shownTestIds().has('document-type-properties-row-1')).toBe(true);
+  });
+
+  test('should create a document agreeing to the fee it was quoted, and to none before', async () => {
+    const agreement = {
+      owner: '10000000',
+      moderators: '100000000',
+      feeMultiplier: { knownPermille: '1500', increaseTolerancePercent: 20 },
+    };
+    nativeModule.documentActionFeeQuote.mockResolvedValueOnce({
+      chargedOwner: '15000000',
+      chargedModerators: '150000000',
+      agreement,
+    });
+    await open('contracts-document-create');
+    await type('contracts-document-create-contractId-input', 'cc'.repeat(32));
+    await type('contracts-document-create-documentType-input', 'post');
+    await type(
+      'checkDocumentPropertyConstraints-serializedContract-input',
+      '00ff',
+    );
+    await press('createDocument-button');
+    await type('documentActionFeeQuote-knownPermille-input', '1500');
+    await press('documentActionFeeQuote-button');
+    await press('createDocument-button');
+
+    const { documentActionFeeQuote, createDocument } = nativeCalls();
+    expect(documentActionFeeQuote).toStrictEqual([
+      [
+        'm',
+        {
+          serializedContract: '00ff',
+          documentType: 'post',
+          action: 'create',
+          feeMultiplier: {
+            knownPermille: '1500',
+            increaseTolerancePercent: 20,
+          },
+        },
+      ],
+    ]);
+    const sent = createDocument.map(
+      args => (args as unknown[])[2] as Record<string, unknown>,
+    );
+    expect(sent[0]).not.toHaveProperty('actionFeeAgreement');
+    expect(sent[1].actionFeeAgreement).toStrictEqual(agreement);
+  });
+
+  test('should agree to nothing once the quoted terms change, a late quote included', async () => {
+    const quote = {
+      chargedOwner: '1',
+      chargedModerators: '0',
+      agreement: { owner: '1', moderators: '0', feeMultiplier: null },
+    };
+    const agreement = 'contracts-document-create-actionFeeAgreement-input';
+    await open('contracts-document-create');
+    for (const field of [
+      'contracts-document-create-contractId-input',
+      'contracts-document-create-documentType-input',
+      'checkDocumentPropertyConstraints-serializedContract-input',
+      'documentActionFeeQuote-action-input',
+      'documentActionFeeQuote-knownPermille-input',
+      'documentActionFeeQuote-tolerance-input',
+    ]) {
+      nativeModule.documentActionFeeQuote.mockResolvedValueOnce(quote);
+      await press('documentActionFeeQuote-button');
+      expect(inputValue(agreement)).toBe(JSON.stringify(quote.agreement));
+      await type(field, '7');
+      expect(inputValue(agreement)).toBe('');
+    }
+
+    const tolerance = 'documentActionFeeQuote-tolerance-input';
+    const pendingQuote = async () => {
+      let answer: (value: typeof quote) => void = () => {};
+      nativeModule.documentActionFeeQuote.mockReturnValueOnce(
+        new Promise(resolve => {
+          answer = resolve;
+        }),
+      );
+      await press('documentActionFeeQuote-button');
+      return () => answer(quote);
+    };
+    const answerAfterTheEdit = await pendingQuote();
+    await type(tolerance, '0');
+    await settle(answerAfterTheEdit);
+    expect(inputValue(agreement)).toBe('');
+
+    // Settled before the edit renders, when only the epoch tells them apart.
+    const answerWithTheEdit = await pendingQuote();
+    const field = allByTestId(tolerance).find(node => node.props.onChangeText);
+    await settle(async () => {
+      field?.props.onChangeText('1');
+      answerWithTheEdit();
+    });
+    expect(inputValue(tolerance)).toBe('1');
+    expect(inputValue(agreement)).toBe('');
+
+    await press('createDocument-button');
+    expect(nativeCalls().createDocument[0]).not.toHaveProperty(
+      '2.actionFeeAgreement',
+    );
+  });
+
+  test('should hand the document writes the agreement as typed', async () => {
+    await open('contracts-document-actions');
+    await type(
+      'contracts-document-actions-actionFeeAgreement-input',
+      '{"owner":"1","moderators":"0","feeMultiplier":null}',
+    );
+    await press('deleteDocument-button');
+    await press('eraseDocument-button');
+    const { deleteDocument, eraseDocument } = nativeCalls();
+    expect(deleteDocument[0]).toHaveProperty('2.actionFeeAgreement', {
+      owner: '1',
+      moderators: '0',
+      feeMultiplier: null,
+    });
+    expect(eraseDocument[0]).not.toHaveProperty('2.actionFeeAgreement');
   });
 
   test('should create a private entry with its evidence from the same fields', async () => {

@@ -21,6 +21,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::outbox::Outbox;
 use crate::wallet::ledger::{WalletLedger, WalletRead, WalletWrite};
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// Core wallet providing UTXO, balance, and address functionality.
@@ -38,6 +39,9 @@ pub struct CoreWallet<B: TransactionBroadcaster + ?Sized> {
     /// Cancelled once the manager that built this wallet is shut down. A token of its own, which
     /// nothing cancels, until the manager hands the wallet its own ([`Self::with_closing`]).
     closing: CancellationToken,
+    /// Where a transaction is stored before it is sent. `None` until the wallet is given one
+    /// ([`Self::with_persister`]): nothing is stored then.
+    persister: Option<WalletPersister>,
 }
 
 enum AddressBranch {
@@ -72,6 +76,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             ledger,
             outbox: Arc::new(Outbox::in_memory()),
             closing: CancellationToken::new(),
+            persister: None,
         }
     }
 
@@ -91,6 +96,17 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub(crate) fn with_closing(mut self, closing: CancellationToken) -> Self {
         self.closing = closing;
         self
+    }
+
+    /// Stores every payment of this wallet through `persister` before sending it, if its backend
+    /// can ([`CoreWallet::send_stored`]).
+    pub(crate) fn with_persister(mut self, persister: WalletPersister) -> Self {
+        self.persister = Some(persister);
+        self
+    }
+
+    pub(super) fn persister(&self) -> Option<&WalletPersister> {
+        self.persister.as_ref()
     }
 
     /// Cancelled once the manager that built this wallet is shut down, see
@@ -356,6 +372,7 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for CoreWallet<B> {
             ledger: Arc::clone(&self.ledger),
             outbox: Arc::clone(&self.outbox),
             closing: self.closing.clone(),
+            persister: self.persister.clone(),
         }
     }
 }

@@ -2,6 +2,7 @@ package org.dashfoundation.example.services.tokens
 
 import org.dashfoundation.dashsdk.persistence.tokens.ChangeControlRules
 import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
+import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -164,6 +165,7 @@ class GroupActionRuleEvaluatorTest {
             emptyList<Int>(),
             GroupActionRuleEvaluator.relevantGroupPositions(
                 token(manualMintingRules = rules("ContractOwner")),
+                null,
             ),
         )
     }
@@ -177,7 +179,7 @@ class GroupActionRuleEvaluatorTest {
             emergencyActionRules = rules("Group:1"),
             mainControlGroupPosition = 9,
         )
-        assertEquals(listOf(2, 9, 1), GroupActionRuleEvaluator.relevantGroupPositions(t))
+        assertEquals(listOf(2, 9, 1), GroupActionRuleEvaluator.relevantGroupPositions(t, null))
     }
 
     @Test
@@ -190,8 +192,44 @@ class GroupActionRuleEvaluatorTest {
             listOf(6),
             GroupActionRuleEvaluator.relevantGroupPositions(
                 token(distributionChangeRules = bundle),
+                null,
             ),
         )
+    }
+
+    @Test
+    fun `should find the groups of every configuration rule and of who may change a rule`() {
+        val bundle = TokenDistributionChangeRules(
+            newTokensDestinationIdentityRules = ChangeControlRules(authorizedToMakeChange = "Group:3"),
+            mintingAllowChoosingDestinationRules = ChangeControlRules(authorizedToMakeChange = "Group:4"),
+            perpetualDistributionRules = ChangeControlRules(authorizedToMakeChange = "Group:5"),
+        ).toJson()
+        val t = token(distributionChangeRules = bundle).copy(
+            conventionsChangeRules = rules("Group:1"),
+            tradeModeChangeRules = ChangeControlRules(
+                authorizedToMakeChange = "Group:2", adminActionTakers = "Group:6",
+            ).toJson(),
+            mainControlGroupCanBeModified = "Group:7",
+        )
+        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7), GroupActionRuleEvaluator.relevantGroupPositions(t, null))
+    }
+
+    @Test
+    fun `should find a group that only the minimum pool notes rule names`() {
+        val contract = DataContractEntity(
+            id = ByteArray(32),
+            name = "Test",
+            networkRaw = 1,
+            serializedContract = """
+                {"tokens":{"0":{"minimumPoolNotesForOutgoingChangeRules":{
+                    "authorizedToMakeChange":{"${'$'}type":"group","position":4},
+                    "adminActionTakers":{"${'$'}type":"group","position":5}}},"1":{}}}
+            """.trimIndent().toByteArray(),
+        )
+        val rules = GroupActionRuleEvaluator.minimumPoolNotesRules(contract, 0)
+        assertEquals(listOf(4, 5), GroupActionRuleEvaluator.relevantGroupPositions(token(), rules))
+        assertNull(GroupActionRuleEvaluator.minimumPoolNotesRules(contract, 1))
+        assertNull(GroupActionRuleEvaluator.minimumPoolNotesRules(null, 0))
     }
 
     @Test
@@ -200,6 +238,7 @@ class GroupActionRuleEvaluatorTest {
             listOf(11),
             GroupActionRuleEvaluator.relevantGroupPositions(
                 token(maxSupplyChangeRules = rules("Group:11")),
+                null,
             ),
         )
     }

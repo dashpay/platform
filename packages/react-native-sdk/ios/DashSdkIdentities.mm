@@ -98,6 +98,21 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl trackedAssetLocks:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
+- (void)unfinishedAssetLocks:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl unfinishedAssetLocks:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)refreshUnfinishedAssetLocks:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl refreshUnfinishedAssetLocks:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)acknowledgeUnfinishedAssetLock:(NSString *)managerId walletId:(NSString *)walletId outPoint:(NSDictionary *)outPoint resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl acknowledgeUnfinishedAssetLock:managerId walletId:walletId outPoint:outPoint resolve:resolve reject:reject];
+}
+
 - (void)resumeIdentityWithAssetLock:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl resumeIdentityWithAssetLock:managerId walletId:walletId args:args resolve:resolve reject:reject];

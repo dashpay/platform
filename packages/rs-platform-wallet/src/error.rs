@@ -539,6 +539,25 @@ pub enum PlatformWalletError {
         top_up_to_resume: Option<dashcore::OutPoint>,
     },
 
+    /// A new identity registration or top-up was refused because the check before it found earlier
+    /// asset locks of this wallet for the same purpose used on Platform, which the wallet had not
+    /// known. The payment they were built for has most likely gone through, and the user may be
+    /// repeating it without knowing. Nothing was built, signed or sent. A lock the wallet
+    /// knows only from the chain is not told of: it is a past payment of a restored wallet, or one
+    /// of another device.
+    ///
+    /// What the earlier payment did is in the wallet by now where it could be read: the identity a
+    /// registration created, the balance of the identity a top-up pays. The refusal is made once:
+    /// the locks are recorded as used, so the same payment asked for again is a new one and goes
+    /// ahead.
+    #[error(
+        "Platform has used asset locks {} of an earlier payment of the same kind, so that payment \
+         has most likely gone through. Nothing was sent now. Check the identity and its balance, \
+         then pay again if it is still needed",
+        joined(.out_points)
+    )]
+    EarlierAssetLocksUsed { out_points: Vec<dashcore::OutPoint> },
+
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
     #[error(
@@ -1362,12 +1381,15 @@ pub enum PlatformWalletError {
     /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
     /// leaves it. A lock with its proof is never refused for its amount.
     ///
+    /// The catch-up of an interrupted lock withholds the relay too, and returns no error: a host
+    /// reads [`AssetLockStuckReason::BelowMinimum`](crate::AssetLockStuckReason::BelowMinimum).
+    ///
     /// A new DashPay invitation voucher below `IdentityWallet::invitation_minimum_duffs_now` is
     /// refused the same way, before it is funded (`IdentityWallet::create_invitation`): a claim
     /// pays the registration from the voucher alone.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
-         lock of {funding_duffs} duffs was refused, and nothing was sent"
+         lock of {funding_duffs} duffs was refused, and this call did not relay it"
     )]
     IdentityFundingBelowMinimum {
         funding_duffs: u64,

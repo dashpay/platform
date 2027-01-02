@@ -56,20 +56,27 @@ import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolSpendKind
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenSpendPreview
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
+import org.dashfoundation.dashsdk.wallet.shieldedTokenBurnFromPoolFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenTransferFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenUnshieldFromIdentity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.tokens.SegmentedChoice
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
 // Spending a wallet's notes in a token's shielded pool: Send (type 26, SH-26)
-// and Unshield to an identity (type 27, SH-27). Port of
-// `ShieldedTokenSendSheet`, `ShieldedTokenUnshieldSheet`,
+// and Unshield to an identity (type 27, SH-27), either with the fee paid by an
+// identity instead (SH-41), and Burn, which an identity always pays (SH-41).
+// Port of `ShieldedTokenSendSheet`, `ShieldedTokenUnshieldSheet`,
+// `ShieldedTokenBurnSheet`, `ShieldedTokenFeePayerSection`,
 // `ShieldedTokenSpendFeeLine`, `ShieldedTokenAmountFeedback` and
 // `ShieldedTokenSpendSourceSection` in
 // `packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Core/Views/ShieldedTokenPoolsView.swift`;
@@ -103,6 +110,25 @@ class ShieldedTokenSpendViewModel : ViewModel() {
     /** The amount as typed, in the token's smallest unit. */
     var amountText by mutableStateOf("")
 
+    /** Who pays the fee of a transfer or an unshield. */
+    internal var feePayer by mutableStateOf(ShieldedTokenFeePayer.CreditPool)
+        private set
+
+    /** The identity chosen to pay the fee or to burn (Base58); null until one is chosen. */
+    var identityIdBase58 by mutableStateOf<String?>(null)
+        private set
+
+    /** A refusal is about the payer it was given: it must not stay beside another one. */
+    internal fun chooseFeePayer(payer: ShieldedTokenFeePayer) {
+        feePayer = payer
+        error = null
+    }
+
+    fun chooseIdentity(idBase58: String) {
+        identityIdBase58 = idBase58
+        error = null
+    }
+
     var isSubmitting by mutableStateOf(false)
         private set
 
@@ -115,17 +141,17 @@ class ShieldedTokenSpendViewModel : ViewModel() {
         private set
 
     /** Run [spend] once; ignored while one runs or after one was sent. */
-    internal fun submit(kind: ShieldedTokenPoolSpendKind, spend: suspend () -> Unit) {
+    internal fun submit(noun: String, spend: suspend () -> Unit) {
         if (isSubmitting || result != null) return
         isSubmitting = true
         error = null
         viewModelScope.launch {
             try {
-                result = shieldedTokenSpendResult(kind, spend)
+                result = shieldedTokenSpendResult(noun, spend)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: e.toString()
+                error = errorMessageWithCode(e) ?: e.toString()
             } finally {
                 isSubmitting = false
             }
@@ -167,19 +193,39 @@ fun ShieldedTokenSendScreen(
         }
     }
 
+    val identities = rememberSpendingIdentities(walletIdHex)
+    val payer = spendingIdentity(identities, viewModel.identityIdBase58)
+    val identityPays = viewModel.feePayer == ShieldedTokenFeePayer.Identity
+
     ShieldedTokenSpendForm(
         viewModel = viewModel,
         walletIdHex = walletIdHex,
         tokenIdHex = tokenIdHex,
         account = account,
         navController = navController,
-        kind = ShieldedTokenPoolSpendKind.ShieldedTransfer,
+        noun = ShieldedTokenPoolSpendKind.ShieldedTransfer.noun,
+        // An identity-paid transfer has no quote: Platform meters its fee.
+        feeKind = ShieldedTokenPoolSpendKind.ShieldedTransfer.takeIf { !identityPays },
         idPrefix = "shieldedTokenSend",
         title = "Send Shielded Tokens",
         submitLabel = "Send",
-        recipientReady = recipientRaw != null,
+        inputsReady = recipientRaw != null && (!identityPays || payer != null),
         amountFooter = "A whole number of the token's smallest unit, sent exactly as typed.",
-        submitFooter = "The fee is paid from this account's shielded credit balance.",
+        submitFooter = if (identityPays) {
+            "The fee is paid from the chosen identity's credits. This transfer is not listed in Shielded Activity."
+        } else {
+            "The fee is paid from this account's shielded credit balance."
+        },
+        feePayerSection = { enabled ->
+            FeePayerSection(
+                viewModel, identities, payer, enabled,
+                idPrefix = "shieldedTokenSend",
+                identityPickerTag = "shieldedTokenSend.identityPicker",
+                identityNote = "The identity signs the transfer and pays its fee in credits. Platform meters " +
+                    "that fee, so there is no quote; the transfer is refused before proving when the identity " +
+                    "is short of credits.",
+            )
+        },
         recipientSection = { enabled ->
             FormSection(title = "Recipient") {
                 OutlinedTextField(
@@ -213,6 +259,21 @@ fun ShieldedTokenSendScreen(
         },
         spend = { activeManager, balance, amount ->
             val recipient = recipientRaw ?: return@ShieldedTokenSpendForm null
+            if (identityPays) {
+                val identityId = payer?.let { Base58.decodeIdentifier(it.idBase58) }
+                    ?: return@ShieldedTokenSpendForm null
+                return@ShieldedTokenSpendForm suspend {
+                    activeManager.shieldedTokenTransferFromIdentity(
+                        walletId = walletId,
+                        identityId = identityId,
+                        contractId = balance.dataContractId,
+                        tokenPosition = balance.tokenContractPosition,
+                        recipientRaw43 = recipient,
+                        amount = amount,
+                        account = balance.accountIndex,
+                    )
+                }
+            }
             suspend {
                 activeManager.shieldedTokenTransfer(
                     walletId = walletId,
@@ -241,21 +302,17 @@ fun ShieldedTokenUnshieldScreen(
     account: Int,
     navController: NavHostController,
 ) {
-    val container = LocalAppContainer.current
     val viewModel: ShieldedTokenSpendViewModel = viewModel()
     val walletId = remember(walletIdHex) { walletIdHex.hexToBytes() }
-    // Projected to plain values: Room entities compare by id only.
-    val identities by remember(walletIdHex) {
-        container.database.identityDao().observeByWallet(walletId)
-            .map { rows -> rows.map { Base58.encode(it.identityId) to it.displayLabel() } }
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val identities = rememberSpendingIdentities(walletIdHex)
+    val payer = spendingIdentity(identities, viewModel.identityIdBase58)
+    val identityPays = viewModel.feePayer == ShieldedTokenFeePayer.Identity
     val recipientText = viewModel.recipientText
     val recipientId = shieldedTokenIdentityRecipient(recipientText)
     val recipientName = recipientId?.let { id ->
         val idBase58 = Base58.encode(id)
-        identities.firstOrNull { it.first == idBase58 }?.second
+        identities.firstOrNull { it.idBase58 == idBase58 }?.label
     }
-    var pickerOpen by remember { mutableStateOf(false) }
 
     ShieldedTokenSpendForm(
         viewModel = viewModel,
@@ -263,14 +320,29 @@ fun ShieldedTokenUnshieldScreen(
         tokenIdHex = tokenIdHex,
         account = account,
         navController = navController,
-        kind = ShieldedTokenPoolSpendKind.Unshield,
+        noun = ShieldedTokenPoolSpendKind.Unshield.noun,
+        feeKind = ShieldedTokenPoolSpendKind.Unshield.takeIf { !identityPays },
         idPrefix = "shieldedTokenUnshield",
         title = "Unshield Tokens",
         submitLabel = "Unshield",
-        recipientReady = recipientId != null,
+        inputsReady = recipientId != null && (!identityPays || payer != null),
         amountFooter = "A whole number of the token's smallest unit, sent exactly as typed. " +
-            "The fee is paid from this account's shielded credit balance.",
+            if (identityPays) {
+                "The fee is paid from the chosen identity's credits. This unshield is not listed in Shielded Activity."
+            } else {
+                "The fee is paid from this account's shielded credit balance."
+            },
         submitFooter = null,
+        feePayerSection = { enabled ->
+            FeePayerSection(
+                viewModel, identities, payer, enabled,
+                idPrefix = "shieldedTokenUnshield",
+                identityPickerTag = "shieldedTokenUnshield.feeIdentityPicker",
+                identityNote = "The identity signs the unshield and pays its fee in credits; it need not be " +
+                    "the recipient. Platform meters that fee, so there is no quote; the unshield is refused " +
+                    "before proving when the identity is short of credits.",
+            )
+        },
         recipientSection = { enabled ->
             FormSection(title = "Recipient Identity") {
                 OutlinedTextField(
@@ -282,25 +354,12 @@ fun ShieldedTokenUnshieldScreen(
                     modifier = Modifier.fillMaxWidth().testTag("shieldedTokenUnshield.recipient"),
                 )
                 if (identities.isNotEmpty()) {
-                    Box {
-                        TextButton(
-                            onClick = { pickerOpen = true },
-                            enabled = enabled,
-                            modifier = Modifier.testTag("shieldedTokenUnshield.identityPicker"),
-                        ) { Text("My Identities") }
-                        DropdownMenu(expanded = pickerOpen, onDismissRequest = { pickerOpen = false }) {
-                            identities.forEach { (idBase58, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        pickerOpen = false
-                                        viewModel.recipientText = idBase58
-                                    },
-                                    modifier = Modifier.testTag("shieldedTokenUnshield.identity.$idBase58"),
-                                )
-                            }
-                        }
-                    }
+                    IdentityMenu(
+                        identities, "My Identities", enabled,
+                        testTag = "shieldedTokenUnshield.identityPicker",
+                        itemTagPrefix = "shieldedTokenUnshield.identity",
+                        onPick = { viewModel.recipientText = it },
+                    )
                 }
                 when {
                     recipientName != null -> Text(
@@ -325,6 +384,21 @@ fun ShieldedTokenUnshieldScreen(
         },
         spend = { activeManager, balance, amount ->
             val recipient = recipientId ?: return@ShieldedTokenSpendForm null
+            if (identityPays) {
+                val identityId = payer?.let { Base58.decodeIdentifier(it.idBase58) }
+                    ?: return@ShieldedTokenSpendForm null
+                return@ShieldedTokenSpendForm suspend {
+                    activeManager.shieldedTokenUnshieldFromIdentity(
+                        walletId = walletId,
+                        identityId = identityId,
+                        contractId = balance.dataContractId,
+                        tokenPosition = balance.tokenContractPosition,
+                        recipientIdentityId = recipient,
+                        amount = amount,
+                        account = balance.accountIndex,
+                    )
+                }
+            }
             suspend {
                 activeManager.shieldedTokenUnshield(
                     walletId = walletId,
@@ -340,10 +414,179 @@ fun ShieldedTokenUnshieldScreen(
 }
 
 /**
- * The parts Send and Unshield share: the row the form spends from, the
+ * Burn tokens from one account's notes in a token's shielded pool through
+ * [PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity]. An identity
+ * the token's manual burning rule lets burn by itself signs and pays; Rust
+ * checks that before proving. There is no fee preview: Platform meters the fee.
+ * ← Swift `ShieldedTokenBurnSheet`.
+ */
+@Composable
+fun ShieldedTokenBurnScreen(
+    walletIdHex: String,
+    tokenIdHex: String,
+    account: Int,
+    navController: NavHostController,
+) {
+    val viewModel: ShieldedTokenSpendViewModel = viewModel()
+    val walletId = remember(walletIdHex) { walletIdHex.hexToBytes() }
+    val identities = rememberSpendingIdentities(walletIdHex)
+    val burner = spendingIdentity(identities, viewModel.identityIdBase58)
+
+    ShieldedTokenSpendForm(
+        viewModel = viewModel,
+        walletIdHex = walletIdHex,
+        tokenIdHex = tokenIdHex,
+        account = account,
+        navController = navController,
+        noun = "burn",
+        feeKind = null,
+        idPrefix = "shieldedTokenBurn",
+        title = "Burn Tokens",
+        submitLabel = "Burn",
+        inputsReady = burner != null,
+        amountFooter = "A whole number of the token's smallest unit, burned exactly as typed. The tokens are " +
+            "destroyed and the token's total supply falls by the amount. This cannot be undone.",
+        amountFooterTag = "shieldedTokenBurn.warning",
+        submitFooter = null,
+        recipientSection = { enabled ->
+            FormSection(title = "Burning Identity") {
+                if (identities.isEmpty()) {
+                    Text(
+                        "This wallet has no identity. A burn is signed and paid for by an identity the token lets burn.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("shieldedTokenBurn.noIdentity"),
+                    )
+                } else {
+                    IdentityMenu(
+                        identities, burner?.label ?: "Choose an identity", enabled,
+                        testTag = "shieldedTokenBurn.identityPicker",
+                        itemTagPrefix = "shieldedTokenBurn.identity",
+                        onPick = viewModel::chooseIdentity,
+                    )
+                }
+                Text(
+                    "The identity signs the burn and pays its fee in credits. It has to be one the token's " +
+                        "burning rule lets burn by itself; the burn is refused before proving otherwise, or when " +
+                        "the identity is short of credits. This burn is not listed in Shielded Activity.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("shieldedTokenBurn.identityNote"),
+                )
+            }
+        },
+        spend = { activeManager, balance, amount ->
+            val identityId = burner?.let { Base58.decodeIdentifier(it.idBase58) }
+                ?: return@ShieldedTokenSpendForm null
+            suspend {
+                activeManager.shieldedTokenBurnFromPoolFromIdentity(
+                    walletId = walletId,
+                    identityId = identityId,
+                    contractId = balance.dataContractId,
+                    tokenPosition = balance.tokenContractPosition,
+                    amount = amount,
+                    account = balance.accountIndex,
+                )
+            }
+        },
+    )
+}
+
+/** The wallet's identities, projected to plain values: Room entities compare by id only. */
+@Composable
+private fun rememberSpendingIdentities(walletIdHex: String): List<SpendingIdentity> {
+    val container = LocalAppContainer.current
+    val identities by remember(walletIdHex) {
+        container.database.identityDao().observeByWallet(walletIdHex.hexToBytes())
+            .map { rows -> rows.map { SpendingIdentity(Base58.encode(it.identityId), it.displayLabel()) } }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    return identities
+}
+
+/** A menu of [identities]; each item's tag is `<itemTagPrefix>.<base58 id>`. */
+@Composable
+@Suppress("LongParameterList")
+private fun IdentityMenu(
+    identities: List<SpendingIdentity>,
+    label: String,
+    enabled: Boolean,
+    testTag: String,
+    itemTagPrefix: String,
+    onPick: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.testTag(testTag)) { Text(label) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            identities.forEach { identity ->
+                DropdownMenuItem(
+                    text = { Text(identity.label) },
+                    onClick = {
+                        open = false
+                        onPick(identity.idBase58)
+                    },
+                    modifier = Modifier.testTag("$itemTagPrefix.${identity.idBase58}"),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Who pays the fee and, for an identity, which of the wallet's identities.
+ * Shown when the wallet has an identity, and while Identity is chosen: the last
+ * identity can be removed with the form open, and the choice must stay
+ * changeable. The form only reads the choice;
+ * Rust checks the identity's credits and picks its signing key.
+ * ← Swift `ShieldedTokenFeePayerSection`.
+ */
+@Composable
+@Suppress("LongParameterList")
+internal fun FeePayerSection(
+    viewModel: ShieldedTokenSpendViewModel,
+    identities: List<SpendingIdentity>,
+    payer: SpendingIdentity?,
+    enabled: Boolean,
+    idPrefix: String,
+    identityPickerTag: String,
+    identityNote: String,
+) {
+    if (identities.isEmpty() && viewModel.feePayer == ShieldedTokenFeePayer.CreditPool) return
+    FormSection(title = "Fee paid by") {
+        SegmentedChoice(
+            options = ShieldedTokenFeePayer.entries,
+            selected = viewModel.feePayer,
+            label = { it.label },
+            testTag = "$idPrefix.feePayer",
+            enabled = enabled,
+            onSelect = viewModel::chooseFeePayer,
+        )
+        if (viewModel.feePayer == ShieldedTokenFeePayer.Identity) {
+            IdentityMenu(
+                identities,
+                payer?.label ?: if (identities.isEmpty()) "This wallet has no identity" else "Choose an identity",
+                enabled && identities.isNotEmpty(),
+                testTag = identityPickerTag,
+                itemTagPrefix = "$idPrefix.feeIdentity",
+                onPick = viewModel::chooseIdentity,
+            )
+            Text(
+                identityNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("$idPrefix.identityFeeNote"),
+            )
+        }
+    }
+}
+
+/**
+ * The parts Send, Unshield and Burn share: the row the form spends from, the
  * amount with its feedback and Rust's fee preview, the submit button, and the
- * result or refusal. [spend] builds the wallet call for the current inputs,
- * or returns null while the recipient does not parse.
+ * result or refusal. [feeKind] names the spend to Rust's fee preview; null for
+ * one an identity pays, which has none. [noun] is what the spend is called.
+ * [spend] builds the wallet call for the current inputs, or returns null while
+ * they do not hold one.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -354,14 +597,17 @@ private fun ShieldedTokenSpendForm(
     tokenIdHex: String,
     account: Int,
     navController: NavHostController,
-    kind: ShieldedTokenPoolSpendKind,
+    noun: String,
+    feeKind: ShieldedTokenPoolSpendKind?,
     idPrefix: String,
     title: String,
     submitLabel: String,
-    recipientReady: Boolean,
+    inputsReady: Boolean,
     amountFooter: String,
     submitFooter: String?,
     recipientSection: @Composable (enabled: Boolean) -> Unit,
+    amountFooterTag: String? = null,
+    feePayerSection: @Composable (enabled: Boolean) -> Unit = {},
     spend: (PlatformWalletManager, ShieldedTokenPoolBalance, ULong) -> (suspend () -> Unit)?,
 ) {
     val container = LocalAppContainer.current
@@ -411,7 +657,7 @@ private fun ShieldedTokenSpendForm(
 
     val result = viewModel.result
     val isSubmitting = viewModel.isSubmitting
-    val canSubmit = !isSubmitting && result == null && recipientReady && amount != null &&
+    val canSubmit = !isSubmitting && result == null && inputsReady && amount != null &&
         balance != null && manager != null
 
     // The proof takes tens of seconds; leaving would drop its answer.
@@ -468,12 +714,12 @@ private fun ShieldedTokenSpendForm(
                 )
                 AmountFeedback(amountRefused, amount, token, idPrefix)
                 val activeManager = manager
-                if (balance != null && activeManager != null) {
+                if (feeKind != null && balance != null && activeManager != null) {
                     SpendFeeLine(
                         manager = activeManager,
                         walletId = walletId,
                         balance = balance,
-                        kind = kind,
+                        kind = feeKind,
                         amount = amount,
                         stateRevision = stateRevision,
                         testTag = "$idPrefix.fee",
@@ -483,8 +729,11 @@ private fun ShieldedTokenSpendForm(
                     amountFooter,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = amountFooterTag?.let { Modifier.testTag(it) } ?: Modifier,
                 )
             }
+
+            feePayerSection(!isSubmitting && result == null)
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Button(
@@ -493,7 +742,7 @@ private fun ShieldedTokenSpendForm(
                         val source = balance ?: return@Button
                         val value = amount ?: return@Button
                         val call = spend(activeManager, source, value) ?: return@Button
-                        viewModel.submit(kind, call)
+                        viewModel.submit(noun, call)
                     },
                     enabled = canSubmit,
                     modifier = Modifier.fillMaxWidth().testTag("$idPrefix.submit"),

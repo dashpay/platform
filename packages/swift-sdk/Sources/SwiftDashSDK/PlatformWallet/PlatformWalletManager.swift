@@ -41,8 +41,10 @@ final class ResumeOnce: @unchecked Sendable {
 /// UI. One coherent snapshot per wallet (not parallel dictionaries) so a banner
 /// is a pure function of one `Equatable` value.
 public struct DashPayUnlockStatus: Equatable {
-    /// Count of deferred account-build contact-crypto ops waiting for a signer
-    /// unlock to finish payment-account setup. A wallet-scoped upper bound
+    /// Count of deferred contact-crypto operations waiting for a signer unlock:
+    /// payment accounts of contacts to build, up to two for one contact, and
+    /// requests made with a contact code to check. Not a number of contacts.
+    /// Contact details to decrypt are not counted. A wallet-scoped upper bound
     /// (aggregates the wallet's identities; may include ops that resolve to
     /// channel-broken on the next drain) — phrase it as "waiting," not "will
     /// succeed." Polled from `platform_wallet_pending_contact_crypto_count`.
@@ -167,6 +169,14 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// asset-lock persist callback, the wallet-list restore pair and the
     /// changeset begin/end pair are wired and `atomicChangesets` is declared.
     public static let assetLockPlatformAddressRecipients: UInt64 = 1 << 19
+    /// A signed Core transaction is stored before it is sent, and handed back
+    /// at the next load if the app did not survive the send, so a payment the
+    /// network may have is never forgotten. Mirrors
+    /// `PersistenceCapabilities::PENDING_BROADCASTS`; Rust only honours the
+    /// declaration when the extension carries the three pending-broadcast
+    /// slots, the changeset begin/end pair, the changeset callback and the
+    /// wallet-list restore pair are wired and `atomicChangesets` is declared.
+    public static let pendingBroadcasts: UInt64 = 1 << 20
 
     public let version: UInt32
     public let bits: UInt64
@@ -3300,10 +3310,10 @@ public class PlatformWalletManager: ObservableObject {
 
     // MARK: - DashPay needs-unlock signal
 
-    /// Count of deferred **account-build** contact-crypto ops queued for the
-    /// wallet (the contacts waiting for a signer unlock to finish payment-account
-    /// setup). Thin bridge over `platform_wallet_pending_contact_crypto_count`;
-    /// the Rust side decides what counts (account-build ops only). Signerless,
+    /// Count of deferred contact-crypto operations queued for the wallet
+    /// (`DashPayUnlockStatus.pendingAccountBuilds` says which). Thin bridge over
+    /// `platform_wallet_pending_contact_crypto_count`; the Rust side decides what
+    /// counts. Signerless,
     /// but NOT free: the read parks the caller behind the wallet-manager lock,
     /// which is why the progress poller runs it on [`pollQueue`].
     public func pendingAccountBuildCount(for walletId: Data) throws -> UInt32 {

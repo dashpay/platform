@@ -1901,6 +1901,7 @@ struct CoreAddressDetailView: View {
     /// Label of the row whose value was just copied, for a transient
     /// "Copied" confirmation.
     @State private var copiedLabel: String?
+    @State private var showSignMessage = false
 
     var body: some View {
         Form {
@@ -1920,6 +1921,19 @@ struct CoreAddressDetailView: View {
                 )
             }
             privateKeySection
+            if let walletId = record.account?.wallet.walletId {
+                Section {
+                    Button { showSignMessage = true } label: {
+                        Label("Sign Message", systemImage: "signature")
+                    }
+                    .accessibilityIdentifier("coreAddress.signMessageButton")
+                    .sheet(isPresented: $showSignMessage) {
+                        SignMessageView(walletId: walletId, address: record.address)
+                    }
+                } footer: {
+                    Text("Proves that this wallet controls the address. Nothing is sent or spent.")
+                }
+            }
             Section("Activity") {
                 FieldRow(
                     label: "First Seen Height",
@@ -2837,6 +2851,34 @@ struct LockedOutpointStorageDetailView: View {
             }
         }
         .navigationTitle("Locked Outpoint")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentPendingBroadcast
+
+struct PendingBroadcastStorageDetailView: View {
+    let record: PersistentPendingBroadcast
+
+    var body: some View {
+        Form {
+            Section("Wallet") {
+                FieldRow(label: "Network", value: Network(rawValue: record.networkRaw)?.displayName ?? "raw \(record.networkRaw)")
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+            }
+            Section {
+                FieldRow(label: "Transaction ID", value: record.txidHex)
+                FieldRow(label: "Stored At (ms)", value: "\(record.storedAtMs)")
+                FieldRow(label: "Transaction", value: hexString(record.transactionData))
+            } header: {
+                Text("Pending Broadcast")
+            } footer: {
+                Text("A signed transaction stored before it is sent. The row goes once the transaction "
+                    + "is recorded, was not sent, or lost to another one. After a send the app did not "
+                    + "survive, the wallet sends it at the next launch.")
+            }
+        }
+        .navigationTitle("Pending Broadcast")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

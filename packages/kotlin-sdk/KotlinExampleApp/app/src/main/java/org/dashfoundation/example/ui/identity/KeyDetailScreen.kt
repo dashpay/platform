@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.persistence.contractBounds
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.wallet.importIdentityPrivateKey
 import org.dashfoundation.example.di.LocalAppContainer
@@ -48,6 +49,7 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -153,6 +155,13 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                 LabeledContent("Purpose", IdentityKeys.purposeName(k.purpose))
                 LabeledContent("Type", IdentityKeys.keyTypeName(k.keyType))
                 LabeledContent("Security Level", IdentityKeys.securityLevelName(k.securityLevel))
+                k.contractBounds?.let {
+                    LabeledContent(
+                        "Bound to",
+                        KeyLimitsFormatting.bounds(it),
+                        modifier = Modifier.testTag("keyDetail.bounds"),
+                    )
+                }
                 if (k.disabledAt != null) LabeledContent("Status", "Disabled")
             }
 

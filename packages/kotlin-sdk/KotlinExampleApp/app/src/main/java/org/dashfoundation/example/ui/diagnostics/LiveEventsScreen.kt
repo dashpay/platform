@@ -44,24 +44,25 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.subscriptions.EventSubscription
 import org.dashfoundation.dashsdk.subscriptions.SubscriptionEvent
 import org.dashfoundation.dashsdk.subscriptions.SubscriptionFilter
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
-import org.dashfoundation.dashsdk.wallet.p2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddressForms
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.FormSection
@@ -333,40 +334,36 @@ class LiveEventsViewModel(private val store: ResumeHeightStore) : ViewModel() {
     }
 }
 
-/** How often and how many times [readUntilComplete] asks again. */
-internal const val ADDRESS_READ_INTERVAL_MILLIS = 500L
-internal const val ADDRESS_READ_ATTEMPTS = 20
-
 /**
- * [read] the wallet's list (address hash in hex to address) until it has every one of the
- * [stored] hashes, and hand it to [onRead]. The wallet stores a derived address before its own
- * list has it, so a read that a stored row triggered can come too early. [onRead] gets null
- * first, for "not known yet", so an earlier list is not used meanwhile, and a failure when the
- * list stays incomplete.
+ * The post-quantum addresses to watch, from the wallet's [stored] rows, written out by [write]
+ * (the hashes in, the addresses out). Every stored one is watched, as the wallet's own event
+ * stream does: also one derived a moment ago, which is stored before the wallet lists it, and the
+ * few the wallet stores only to notice when they are paid, which it does not list
+ * ([p2pqkhAddressForms]). Unused ones come first: the one the wallet offers to receive at is
+ * unused.
+ *
+ * Written again when a stored address is added or removed; a balance write changes nothing here.
+ * Null comes first each time, for "not known yet", so an earlier list is not used meanwhile.
  */
-internal suspend fun readUntilComplete(
-    stored: Set<String>,
-    read: suspend () -> List<Pair<String, String>>,
-    onRead: (Result<List<String>>?) -> Unit,
-) {
-    onRead(null)
-    repeat(ADDRESS_READ_ATTEMPTS) {
-        val found = try {
-            read()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            onRead(Result.failure(e))
-            return
-        }
-        if (found.mapTo(HashSet()) { it.first }.containsAll(stored)) {
-            onRead(Result.success(found.map { it.second }))
-            return
-        }
-        delay(ADDRESS_READ_INTERVAL_MILLIS)
+internal fun postQuantumAddressesToWatch(
+    stored: Flow<List<PlatformP2pqkhAddressEntity>>,
+    write: suspend (List<ByteArray>) -> List<String>,
+): Flow<Result<List<String>>?> = stored
+    .distinctUntilChangedBy { rows -> rows.mapTo(HashSet()) { it.addressHash.toHex() } }
+    .transform { rows ->
+        emit(null)
+        emit(
+            try {
+                Result.success(write(rows.sortedBy { it.isUsed }.map { it.addressHash }))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            },
+        )
     }
-    onRead(Result.failure(IllegalStateException("the wallet does not list every address that is stored for it")))
-}
+    // The stored rows could not be read: also not an empty list.
+    .catch { emit(Result.failure(it)) }
 
 /**
  * What a person must know about the listed addresses before relying on the events.
@@ -427,24 +424,14 @@ fun LiveEventsScreen(navController: NavHostController) {
                 .map { rows -> rows.map { it.address }.sorted() }
         } ?: emptyFlow()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
-    // The post-quantum ones as Rust writes them, read again when a stored one is added or
-    // removed; a balance write changes nothing here. Null until they were read.
+    // Null until they were read.
     val postQuantum by produceState<Result<List<String>>?>(initialValue = null, activeWallet) {
         value = null
         val wallet = activeWallet ?: return@produceState
-        container.database.platformP2pqkhAddressDao().observeByWallet(wallet.walletId)
-            .map { rows -> rows.map { it.addressHash.toHex() }.toSet() }
-            .distinctUntilChanged()
-            .collectLatest { stored ->
-                readUntilComplete(
-                    stored = stored,
-                    read = {
-                        // Unused ones first: the one the wallet offers to receive at is unused.
-                        wallet.p2pqkhAddresses().sortedBy { it.isUsed }
-                            .map { it.address.hash.toHex() to it.address.bech32m }
-                    },
-                ) { value = it }
-            }
+        postQuantumAddressesToWatch(
+            stored = container.database.platformP2pqkhAddressDao().observeByWallet(wallet.walletId),
+            write = { hashes -> wallet.p2pqkhAddressForms(hashes).map { it.bech32m } },
+        ).collect { value = it }
     }
     val watched = remember(classical, postQuantum) {
         postQuantum?.let { WatchedAddresses.of(it.getOrDefault(emptyList()), classical) }
@@ -537,9 +524,11 @@ fun LiveEventsScreen(navController: NavHostController) {
                         )
                     }
                     Text(
-                        "Names every listed address to the nodes streamed from, so they learn " +
-                            "the addresses belong together. A saved height counts for this very " +
-                            "list of addresses only.",
+                        "Names every address counted here to the nodes streamed from, so they " +
+                            "learn the addresses belong together. The post-quantum ones include " +
+                            "any the wallet keeps only to notice when they are paid, which its " +
+                            "own list leaves out. A saved height counts for this very list of " +
+                            "addresses only.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else {

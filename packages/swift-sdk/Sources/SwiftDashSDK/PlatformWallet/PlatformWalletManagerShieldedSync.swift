@@ -1597,6 +1597,8 @@ extension PlatformWalletManager {
     /// shield while another operation holds an address of the account.
     /// `.earlierOperationExecuted` means an earlier shield from this account
     /// turned out to have executed; calling again shields again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it did:
+    /// the user checks the balance before calling again.
     ///
     /// Admitted until its result is delivered, as [`shieldedTransfer`] is.
     /// It queues behind a Core asset-lock funding in flight on the same
@@ -1743,6 +1745,8 @@ extension PlatformWalletManager {
     /// it pays, throws `.pendingOperationInProgress` and nothing is signed.
     /// `.earlierOperationExecuted` means an earlier shield from this identity
     /// turned out to have executed; calling again shields again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it did:
+    /// the user checks the balance before calling again.
     ///
     /// `.shieldedIdentityDebitPending` means a shield an older build of the app
     /// sent is not settled. Inspect those with

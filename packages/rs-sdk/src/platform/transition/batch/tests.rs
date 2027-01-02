@@ -15,7 +15,7 @@ use crate::platform::transition::identity_intent::IdentityTransitionIntent;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::transfer::TransferToIdentity;
 use crate::platform::types::epoch::current_epoch_probe_query;
-use crate::platform::Fetch;
+use crate::platform::{DocumentQuery, Fetch};
 use crate::sdk::test::expect_epoch_refresh;
 use crate::{Error, Sdk, SdkBuilder};
 use async_trait::async_trait;
@@ -46,6 +46,8 @@ use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergen
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
+use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use dpp::document::{Document, DocumentV0};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::group::GroupStateTransitionInfo;
@@ -66,6 +68,7 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::v0_metho
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0;
+use dpp::state_transition::batch_transition::TokenMintToPoolTransition;
 use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
@@ -101,8 +104,9 @@ use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rs_dapi_client::transport::{TransportRequest, TransportError};
 use rs_dapi_client::{DapiClientError, ExecutionError, ExecutionResponse, RequestSettings, TenderdashErrorCode};
 use secp256k1::{PublicKey, SecretKey};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 struct BatchSigner([u8; 32]);
@@ -267,13 +271,13 @@ async fn should_release_only_proved_usable_holes_after_the_first_nonce() {
         .reserve_range(&sdk, pair(CONTRACT), 4)
         .await
         .unwrap();
-    a.expose();
+    a.expose([61; 32]);
     let mut b = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 2)
         .await
         .unwrap();
-    b.expose();
+    b.expose([62; 32]);
     // Tip 26. The bitmap marks 2, 3 and 5 missing. 2 expired, 4 was spent,
     // and a concurrent intent still owns 5.
     let stored = 26 | (1 << 63) | (1 << 62) | (1 << 60);
@@ -289,15 +293,15 @@ async fn should_release_only_proved_usable_holes_after_the_first_nonce() {
         )
         .await
         .unwrap();
-    assert!(a.reconcile_paid_refusal(&sdk, 43, true).await.is_err());
-    a.reconcile_paid_refusal(&sdk, 42, true).await.unwrap();
+    assert!(a.reconcile_after(&sdk, 43, true).await.is_err());
+    a.reconcile_after(&sdk, 42, true).await.unwrap();
     let next = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 1)
         .await
         .unwrap();
     assert_eq!(next.nonces, 3..=3);
-    a.reconcile_paid_refusal(&sdk, 42, true).await.unwrap();
+    a.reconcile_after(&sdk, 42, true).await.unwrap();
     let fresh = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 1)
@@ -383,7 +387,8 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
         .await
         .unwrap();
     let attempt = &intent.attempts()[0];
-    let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition() else {
+    let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition().transition()
+    else {
         panic!()
     };
     assert_eq!(
@@ -433,7 +438,8 @@ async fn should_bind_the_document_id_to_the_reserved_nonce() {
         .build_at(&sdk, &key, &signer, None, &version)
         .await
         .unwrap();
-    let StateTransition::Batch(BatchTransition::V1(batch)) = intent.attempts()[0].transition()
+    let StateTransition::Batch(BatchTransition::V1(batch)) =
+        intent.attempts()[0].transition().transition()
     else {
         panic!()
     };
@@ -551,6 +557,118 @@ async fn should_reject_a_group_confirmation_without_an_action_id_before_contract
     );
 }
 
+/// Each document item resolves with the action fee agreement its request carries, and with none
+/// when it carries none: nothing is agreed to on the signer's behalf.
+#[tokio::test]
+async fn should_resolve_each_document_item_with_the_action_fee_agreement_it_carries() {
+    let version = PlatformVersion::latest();
+    let contract = load_system_data_contract(SystemDataContract::DPNS, version).unwrap();
+    let document_id = Identifier::new([9; 32]);
+    let stored: Document = DocumentV0 {
+        id: document_id,
+        owner_id: OWNER,
+        revision: Some(1),
+        ..Default::default()
+    }
+    .into();
+    let mut sdk = sdk(0).await;
+    sdk.mock()
+        .expect_fetch(contract.id(), Some(contract.clone()))
+        .await
+        .unwrap();
+    let query = DocumentQuery::new(Arc::new(contract.clone()), "domain")
+        .unwrap()
+        .with_document_id(&document_id);
+    sdk.mock().expect_fetch(query, Some(stored)).await.unwrap();
+
+    let agreed = |owner| {
+        Some(DocumentActionFeeAgreement::from(
+            DocumentActionFeeAgreementV0 {
+                owner,
+                moderators: 7,
+                fee_multiplier: None,
+            },
+        ))
+    };
+    let contract_id = contract.id();
+    let document_type = || "domain".to_string();
+    let requests = |agreements: [Option<DocumentActionFeeAgreement>; 6]| {
+        let [create, replace, delete, transfer, update_price, purchase] = agreements;
+        vec![
+            BatchItemRequest::DocumentCreate {
+                contract_id,
+                document_type: document_type(),
+                properties: BTreeMap::new(),
+                entropy: Some([1; 32]),
+                payment: None,
+                action_fee_agreement: create,
+                contest_fund: Some(5),
+            },
+            BatchItemRequest::DocumentReplace {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                properties: BTreeMap::new(),
+                payment: None,
+                action_fee_agreement: replace,
+            },
+            BatchItemRequest::DocumentDelete {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                payment: None,
+                action_fee_agreement: delete,
+            },
+            BatchItemRequest::DocumentTransfer {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                recipient_id: OTHER,
+                payment: None,
+                action_fee_agreement: transfer,
+            },
+            BatchItemRequest::DocumentUpdatePrice {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                price: 10,
+                payment: None,
+                action_fee_agreement: update_price,
+            },
+            BatchItemRequest::DocumentPurchase {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                price: 10,
+                payment: None,
+                action_fee_agreement: purchase,
+            },
+        ]
+    };
+    for agreements in [[1, 2, 3, 4, 5, 6].map(agreed), [None; 6]] {
+        let batch = ResolvedBatch::resolve(&sdk, OWNER, requests(agreements))
+            .await
+            .unwrap();
+        let carried: Vec<_> = batch
+            .batch_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                BatchItem::Document { options, .. } => options,
+                other => panic!("not a document item: {other:?}"),
+            })
+            .collect();
+        assert_eq!(carried[0].contest_fund, Some(5));
+        assert_eq!(
+            carried
+                .iter()
+                .map(|options| options.action_fee_agreement)
+                .collect::<Vec<_>>(),
+            agreements
+        );
+    }
+}
+
 fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
     assert_eq!(
         error.is_state_transition_result_unconfirmed(),
@@ -583,7 +701,7 @@ async fn should_settle_a_strict_refusal_without_a_receipt_from_its_block(code: u
         .await
         .unwrap();
     let attempt = &intent.attempts()[0];
-    let st = attempt.transition();
+    let st = signed_inside(attempt);
     let request = st.broadcast_request_for_state_transition().unwrap();
     sdk.mock_dapi()
         .lock()
@@ -630,7 +748,7 @@ async fn should_require_a_paid_receipt_for_refusal_from_both_strict_batch_waits(
             .await
             .unwrap();
         let attempt = &intent.attempts()[0];
-        let st = attempt.transition();
+        let st = signed_inside(attempt);
         let request = st.broadcast_request_for_state_transition().unwrap();
         sdk.mock_dapi()
             .lock()
@@ -1024,7 +1142,7 @@ async fn should_keep_the_newer_contract_window_when_proofs_arrive_out_of_order()
         .reserve_range(&sdk, pair(CONTRACT), 1)
         .await
         .unwrap();
-    first.expose();
+    first.expose([63; 32]);
     sdk.mock().set_response_height(41);
     assert!(
         sdk.mock()
@@ -1074,8 +1192,7 @@ async fn should_sign_only_one_legacy_fallback_and_resend_it_after_witnesses_forb
         .build_at(&original, &key, &signer, None, &version)
         .await
         .unwrap();
-    let expected = legacy.attempts()[0]
-        .transition()
+    let expected = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     sdk.mock_dapi()
@@ -1107,6 +1224,10 @@ async fn should_sign_only_one_legacy_fallback_and_resend_it_after_witnesses_forb
     assert_eq!(intent.attempts()[0].raw(), &split);
     assert_ne!(intent.attempts()[0].id(), intent.attempts()[1].id());
     assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+    // Only the batch signed again carries its signature, so only it gives its id by itself
+    assert!(intent.attempts()[0].transition().signed_inside().is_none());
+    let resent = &intent.attempts()[1];
+    assert_eq!(signed_inside(resent).transaction_id().unwrap(), resent.id());
     assert!(intent.resolution().is_none());
     assert_eq!(reserve_singleton(&sdk).await, 3);
     let attempt = &intent.attempts()[0];
@@ -1137,9 +1258,17 @@ fn receipt(raw: &RawStateTransition, code: u32) -> TransactionReceipt {
     }
 }
 
+/// The batch of an attempt in the legacy form, to send or wait for on its own.
+fn signed_inside(attempt: &BatchAttempt) -> &StateTransition {
+    attempt
+        .transition()
+        .signed_inside()
+        .expect("expected an attempt in the legacy form")
+}
+
 async fn answer(sdk: &Sdk, attempt: &BatchAttempt, wait: WaitForStateTransitionResultResponseV1) {
     let submission = TransitionSubmission::from_request(
-        attempt.transition(),
+        attempt.transition().transition(),
         attempt
             .raw()
             .broadcast_request_for_state_transition()
@@ -1254,8 +1383,7 @@ async fn should_fall_back_for_a_plain_group_confirmation() {
         .build_at(&original, &key, &signer, None, &version)
         .await
         .unwrap();
-    let request = legacy.attempts()[0]
-        .transition()
+    let request = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     sdk.mock_dapi()
@@ -1290,6 +1418,14 @@ async fn should_fall_back_for_a_plain_group_confirmation() {
     assert_eq!(intent.resolution().unwrap().0, legacy.attempts()[0].id());
 }
 
+/// A fallback proves its bundle again: another proof of the same length.
+fn proof_byte(form: StateTransitionForm) -> u8 {
+    match form {
+        StateTransitionForm::Split => 5,
+        StateTransitionForm::Legacy => 7,
+    }
+}
+
 #[derive(Default)]
 struct Wallet(Mutex<Vec<bool>>);
 impl BatchBundleSigner for Wallet {
@@ -1297,9 +1433,9 @@ impl BatchBundleSigner for Wallet {
         &self,
         _: &BatchTransitionV1,
         _: usize,
-        _: StateTransitionForm,
+        form: StateTransitionForm,
     ) -> Result<Vec<u8>, Error> {
-        Ok(vec![7; 4992])
+        Ok(vec![proof_byte(form); 4992])
     }
     fn sign(
         &self,
@@ -1368,6 +1504,7 @@ async fn should_keep_a_split_pool_confirmation_on_its_original_form() {
 #[tokio::test]
 async fn should_resign_the_shielded_bundle_on_fallback() {
     let original = sdk(0).await;
+    let later = sdk(0).await;
     let sdk = sdk(0).await;
     let version = version();
     let (key, signer) = signer();
@@ -1401,8 +1538,7 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
         .build_at(&original, &key, &signer, Some(&Wallet::default()), &version)
         .await
         .unwrap();
-    let expected = legacy.attempts()[0]
-        .transition()
+    let expected = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     sdk.mock_dapi()
@@ -1427,7 +1563,8 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
         .await
         .unwrap();
     let action_id = |attempt: &BatchAttempt| {
-        let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition() else {
+        let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition().transition()
+        else {
             panic!()
         };
         let BatchedTransition::Token(token) = &batch.transitions[0] else {
@@ -1441,6 +1578,32 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
     );
     assert_eq!(*wallet.0.lock().unwrap(), [true, false]);
     assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+
+    // Its proof, signatures and action id differ from the split form's, and it is the same
+    // batch: an intent of the same items takes it over.
+    let proof = |attempt: &BatchAttempt| {
+        let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition().transition()
+        else {
+            panic!()
+        };
+        let BatchedTransition::Token(TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
+            mint,
+        ))) = &batch.transitions[0]
+        else {
+            panic!()
+        };
+        mint.proof.clone()
+    };
+    assert_ne!(proof(&intent.attempts()[0]), proof(&intent.attempts()[1]));
+    let mut again = builder()
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&later, &key, &signer, Some(&wallet), &version)
+        .await
+        .unwrap();
+    again
+        .adopt_attempts(&[legacy.attempts()[0].raw().clone()])
+        .unwrap();
+    assert_eq!(again.attempts()[1].id(), legacy.attempts()[0].id());
 }
 
 fn snapshot() -> VerifiedBatchFinalState {
@@ -1493,7 +1656,7 @@ async fn wait_for_snapshot(
     };
     answer(sdk, attempt, wire).await;
     let submission = TransitionSubmission::from_request(
-        attempt.transition(),
+        attempt.transition().transition(),
         attempt
             .raw()
             .broadcast_request_for_state_transition()
@@ -1511,6 +1674,7 @@ async fn wait_for_snapshot(
                 assert_eq!(
                     request,
                     attempt
+                        .transition()
                         .transition()
                         .broadcast_request_for_state_transition()
                         .unwrap()
@@ -1557,7 +1721,7 @@ async fn should_allow_missing_batch_metadata_only_for_errors_without_a_snapshot(
         .await
         .unwrap();
     let attempt = &intent.attempts()[0];
-    let st = attempt.transition();
+    let st = signed_inside(attempt);
     let error = refusal(attempt, true);
     assert!(error.metadata.is_none());
     let proof = WaitForStateTransitionResultResponseV1 {
@@ -1612,7 +1776,7 @@ async fn should_return_a_single_item_outcome_from_the_latest_attempt() {
     .with_owner_balance(Some(456));
     sdk.clone()
         .mock()
-        .expect_batch_wait(attempt.transition(), response.into(), Some(outcome))
+        .expect_batch_wait(signed_inside(attempt), response.into(), Some(outcome))
         .await
         .unwrap();
     let wait = intent.wait().await.unwrap();
@@ -1638,7 +1802,7 @@ async fn should_require_a_verified_success_receipt_for_a_strict_batch_snapshot()
                 .await
                 .unwrap();
             let attempt = &intent.attempts()[0];
-            let st = attempt.transition();
+            let st = signed_inside(attempt);
             let response = WaitForStateTransitionResultResponseV1 {
                 metadata: Some(ResponseMetadata {
                     height: 43,
@@ -1966,8 +2130,7 @@ async fn should_send_no_fallback_the_caller_could_not_keep() {
         .build_at(&original, &key, &signer, None, &version)
         .await
         .unwrap();
-    let expected = legacy.attempts()[0]
-        .transition()
+    let expected = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     network
@@ -2190,14 +2353,20 @@ async fn should_sign_a_transfer_for_the_selected_form_and_bind_wait_to_transacti
         .unwrap();
     assert_eq!(split.form(), StateTransitionForm::Split);
     assert_ne!(split.id(), legacy.id());
+    // Its own bytes are not the ones that are sent, and it says so
     let joined = decode_submission(&split, &version).unwrap();
-    assert_ne!(joined.transaction_id().unwrap(), split.id());
+    assert_eq!(joined.form(), StateTransitionForm::Split);
+    assert_ne!(joined.transition().transaction_id().unwrap(), split.id());
+    assert!(joined.signed_inside().is_none());
+    let inside = decode_submission(&legacy, &version).unwrap();
+    let inside = inside.signed_inside().unwrap();
+    assert_eq!(inside.transaction_id().unwrap(), legacy.id());
     let request = split.broadcast_request_for_state_transition().unwrap();
     assert_eq!(request.witness, split.witness.clone().unwrap());
     let wait = split.wait_for_state_transition_result_request().unwrap();
     assert_eq!(
         wait,
-        wait_request(TransitionSubmission::from_request(&joined, request).id())
+        wait_request(TransitionSubmission::from_request(joined.transition(), request).id())
     );
     assert_eq!(
         sign_identity_transition(unsigned.clone(), &key, &signer, Some(0), &version)
@@ -2559,7 +2728,7 @@ async fn should_keep_retries_and_fall_back_through_the_default_split_relay() {
         .metadata_mut()
         .insert("code", "-32000".parse().unwrap());
     let (outcome, sent, _) = retrying_broadcast(
-        intent.attempts()[1].transition(),
+        signed_inside(&intent.attempts()[1]),
         vec![Attempt::Error(cache), Attempt::Success],
         retries,
     )
@@ -3484,7 +3653,7 @@ fn batch_refusal_pair() -> RefusalStateAroundBlock {
 /// Stub the reading of the two state proofs of the pair `attempt`'s wait carries.
 async fn stub_refusal_state(sdk: &Sdk, attempt: &BatchAttempt, state: RefusalStateVerification) {
     let submission = TransitionSubmission::from_request(
-        attempt.transition(),
+        attempt.transition().transition(),
         attempt
             .raw()
             .broadcast_request_for_state_transition()
@@ -3616,3 +3785,5 @@ async fn should_fail_a_batch_intents_wait_when_the_pair_of_its_refusal_does_not_
     );
     assert!(intent.resolution().is_none());
 }
+
+mod refused_batches;

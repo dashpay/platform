@@ -33,27 +33,33 @@ enum DashSdkBatchMarshal {
             return .documentCreate(
                 contractId: try a.id("contractId"), documentType: try a.string("documentType"),
                 properties: try properties(a), entropy: try optionalBytes(a, "entropy"),
-                payment: try payment(a), contestFund: try a.optionalUInt64("contestFund"))
+                payment: try payment(a), contestFund: try a.optionalUInt64("contestFund"),
+                actionFeeAgreement: try actionFeeAgreement(a))
         case "documentReplace":
             return .documentReplace(
                 contractId: try a.id("contractId"), documentType: try a.string("documentType"),
-                documentId: try a.id("documentId"), properties: try properties(a), payment: try payment(a))
+                documentId: try a.id("documentId"), properties: try properties(a), payment: try payment(a),
+                actionFeeAgreement: try actionFeeAgreement(a))
         case "documentDelete":
             return .documentDelete(
                 contractId: try a.id("contractId"), documentType: try a.string("documentType"),
-                documentId: try a.id("documentId"), payment: try payment(a))
+                documentId: try a.id("documentId"), payment: try payment(a),
+                actionFeeAgreement: try actionFeeAgreement(a))
         case "documentTransfer":
             return .documentTransfer(
                 contractId: try a.id("contractId"), documentType: try a.string("documentType"),
-                documentId: try a.id("documentId"), recipientId: try a.id("recipientId"), payment: try payment(a))
+                documentId: try a.id("documentId"), recipientId: try a.id("recipientId"), payment: try payment(a),
+                actionFeeAgreement: try actionFeeAgreement(a))
         case "documentUpdatePrice":
             return .documentUpdatePrice(
                 contractId: try a.id("contractId"), documentType: try a.string("documentType"),
-                documentId: try a.id("documentId"), price: try a.uint64("price"), payment: try payment(a))
+                documentId: try a.id("documentId"), price: try a.uint64("price"), payment: try payment(a),
+                actionFeeAgreement: try actionFeeAgreement(a))
         case "documentPurchase":
             return .documentPurchase(
                 contractId: try a.id("contractId"), documentType: try a.string("documentType"),
-                documentId: try a.id("documentId"), price: try a.uint64("price"), payment: try payment(a))
+                documentId: try a.id("documentId"), price: try a.uint64("price"), payment: try payment(a),
+                actionFeeAgreement: try actionFeeAgreement(a))
         case "tokenMint":
             return .tokenMint(
                 contractId: try a.id("contractId"), tokenPosition: try a.uint16("tokenPosition"),
@@ -147,6 +153,23 @@ enum DashSdkBatchMarshal {
             tokenContractPosition: position, paymentTokenContractId: contract,
             minimumTokenCost: minimum, maximumTokenCost: maximum,
             gasFeesPaidBy: try gasFeesPaidBy(payer, "\(p.name).gasFeesPaidBy"))
+    }
+
+    /// The `actionFeeAgreement` of a document item or of a single document
+    /// write, or `nil` when omitted or `null`. An omitted `feeMultiplier` is
+    /// `null`, a fixed fee: React Native drops a `null` field on iOS.
+    static func actionFeeAgreement(_ a: DashSdkTokensArgs) throws -> DocumentActionFeeAgreement? {
+        guard let fee = try a.optionalObject("actionFeeAgreement") else { return nil }
+        return DocumentActionFeeAgreement(
+            owner: try fee.uint64("owner"), moderators: try fee.uint64("moderators"),
+            feeMultiplier: try fee.optionalObject("feeMultiplier").map(feeMultiplier))
+    }
+
+    /// An `AgreedFeeMultiplier`.
+    static func feeMultiplier(_ a: DashSdkTokensArgs) throws -> AgreedFeeMultiplier {
+        AgreedFeeMultiplier(
+            knownPermille: try a.uint64("knownPermille"),
+            increaseTolerancePercent: try a.uint16("increaseTolerancePercent"))
     }
 
     private static func gasFeesPaidBy(_ text: String, _ name: String) throws -> BatchItem.GasFeesPaidBy {

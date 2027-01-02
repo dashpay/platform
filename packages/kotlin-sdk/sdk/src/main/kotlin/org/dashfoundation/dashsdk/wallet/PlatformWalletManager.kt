@@ -5969,7 +5969,11 @@ data class DashPayUnlockStatus(
      * correct seed; a foreign-seed signature fails on-chain validation).
      */
     val seedMismatch: Boolean = false,
-    /** Deferred contact-crypto entries queued (from the 1 Hz poll). */
+    /**
+     * Deferred contact-crypto operations waiting for an unlock (from the 1 Hz poll): payment
+     * accounts of contacts to build, up to two for one contact, and requests made with a contact
+     * code to check. Not a number of contacts. Contact details to decrypt are not counted.
+     */
     val pendingAccountBuilds: Int = 0,
 )
 

@@ -1,5 +1,6 @@
 //! Document operations
 
+mod action_fee;
 mod create;
 mod delete;
 mod erase;
@@ -14,6 +15,10 @@ mod transfer;
 mod util;
 
 // Re-export functions from submodules
+pub use action_fee::{
+    convert_action_fee_agreement, dash_sdk_document_action_fee_quote, AgreedFeeMultiplierJson,
+    DocumentActionFeeAgreementJson,
+};
 pub use create::{dash_sdk_document_create, DashSDKDocumentCreateParams};
 pub use delete::{
     dash_sdk_document_delete, dash_sdk_document_delete_and_wait,

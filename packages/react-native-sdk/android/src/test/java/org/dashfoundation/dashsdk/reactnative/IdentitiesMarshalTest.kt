@@ -18,6 +18,7 @@ import org.dashfoundation.dashsdk.identity.WithdrawalStatus
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
+import org.dashfoundation.dashsdk.wallet.UnfinishedAssetLock
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -345,6 +346,48 @@ class IdentitiesMarshalTest {
         assertEquals(true, keyRow["hasPrivateKey"])
         assertNull(keyRow["contractBoundsData"])
         assertEquals(13, keyRow.size)
+    }
+
+    @Test
+    fun shouldWriteAnUnfinishedLockWithWhatItsActionNames() {
+        val txid = ByteArray(32) { it.toByte() }
+        val displayed = txid.reversed().joinToString("") { "%02x".format(it) }
+        val identityId = ByteArray(32) { 0xbb.toByte() }
+        val outPoint = IdentitiesMarshal.builtOutPoint(Args(JavaOnlyMap.of("txid", displayed, "vout", 7.0), "outPoint"))
+        assertArrayEquals("the SDK takes the txid in wire order", txid, outPoint.txid)
+        assertEquals(7, outPoint.vout)
+
+        fun action(kind: String, index: Int? = null, identity: String? = null) =
+            mapOf("kind" to kind, "identityIndex" to index, "identityId" to identity)
+        val actions = mapOf(
+            UnfinishedAssetLock.Action.RegisterIdentity(3) to action("registerIdentity", 3),
+            UnfinishedAssetLock.Action.RegistrationSlotTaken(4) to action("registrationSlotTaken", 4),
+            UnfinishedAssetLock.Action.TopUpIdentity(identityId) to action("topUpIdentity", identity = "bb".repeat(32)),
+            UnfinishedAssetLock.Action.LoadIdentity(5) to action("loadIdentity", 5),
+            UnfinishedAssetLock.Action.AssignRecipient to action("assignRecipient"),
+        )
+        for ((action, written) in actions) {
+            val lock = UnfinishedAssetLock(
+                outPoint = outPoint,
+                fundingType = TrackedAssetLock.FundingType.IDENTITY_TOP_UP,
+                status = TrackedAssetLock.Status.RECOVERED_FROM_CHAIN,
+                amountDuffs = 250_000L,
+                action = action,
+                acknowledged = true,
+            )
+            assertEquals(
+                mapOf(
+                    "outPointTxid" to displayed,
+                    "outPointVout" to 7.0,
+                    "fundingType" to 1,
+                    "status" to 5,
+                    "amountDuffs" to "250000",
+                    "action" to written,
+                    "acknowledged" to true,
+                ),
+                IdentitiesMarshal.unfinishedAssetLock(lock),
+            )
+        }
     }
 
     @Test

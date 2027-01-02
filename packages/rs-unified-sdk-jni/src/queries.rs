@@ -27,11 +27,11 @@ use rs_sdk_ffi::{
     dash_sdk_data_contract_fetch_result_free, dash_sdk_data_contract_fetch_with_serialization,
     dash_sdk_data_contract_get_property_constraints,
     dash_sdk_data_contract_json_expand_property_type_shorthands,
-    dash_sdk_data_contracts_fetch_by_range, dash_sdk_document_average, dash_sdk_document_count,
-    dash_sdk_document_fetch_history, dash_sdk_document_search, dash_sdk_document_sum,
-    dash_sdk_dpns_check_availability, dash_sdk_dpns_get_usernames,
-    dash_sdk_dpns_normalize_username, dash_sdk_dpns_resolve, dash_sdk_dpns_search,
-    dash_sdk_evonode_get_proposed_epoch_blocks_by_ids,
+    dash_sdk_data_contracts_fetch_by_range, dash_sdk_document_action_fee_quote,
+    dash_sdk_document_average, dash_sdk_document_count, dash_sdk_document_fetch_history,
+    dash_sdk_document_search, dash_sdk_document_sum, dash_sdk_dpns_check_availability,
+    dash_sdk_dpns_get_usernames, dash_sdk_dpns_normalize_username, dash_sdk_dpns_resolve,
+    dash_sdk_dpns_search, dash_sdk_evonode_get_proposed_epoch_blocks_by_ids,
     dash_sdk_evonode_get_proposed_epoch_blocks_by_range, dash_sdk_group_get_action_signers,
     dash_sdk_group_get_actions, dash_sdk_group_get_info, dash_sdk_identities_fetch_balances,
     dash_sdk_identities_fetch_contract_keys, dash_sdk_identity_fetch,
@@ -1951,6 +1951,63 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
                 contract.as_ptr(),
                 contract.len(),
                 document_type.as_ptr(),
+            )
+        };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// What `documentType` charges for `action` in action fees (protocol version 14), with the
+/// agreement to pay it, as the JSON `dash_sdk_document_action_fee_quote` returns:
+/// `{"charged": {"owner", "moderators"}, "agreement": {"owner", "moderators", "fee_multiplier"}}`,
+/// or the JSON text `null` when the type charges nothing for it. The agreement is the JSON the
+/// document writes and the batch items take.
+///
+/// * `serialized_contract` is as for `dataContractGetPropertyConstraints`: the contract the user
+///   was shown. No network call.
+/// * `action` is `"create"`, `"replace"`, `"delete"`, `"transfer"`, `"update_price"` or
+///   `"purchase"`.
+/// * `known_permille` is the fee multiplier the fee shown is priced with, a `u64` in the bits of
+///   the `jlong` (a negative one is a multiplier above `Long.MAX_VALUE`), and
+///   `increase_tolerance_percent` how far above it the executing epoch's may be.
+///
+/// Returns the JSON, or null after throwing: `NotFound` for a document type the contract does
+/// not declare, `SerializationError` for bytes that are not a contract, `InvalidParameter` for a
+/// null or empty argument, an unknown action or a number out of range.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documentActionFeeQuote(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+    serialized_contract: JByteArray,
+    document_type: JString,
+    action: JString,
+    known_permille: jlong,
+    increase_tolerance_percent: jint,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(contract) = read_bytes(env, &serialized_contract, "serializedContract") else {
+            return ptr::null_mut();
+        };
+        let document_type = require_cstr!(env, document_type, "documentType");
+        let action = require_cstr!(env, action, "action");
+        let Some(increase_tolerance_percent) =
+            jint_u16(env, increase_tolerance_percent, "increaseTolerancePercent")
+        else {
+            return ptr::null_mut();
+        };
+        // `contract`, `document_type` and `action` outlive the synchronous call.
+        let result = unsafe {
+            dash_sdk_document_action_fee_quote(
+                sdk as *const SDKHandle,
+                contract.as_ptr(),
+                contract.len(),
+                document_type.as_ptr(),
+                action.as_ptr(),
+                known_permille as u64,
+                increase_tolerance_percent,
             )
         };
         unsafe { unwrap_string(env, result) }

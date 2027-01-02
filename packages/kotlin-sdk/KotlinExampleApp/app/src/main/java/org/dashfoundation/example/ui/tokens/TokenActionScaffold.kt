@@ -249,6 +249,8 @@ fun TokenActionScaffold(
     tokenSummaryRows: @Composable () -> Unit = {},
     submitTestTag: String = "tokenAction.submitButton",
     backBlocked: Boolean = false,
+    failedTitle: String = "$title failed",
+    notConfirmedTitle: String = failedTitle,
     content: @Composable () -> Unit,
 ) {
     // Leaving pops the entry and clears [viewModel] with it, so a form whose
@@ -318,13 +320,21 @@ fun TokenActionScaffold(
 
     ErrorAlertDialog(
         message = viewModel.error,
-        title = "$title failed",
+        // Held: the action may have been sent, so it did not simply fail.
+        title = if (viewModel.held) notConfirmedTitle else failedTitle,
         onDismiss = { viewModel.error = null },
     )
 
-    // A result the user must read before the form closes
-    // ([TokenActionViewModel.showNoticeUntilDismissed]); dismissing it lets
-    // the submit finish and the form pop.
+    TokenActionNoticeDialog(viewModel)
+}
+
+/**
+ * A result the user must read before the form closes
+ * ([TokenActionViewModel.showNoticeUntilDismissed]); dismissing it lets the
+ * submit finish and the form pop.
+ */
+@Composable
+internal fun TokenActionNoticeDialog(viewModel: TokenActionViewModel) {
     viewModel.notice?.let { notice ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissNotice() },

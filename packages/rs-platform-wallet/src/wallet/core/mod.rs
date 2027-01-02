@@ -5,6 +5,7 @@ mod broadcast;
 mod fee;
 pub mod generation;
 mod send;
+mod send_stored;
 mod sign_message;
 pub mod spend_observer;
 pub mod stored_coin;

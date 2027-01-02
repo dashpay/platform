@@ -1,5 +1,6 @@
 package org.dashfoundation.example.util
 
+import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -237,5 +238,18 @@ class KeyLimitsFormattingTest {
         assertNull(read[6])
         assertEquals(ULong.MAX_VALUE, read[-1])
         assertTrue(KeyLimitsFormatting.remainingBudgets(null).isEmpty())
+    }
+
+    @Test
+    fun shouldNameWhatAKeyIsBoundTo() {
+        val id = ByteArray(32) { 0x44 }
+        val base58 = Base58.encode(id)
+        val short = "${base58.take(6)}…${base58.takeLast(6)}"
+        assertEquals("Contract $short", KeyLimitsFormatting.bounds(ContractBounds.SingleContract(id)))
+        assertEquals(
+            "Contract $short, type note",
+            KeyLimitsFormatting.bounds(ContractBounds.SingleContractDocumentType(id, "note")),
+        )
+        assertEquals("Contract group $short", KeyLimitsFormatting.bounds(ContractBounds.ContractGroup(id)))
     }
 }

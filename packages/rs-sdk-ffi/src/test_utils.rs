@@ -3,7 +3,8 @@
 pub mod test_utils {
     use crate::sdk::SDKWrapper;
     use crate::signer::{SignCompletionCallback, SignerVTable, VTableSigner};
-    use crate::types::{DashSDKPutSettings, SDKHandle};
+    use crate::types::{dash_sdk_string_free, DashSDKPutSettings, SDKHandle};
+    use crate::{dash_sdk_error_free, DashSDKErrorCode, DashSDKResult};
     use dash_context_provider::{ContractSource, SpvContextProvider};
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -15,8 +16,8 @@ pub mod test_utils {
     use dash_sdk::dpp::version::PlatformVersion;
     use dash_sdk::platform::transition::put_settings::PutSettings;
     use rs_sdk_trusted_context_provider::LocalContextResolver;
-    use std::ffi::CString;
-    use std::os::raw::c_void;
+    use std::ffi::{CStr, CString};
+    use std::os::raw::{c_char, c_void};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -29,12 +30,39 @@ pub mod test_utils {
     /// A mock SDK handle pinned to the latest protocol version, for calls that need a feature
     /// the default mock's version does not have yet.
     pub fn create_mock_sdk_handle_at_latest_version() -> *mut SDKHandle {
+        create_mock_sdk_handle_at(PlatformVersion::latest())
+    }
+
+    /// A mock SDK handle pinned to `platform_version`.
+    pub fn create_mock_sdk_handle_at(platform_version: &'static PlatformVersion) -> *mut SDKHandle {
         let mut wrapper = SDKWrapper::new_mock();
         wrapper.sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(dash_sdk::dpp::version::PlatformVersion::latest())
+            .with_version(platform_version)
             .build()
-            .expect("a mock SDK at the latest version");
+            .expect("a mock SDK at the version asked for");
         Box::into_raw(Box::new(wrapper)) as *mut SDKHandle
+    }
+
+    /// The JSON value of a string result, or its error code and message; frees both.
+    pub fn take_json_result(
+        result: DashSDKResult,
+    ) -> Result<serde_json::Value, (DashSDKErrorCode, String)> {
+        unsafe {
+            if !result.error.is_null() {
+                let error = &*result.error;
+                let outcome = (
+                    error.code,
+                    CStr::from_ptr(error.message).to_string_lossy().into_owned(),
+                );
+                dash_sdk_error_free(result.error);
+                return Err(outcome);
+            }
+            let text = result.data as *mut c_char;
+            let value =
+                serde_json::from_str(&CStr::from_ptr(text).to_string_lossy()).expect("JSON result");
+            dash_sdk_string_free(text);
+            Ok(value)
+        }
     }
 
     /// A mock SDK handle that builds at the latest protocol version, on a network a verified

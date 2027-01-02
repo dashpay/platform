@@ -165,8 +165,9 @@ impl WalletCommits {
         self.backend.as_ref()
     }
 
-    /// Commit `changeset`: on `Ok` it is on disk, on `Err` nothing of it is, now or later. The one
-    /// exception is [`PersistenceErrorKind::Unsettled`]: a restart may find it.
+    /// Commit `changeset`: on `Ok` it is on disk, on `Err` nothing of it is, now or later. The
+    /// exceptions are [`PersistenceErrorKind::Unsettled`] and a [`PersistenceErrorKind::Fatal`]
+    /// from a host whose commit or rollback failed: a restart may find it.
     pub(crate) fn commit(
         &self,
         mut changeset: PlatformWalletChangeSet,

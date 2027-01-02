@@ -44,8 +44,8 @@ use std::ptr;
 ///   withdraws again.
 /// - `ErrorPendingOperationStore` (103): the operation could not be recorded,
 ///   so nothing was sent.
-/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
-///   message that says to check the balance: an earlier withdrawal from this
+/// - `ErrorEarlierOperationUnattributed` (134), with a message that says to
+///   check the balance: an earlier withdrawal from this
 ///   account was closed by this call with nothing to show whether it
 ///   executed. Nothing was signed. The refusal is made once; calling again
 ///   withdraws.

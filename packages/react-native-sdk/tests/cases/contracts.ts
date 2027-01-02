@@ -26,6 +26,17 @@ const allSections = {
   contractConfigJson: '{"canBeDeleted":false}',
 };
 const ref = { contractId: C, documentType: 'note', documentId: D };
+const fee = {
+  owner: '10000000',
+  moderators: '100000000',
+  feeMultiplier: { knownPermille: '1000', increaseTolerancePercent: 20 },
+};
+const feeQuoteArgs = {
+  serializedContract: '00ff',
+  documentType: 'note',
+  action: 'create' as const,
+  feeMultiplier: fee.feeMultiplier,
+};
 const reason = { text: 'spam', reasonDocumentId: D };
 const lifecycle = {
   state: 'deleted',
@@ -115,6 +126,12 @@ export const cases: ForwardCase[] = [
     [M, { serializedContract: '00ff', documentType: 'note', propertiesJson: '{}', ownerId: I }],
     { rule: 'positive', violation: 'NotMet', message: 'not met' },
   ),
+  forward('documentActionFeeQuote', [M, feeQuoteArgs], 'documentActionFeeQuote', [M, feeQuoteArgs], {
+    chargedOwner: '10000000',
+    chargedModerators: '100000000',
+    agreement: fee,
+  }),
+  forward('documentActionFeeQuote', [M, feeQuoteArgs], 'documentActionFeeQuote', [M, feeQuoteArgs], null, 'not charged'),
   forward('splitDataContractUpdateSource', ['{}'], 'splitDataContractUpdateSource', ['{}'], {
     documents: '{}',
     tokens: null,
@@ -282,6 +299,64 @@ export const cases: ForwardCase[] = [
     'purchaseDocument',
     [M, W, { ...ref, purchaserId: I, price: '1000' }],
     '{"$id":"x"}',
+  ),
+
+  // What the signer agrees to pay in action fees crosses on every write a type may charge for
+  forward(
+    'createDocument',
+    [M, W, { ownerIdentityId: I, contractId: C, documentType: 'note', propertiesJson: '{}', actionFeeAgreement: fee }],
+    'createDocument',
+    [M, W, { ownerIdentityId: I, contractId: C, documentType: 'note', propertiesJson: '{}', actionFeeAgreement: fee }],
+    '{"$id":"x"}',
+    'with an action fee agreement',
+  ),
+  forward(
+    'replaceDocument',
+    [M, W, { ...ref, ownerIdentityId: I, propertiesJson: '{}', actionFeeAgreement: fee }],
+    'replaceDocument',
+    [M, W, { ...ref, ownerIdentityId: I, propertiesJson: '{}', actionFeeAgreement: fee }],
+    '{"$id":"x"}',
+    'with an action fee agreement',
+  ),
+  forward(
+    'deleteDocument',
+    [M, W, { ...ref, ownerIdentityId: I, actionFeeAgreement: fee }],
+    'deleteDocument',
+    [M, W, { ...ref, ownerIdentityId: I, actionFeeAgreement: fee }],
+    D,
+    'with an action fee agreement',
+  ),
+  forward(
+    'deleteDocumentByValues',
+    [M, W, { ...ref, ownerIdentityId: I, propertiesJson: '{}', actionFeeAgreement: fee }],
+    'deleteDocumentByValues',
+    [M, W, { ...ref, ownerIdentityId: I, propertiesJson: '{}', actionFeeAgreement: fee }],
+    D,
+    'with an action fee agreement',
+  ),
+  forward(
+    'transferDocument',
+    [M, W, { ...ref, ownerIdentityId: I, recipientId: I, actionFeeAgreement: fee }],
+    'transferDocument',
+    [M, W, { ...ref, ownerIdentityId: I, recipientId: I, actionFeeAgreement: fee }],
+    '{"$id":"x"}',
+    'with an action fee agreement',
+  ),
+  forward(
+    'setDocumentPrice',
+    [M, W, { ...ref, ownerIdentityId: I, price: '1', actionFeeAgreement: { ...fee, feeMultiplier: null } }],
+    'setDocumentPrice',
+    [M, W, { ...ref, ownerIdentityId: I, price: '1', actionFeeAgreement: { ...fee, feeMultiplier: null } }],
+    '{"$id":"x"}',
+    'with an action fee agreement',
+  ),
+  forward(
+    'purchaseDocument',
+    [M, W, { ...ref, purchaserId: I, price: '1', actionFeeAgreement: fee }],
+    'purchaseDocument',
+    [M, W, { ...ref, purchaserId: I, price: '1', actionFeeAgreement: fee }],
+    '{"$id":"x"}',
+    'with an action fee agreement',
   ),
 
   // Documents: transitions with the evidence of their wait

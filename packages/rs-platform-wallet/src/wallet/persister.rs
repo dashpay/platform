@@ -384,6 +384,11 @@ impl WalletPersister {
             .commit_or_owe(self.as_the_backend_keeps_it(changeset))
     }
 
+    /// Whether the wallet was removed, so that nothing more is stored for it.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.commits.is_retired()
+    }
+
     /// Write what the backend refused for now ([`WalletCommits::settle`]).
     pub(crate) fn settle(&self) -> Result<(), PersistenceError> {
         self.commits.settle()

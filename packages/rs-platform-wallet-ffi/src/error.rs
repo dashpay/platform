@@ -284,6 +284,14 @@ pub enum PlatformWalletFFIResultCode {
     /// returns this code with `NotSent` when the wallet does not record the
     /// identity. The message names it and suggests a rescan. An already-used
     /// lock alone leaves completion unconfirmed (`MaybeSent`).
+    ///
+    /// A new identity registration or top-up returns it with `NotSent`, once,
+    /// when the check for unfinished locks (132) finds that Platform has used
+    /// an earlier lock for the same purpose: that payment has most likely gone
+    /// through, and the user may be repeating it. The message names the locks.
+    /// The identity or the balance it changed is in the wallet by then, unless
+    /// it could not be read. Show the message; the same call made again is a
+    /// new payment and goes ahead.
     ErrorAssetLockAlreadyConsumed = 24,
     /// Existing-lock recovery attempted to use a lock for the wrong funding
     /// family or bound identity index. A registration lock resumed for
@@ -1537,7 +1545,8 @@ pub enum PlatformWalletFFIResultCode {
     /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again,
     /// unless a lock turns out to be used (24): see there. That call is a new
     /// payment. It is refused again for a lock that became unfinished
-    /// meanwhile.
+    /// meanwhile. An earlier lock the check finds used refuses the call once
+    /// with [`Self::ErrorAssetLockAlreadyConsumed`] (24) instead.
     ///
     /// Returned by `platform_wallet_register_identity_with_funding_signer`,
     /// `platform_wallet_top_up_identity_with_funding_signer` and
@@ -1577,6 +1586,21 @@ pub enum PlatformWalletFFIResultCode {
     /// `platform_wallet_manager_shielded_fund_from_asset_lock`, with their
     /// `_with_wait_result` forms.
     ErrorShieldedTransferUnresolved = 133,
+
+    /// Maps `PlatformWalletError::EarlierOperationUnattributed`: an earlier
+    /// request for this same operation, whose outcome was not known, was
+    /// closed by this call with nothing to show whether it executed. It may
+    /// have. Nothing new was signed or sent: not sent, and not retryable as it
+    /// is, because the user first checks the balance. The refusal is made
+    /// once: the same request made again is a new operation and goes ahead.
+    ///
+    /// Unlike [`Self::ErrorEarlierOperationExecuted`] (102), nothing proves
+    /// that the earlier request went through.
+    ///
+    /// Message: the wallet error's text, which says what to check. It names
+    /// the earlier operation, but it is not a stable format. Swift mirror:
+    /// `PlatformWalletError.earlierOperationUnattributed`.
+    ErrorEarlierOperationUnattributed = 134,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2583,6 +2607,8 @@ impl PlatformWalletFFIResult {
             // Also an assignment refused because Platform already used the
             // lock: this lock cannot be used here either.
             PlatformWalletError::AssetLockAlreadyConsumed(..)
+            // A new payment refused once beside locks found to be used.
+            | PlatformWalletError::EarlierAssetLocksUsed { .. }
             | PlatformWalletError::InvitationAlreadyClaimed { .. } => {
                 PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed
             }
@@ -2955,11 +2981,6 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::AddressSync(..)
             | PlatformWalletError::AddressOperation(..)
             | PlatformWalletError::AddressNotFound(..)
-            // Pending operations. An earlier request closed with nothing to
-            // show whether it executed: the class (not sent, not retryable)
-            // and the message, which says what the user checks before asking
-            // again, carry it.
-            | PlatformWalletError::EarlierOperationUnattributed { .. }
             // Tokens and shielded pools.
             | PlatformWalletError::TokenError(..)
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
@@ -3039,6 +3060,9 @@ impl PlatformWalletFFIResult {
             // An exchange from an identity to itself: the host's argument.
             PlatformWalletError::KeyExchangeSameIdentity => {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
+            }
+            PlatformWalletError::EarlierOperationUnattributed { .. } => {
+                PlatformWalletFFIResultCode::ErrorEarlierOperationUnattributed
             }
             // Never reach this match: the two payment-class wrappers are
             // unwrapped at the top of this function, and `error_json_detail`
@@ -3958,6 +3982,12 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed,
             ),
             (
+                PlatformWalletError::EarlierAssetLocksUsed {
+                    out_points: vec![out_point],
+                },
+                PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed,
+            ),
+            (
                 PlatformWalletError::AssetLockConsumptionUnknown(out_point),
                 PlatformWalletFFIResultCode::ErrorAssetLockConsumptionUnknown,
             ),
@@ -4183,11 +4213,11 @@ mod tests {
         }
     }
 
-    /// An earlier request that was closed with nothing to show whether it executed has no
-    /// code of its own: it crosses under the general code with the wallet's message as it is,
-    /// not a JSON detail, as not sent and not retryable.
+    /// An earlier request that was closed with nothing to show whether it executed crosses with
+    /// the wallet's message as it is, not a JSON detail: a host that does not know the code shows
+    /// that message, which says what to check.
     #[test]
-    fn should_carry_an_unattributed_earlier_operation_under_the_general_code_with_its_message() {
+    fn should_carry_an_unattributed_earlier_operation_under_its_own_code_with_its_message() {
         let id = "000102030405060708090a0b0c0d0e0f".to_string();
         let error = PlatformWalletError::EarlierOperationUnattributed {
             operation: id.clone(),
@@ -4196,7 +4226,11 @@ mod tests {
 
         let mut result: PlatformWalletFFIResult = error.into();
 
-        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorUnknown);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorEarlierOperationUnattributed
+        );
+        assert_eq!(result.code as i32, 134);
         assert_eq!(
             result.payment_delivery,
             PlatformWalletFFIPaymentDelivery::NotSent

@@ -1143,6 +1143,9 @@ async fn should_resume_from_the_rows_what_a_kill_at_each_stage_leaves() {
             Stage::LockRowStored | Stage::LockBroadcast | Stage::LockProved => {
                 unreachable!("no asset lock pays for this operation")
             }
+            Stage::PaymentRowStored | Stage::PaymentSent => {
+                unreachable!("a Core payment is no pending operation")
+            }
             // Nothing left the wallet: the record is gone, and what it held
             // is free for the request to be made again.
             Stage::Reserved | Stage::BytesStored => {

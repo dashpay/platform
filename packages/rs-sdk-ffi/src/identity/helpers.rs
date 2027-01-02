@@ -60,6 +60,8 @@ pub unsafe fn convert_put_settings(put_settings: *const DashSDKPutSettings) -> O
             batch_feature_version: None,
             method_feature_version: None,
             base_feature_version: None,
+            // Put settings carry none of these: the document calls take them in their creation
+            // options
             action_fee_agreement: None,
             contest_fund: None,
             signer_identity_id: None,

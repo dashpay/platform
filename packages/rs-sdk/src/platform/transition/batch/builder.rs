@@ -21,7 +21,7 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::split_form::{
     split_transaction_len, DecodedStateTransition, RawStateTransition, SlotDeclaration,
-    SplitStateTransition, SplitStateTransitionV0, StateTransitionForm,
+    SplitStateTransition, SplitStateTransitionV0, StateTransitionForm, StateTransitionInForm,
 };
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -197,7 +197,7 @@ impl<'a> BatchBuilder<'a> {
         }
         let attempt = plan.sign(form, signer, bundle).await?;
         for range in ranges.values_mut() {
-            range.expose();
+            range.expose(attempt.id());
         }
         Ok(BatchIntent::new(
             sdk,
@@ -343,6 +343,9 @@ impl SigningPlan<'_> {
                 (joined.transition, raw)
             }
         };
-        Ok(BatchAttempt { transition, raw })
+        Ok(BatchAttempt {
+            transition: StateTransitionInForm::new(transition, form),
+            raw,
+        })
     }
 }

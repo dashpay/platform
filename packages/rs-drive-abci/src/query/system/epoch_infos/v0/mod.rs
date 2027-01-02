@@ -513,6 +513,75 @@ mod tests {
         }
     }
 
+    /// A descending request lists the newest epoch first, in the node's unproved answer and in
+    /// what the SDK verifier returns for the proof.
+    #[test]
+    fn should_list_a_descending_request_newest_first_with_and_without_a_proof() {
+        let (platform, state, version) = platform_in_epoch(3);
+        for (start_epoch, count, ascending, expected) in [
+            (3, 3, false, [3u8, 2, 1]),
+            (2, 3, false, [2, 1, 0]),
+            (1, 3, true, [1, 2, 3]),
+        ] {
+            let request = |prove| GetEpochsInfoRequestV0 {
+                start_epoch: Some(start_epoch),
+                count,
+                ascending,
+                prove,
+            };
+            let answer = |prove| {
+                platform
+                    .query_epoch_infos_v0(request(prove), &state, version)
+                    .expect("expected query to succeed")
+                    .into_data()
+                    .expect("expected data")
+            };
+
+            let Some(get_epochs_info_response_v0::Result::Epochs(epochs)) = answer(false).result
+            else {
+                panic!("expected epochs");
+            };
+            assert_eq!(
+                epochs
+                    .epoch_infos
+                    .iter()
+                    .map(|info| info.number)
+                    .collect::<Vec<_>>(),
+                expected.map(u32::from)
+            );
+
+            let mut response = answer(true);
+            let Some(get_epochs_info_response_v0::Result::Proof(proof)) = response.result.take()
+            else {
+                panic!("expected a proof");
+            };
+            response.result = Some(get_epochs_info_response_v0::Result::Proof(signed_proof(
+                proof.grovedb_proof,
+                &root(&platform),
+                response.metadata.as_ref().unwrap(),
+                &quorum_secret_key(),
+                QUORUM_HASH,
+            )));
+            let (infos, _, _) =
+                <ExtendedEpochInfos as FromProof<GetEpochsInfoRequest>>::maybe_from_proof_with_metadata(
+                    GetEpochsInfoRequest {
+                        version: Some(get_epochs_info_request::Version::V0(request(true))),
+                    },
+                    GetEpochsInfoResponse {
+                        version: Some(get_epochs_info_response::Version::V0(response)),
+                    },
+                    Network::Testnet,
+                    version,
+                    &QuorumKeyProvider,
+                )
+                .expect("expected the proof to verify");
+            assert_eq!(
+                infos.unwrap().into_keys().collect::<Vec<_>>(),
+                expected.map(u16::from)
+            );
+        }
+    }
+
     /// The SDK clamps an epoch hint to the highest epoch, and asks for three epochs from there
     /// because the next key would begin a new leading byte. The query is served, and proves
     /// that nothing started.

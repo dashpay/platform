@@ -420,6 +420,52 @@ describe('errors', () => {
     expect(error).toMatchObject({ delivery: 'lockHeld', heldAssetLock });
   });
 
+  it('should name every lock a new payment was refused beside, in the form the acknowledgement takes', async () => {
+    const locks = ['ab', 'cd'].map((byte, vout) => (
+      { txid: byte.repeat(32), vout, outPointHex: `${byte.repeat(32)}:${vout}` }
+    ));
+    const identities = nativeModuleOf('DashSdkIdentities');
+    const userInfo: api.DashSdkErrorInfo = {
+      domain: 'wallet',
+      code: 132,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: 'lockHeld',
+      heldAssetLock: locks[0],
+      unfinishedAssetLocks: locks,
+      retryable: false,
+      message: 'An earlier payment of the same kind is unfinished',
+    };
+    identities.topUpIdentityFromCore.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE, message: userInfo.message, userInfo,
+    });
+    const [M, W] = ['manager-1', 'aa'.repeat(32)];
+
+    const error = await api
+      .topUpIdentityFromCore(M, W, 'bb'.repeat(32), { amountDuffs: '100000', accountIndex: 0 })
+      .catch((reason: unknown) => reason) as api.DashSdkError;
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error.code).toBe(api.UNFINISHED_ASSET_LOCKS_ERROR_CODE);
+    expect(error.unfinishedAssetLocks).toEqual(locks);
+    await api.acknowledgeUnfinishedAssetLock(M, W, error.unfinishedAssetLocks![1]);
+    expect(identities.acknowledgeUnfinishedAssetLock).toHaveBeenCalledWith(M, W, locks[1]);
+
+    // Missing (an error built without the field) and `null` both read as `null`.
+    for (const missing of [undefined, null]) {
+      const other = new api.DashSdkError({ ...userInfo, unfinishedAssetLocks: missing });
+      expect(other.unfinishedAssetLocks).toBeNull();
+    }
+  });
+
+  it('should number the refusal beside unfinished asset locks as Rust does', () => {
+    const rust = readFileSync(
+      path.join(__dirname, '..', '..', 'rs-platform-wallet-ffi', 'src', 'error.rs'),
+      'utf8',
+    );
+    expect(rust).toContain(`    ErrorUnfinishedAssetLocks = ${api.UNFINISHED_ASSET_LOCKS_ERROR_CODE},\n`);
+  });
+
   it('should turn a rejection of an area module into a DashSdkError too', async () => {
     nativeModuleOf('DashSdkWallet').validateMnemonic.mockRejectedValueOnce({
       code: api.NATIVE_ERROR_CODE,

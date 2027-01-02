@@ -43,6 +43,7 @@ import org.dashfoundation.dashsdk.ffi.UnconfirmedInputCoinData
 import org.dashfoundation.dashsdk.ffi.UnconfirmedOutgoingTxRecordData
 import org.dashfoundation.dashsdk.ffi.UnresolvedAssetLockTxRecordData
 import org.dashfoundation.dashsdk.ffi.WalletRestoreData
+import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
@@ -5621,36 +5622,16 @@ class PlatformWalletPersistenceHandler internal constructor(
             val keyRows = database.publicKeyDao().observeByIdentityId(base58).first()
                 .sortedBy { it.keyId }
                 .map { pk ->
-                    // ContractBounds → (kind, 32-byte id, doc-type). Inverse
-                    // of `contractBoundsIdToJson` on the persist side. The
-                    // stored kind decides:
-                    //   * no blob          → kind 0 (unbounded)
-                    //   * stored kind 3    → kind 3 (ContractGroup, no docType)
-                    //   * stored kind 2    → kind 2 with its docType; without
-                    //                        one it demotes to kind 1, as the
-                    //                        Rust loader does
-                    //   * stored kind 1    → kind 1 (SingleContract)
-                    //   * stored kind 0, or a kind this build does not know
-                    //                      → kind 0, the same fallback the
-                    //                        Swift restore path applies,
-                    //                        rather than asserting a
-                    //                        SingleContract bound the key
-                    //                        never had
-                    // A NULL stored kind is a legacy row (schema < 13) and
-                    // keeps the inference those rows have always used:
-                    // blob + docType → kind 2, blob alone → kind 1.
-                    // A blob that fails to decode to 32 bytes degrades to
-                    // kind 0 rather than crashing FFI marshalling.
-                    val boundsId = pk.contractBoundsData?.let { contractBoundsJsonToId(it) }
-                    val hasDocType = !pk.contractBoundsDocumentTypeName.isNullOrEmpty()
-                    val storedKind = pk.contractBoundsKind
-                    val (kind, id) = when {
-                        boundsId == null -> 0.toByte() to ByteArray(0)
-                        storedKind == 3 -> 3.toByte() to boundsId
-                        storedKind == 1 -> 1.toByte() to boundsId
-                        storedKind == 2 || storedKind == null ->
-                            (if (hasDocType) 2 else 1).toByte() to boundsId
-                        else -> 0.toByte() to ByteArray(0)
+                    // ContractBounds → (kind, 32-byte id, doc-type), read by
+                    // [PublicKeyEntity.contractBounds]. Bounds it cannot read
+                    // restore as kind 0 rather than asserting a bound the key
+                    // never had or crashing FFI marshalling.
+                    val bounds = pk.contractBounds
+                    val (kind, id) = when (bounds) {
+                        null -> 0.toByte() to ByteArray(0)
+                        is ContractBounds.SingleContract -> 1.toByte() to bounds.contractId
+                        is ContractBounds.SingleContractDocumentType -> 2.toByte() to bounds.contractId
+                        is ContractBounds.ContractGroup -> 3.toByte() to bounds.contractGroupId
                     }
                     IdentityKeyRestoreData(
                         keyId = pk.keyId,
@@ -5662,7 +5643,7 @@ class PlatformWalletPersistenceHandler internal constructor(
                         contractBoundsKind = kind,
                         contractBoundsId = id,
                         contractBoundsDocumentType =
-                            if (kind.toInt() == 2) pk.contractBoundsDocumentTypeName else null,
+                            (bounds as? ContractBounds.SingleContractDocumentType)?.documentTypeName,
                         totalBudgetIsSome = pk.totalBudget != null,
                         totalBudget = pk.totalBudget ?: 0L,
                         expiresAtIsSome = pk.expiresAt != null,

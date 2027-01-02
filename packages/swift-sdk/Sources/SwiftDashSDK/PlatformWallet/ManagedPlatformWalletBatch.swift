@@ -166,8 +166,9 @@ extension ManagedPlatformWallet {
     ///
     /// - `.included`: a block holds one attempt, with the receipt that proves
     ///   its result code;
-    /// - `.firstNonceConsumed`: no attempt can be included any more, though
-    ///   which transition consumed the nonce is not proved;
+    /// - `.firstNonceConsumed`: the batch's first nonce on at least one of its
+    ///   contracts is proved consumed, so no attempt can be included any more,
+    ///   though which transition consumed it is not proved;
     /// - `.unresolved`: nothing was proved yet. The batch may still execute
     ///   and its nonces stay reserved; resolve it again later.
     ///

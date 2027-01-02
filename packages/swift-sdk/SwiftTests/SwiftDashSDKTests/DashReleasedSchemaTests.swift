@@ -143,6 +143,7 @@ final class DashReleasedSchemaTests: XCTestCase {
             XCTAssertEqual(lock.amountDuffs, 100_000)
             XCTAssertEqual(lock.recipientIsExternal, true)
             XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersistentTransaction>()), 2)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersistentPendingBroadcast>()), 0)
             wallet.name = "migrated and writable"
             try context.save()
             XCTAssertEqual(try context.fetch(FetchDescriptor<PersistentWallet>()).first?.name, "migrated and writable")

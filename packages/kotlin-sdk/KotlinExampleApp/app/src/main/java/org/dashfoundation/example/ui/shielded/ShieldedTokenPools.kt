@@ -6,7 +6,9 @@ import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolSpendKind
 import org.dashfoundation.example.services.tokens.TokenAmounts
+import org.dashfoundation.example.util.maybeSentNote
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
+import org.dashfoundation.example.util.withConsensusCode
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.toHex
@@ -135,16 +137,23 @@ internal data class ShieldedTokenSpendResult(val message: String, val mayHaveGon
 internal const val SHIELDED_TOKEN_SPEND_SUBMITTED =
     "Submitted, pending until the next shielded sync. Do not send it again."
 
+/** What a spend of token pool notes is called in a sentence. Who pays its fee does not change it. */
+internal val ShieldedTokenPoolSpendKind.noun: String
+    get() = when (this) {
+        ShieldedTokenPoolSpendKind.ShieldedTransfer -> "transfer"
+        ShieldedTokenPoolSpendKind.Unshield -> "unshield"
+    }
+
 /**
- * Run [spend] and say what became of it. One that returns is submitted; one
- * that fails with an error Rust marks as possibly sent
- * ([paymentMayHaveGoneThrough]) is reported without inviting a
+ * Run [spend], called [noun] in a sentence, and say what became of it. One
+ * that returns is submitted; one that fails with an error Rust marks as
+ * possibly sent ([paymentMayHaveGoneThrough]) is reported without inviting a
  * retry, which would sign a second spend; any other error means nothing was
  * sent and is rethrown for the form's error line. ← Swift `submit()` of
- * `ShieldedTokenSendSheet` / `ShieldedTokenUnshieldSheet`.
+ * `ShieldedTokenSendSheet` / `ShieldedTokenUnshieldSheet` / `ShieldedTokenBurnSheet`.
  */
 internal suspend fun shieldedTokenSpendResult(
-    kind: ShieldedTokenPoolSpendKind,
+    noun: String,
     spend: suspend () -> Unit,
 ): ShieldedTokenSpendResult = try {
     spend()
@@ -153,16 +162,34 @@ internal suspend fun shieldedTokenSpendResult(
     throw e
 } catch (e: Exception) {
     if (!paymentMayHaveGoneThrough(e)) throw e
-    val noun = when (kind) {
-        ShieldedTokenPoolSpendKind.ShieldedTransfer -> "transfer"
-        ShieldedTokenPoolSpendKind.Unshield -> "unshield"
-    }
+    val note = maybeSentNote(
+        e, "The $noun may have gone through; a shielded sync confirms it once it lands. Do not retry.",
+    )
     ShieldedTokenSpendResult(
-        "The $noun may have gone through; a shielded sync confirms it once it lands. " +
-            "Do not retry. (${e.message ?: e.toString()})",
+        "$note (${withConsensusCode(e.message ?: e.toString(), e)})",
         mayHaveGoneThrough = true,
     )
 }
+
+/** Who pays the fee of a spend from a token's shielded pool. ← Swift `ShieldedTokenFeePayer`. */
+internal enum class ShieldedTokenFeePayer(val label: String) {
+    /** The account's shielded credits pay (transition types 26 and 27). */
+    CreditPool("Shielded credits"),
+
+    /** A token batch one of the wallet's identities signs and pays for. */
+    Identity("Identity"),
+}
+
+/** One of the wallet's identities, as a spend form lists it. */
+internal data class SpendingIdentity(val idBase58: String, val label: String)
+
+/**
+ * The identity a form spends with: the chosen one while the wallet still has
+ * it, otherwise the wallet's only identity, which needs no choosing; null when
+ * there is a choice to make.
+ */
+internal fun spendingIdentity(identities: List<SpendingIdentity>, chosenBase58: String?): SpendingIdentity? =
+    identities.firstOrNull { it.idBase58 == chosenBase58 } ?: identities.singleOrNull()
 
 /** "≈ X tokens if the token has N decimals (from this app's token cache)." Display only. */
 internal fun shieldedTokenDecimalsHint(amount: ULong, token: TokenEntity): String =

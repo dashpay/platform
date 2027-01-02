@@ -95,8 +95,9 @@ val updated = manager.resolvePendingBatch(walletId, identityId, selected.intentI
 ```
 
 Pass the hex `intentId` from the list. `Included` carries a verified receipt.
-`FirstNonceConsumed` means no attempt can still land, but does not establish
-which transition consumed the nonce. `Unresolved` keeps the reservation.
+`FirstNonceConsumed` means the batch's first nonce on at least one of its
+contracts is used, so no attempt can still land, but does not establish which
+transition consumed it. `Unresolved` keeps the reservation.
 On failure inspect `BatchException.mayStillExecute` and `underlying`. An
 unreadable report, a missing recovery record or a failed recovery beside a
 settled record cannot rule out execution.

@@ -112,6 +112,35 @@ final class KeyLimitsFormattingTests: XCTestCase {
         )
     }
 
+    func testBoundsNameAContractGroupAsAGroup() {
+        let id = Data(repeating: 0x44, count: 32)
+        XCTAssertEqual(
+            KeyLimitsFormatting.bounds(.contractGroup(id: id)),
+            "Contract group \(KeyLimitsFormatting.shortId(id))"
+        )
+    }
+
+    /// The path the key list and the key details take: the stored row, read
+    /// as the key they show.
+    func testAStoredGroupBoundKeyShowsItsGroup() throws {
+        let groupId = Data(repeating: 0x44, count: 32)
+        let row = PersistentPublicKey(
+            keyId: 11,
+            purpose: .authentication,
+            securityLevel: .high,
+            keyType: .ecdsaSecp256k1,
+            publicKeyData: Data(repeating: 0x02, count: 33),
+            contractBounds: [groupId],
+            contractBoundsKind: 3,
+            identityId: "identity"
+        )
+        let bounds = try XCTUnwrap(try XCTUnwrap(row.toIdentityPublicKey()).contractBounds)
+        XCTAssertEqual(
+            KeyLimitsFormatting.bounds(bounds),
+            "Contract group \(KeyLimitsFormatting.shortId(groupId))"
+        )
+    }
+
     // MARK: Starting expiry
 
     private let day: TimeInterval = 86_400

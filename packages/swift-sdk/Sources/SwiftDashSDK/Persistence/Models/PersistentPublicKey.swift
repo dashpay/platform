@@ -249,8 +249,10 @@ extension PersistentPublicKey {
     /// so the document-type qualifier survives a SwiftData round-trip
     /// (without this, the DashPay encryption/decryption keys'
     /// `contactRequest` scope would silently weaken to a whole-
-    /// contract `.singleContract` bound), and on kind 1
-    /// `.singleContract`. Kind 3 and kind 0 both report no bounds.
+    /// contract `.singleContract` bound), on kind 1
+    /// `.singleContract`, and on kind 3 `.contractGroup`, whose id is a
+    /// group id. Kind 0, and a kind this build does not know, report no
+    /// bounds.
     public func toIdentityPublicKey() -> IdentityPublicKey? {
         guard let purpose = purposeEnum,
               let securityLevel = securityLevelEnum,
@@ -258,25 +260,16 @@ extension PersistentPublicKey {
             return nil
         }
 
-        // Validate the persisted id is the canonical 32-byte
-        // contract identifier before constructing a
-        // `ContractBounds` variant. Downstream FFI marshalling
-        // (`ManagedPlatformWallet.pinContractBounds`) hard-asserts
-        // a 32-byte payload, so a corrupt / short / over-long
-        // row would crash on the NEXT call instead of being
-        // rejected here. Drop the bounds projection on length
-        // mismatch — the rest of the key is still recoverable.
-        // A `ContractGroup` bound (kind 3) has no variant on the
-        // DPP-layer `ContractBounds`, and its id is a group id, not a
-        // contract id, so projecting it as `.singleContract` would
-        // claim a bound the key does not have. Report no bounds
-        // instead; the row keeps the group bound for the FFI restore
-        // path, which does model it. Same for a kind this build does
-        // not know.
+        // Project a bound only from a 32-byte id. On any other length report
+        // no bounds, so the rest of the key stays readable; the FFI
+        // marshalling (`ManagedPlatformWallet.pinContractBounds`) would
+        // refuse such an id with `PlatformWalletError.invalidParameter`.
         let bounds: ContractBounds?
         let boundsKind = effectiveContractBoundsKind
-        if (1...2).contains(boundsKind), let id = contractBounds?.first, id.count == 32 {
-            if boundsKind == 2,
+        if (1...3).contains(boundsKind), let id = contractBounds?.first, id.count == 32 {
+            if boundsKind == 3 {
+                bounds = .contractGroup(id: id)
+            } else if boundsKind == 2,
                 let docTypeName = contractBoundsDocumentTypeName, !docTypeName.isEmpty {
                 bounds = .singleContractDocumentType(id: id, documentTypeName: docTypeName)
             } else {
@@ -301,14 +294,11 @@ extension PersistentPublicKey {
         )
     }
 
-    /// Create from IdentityPublicKey, preserving both
-    /// `ContractBounds` variants (id + optional document-type name).
+    /// Create from IdentityPublicKey, preserving every
+    /// `ContractBounds` variant (kind, id, optional document-type name).
     public static func from(_ publicKey: IdentityPublicKey, identityId: String) -> PersistentPublicKey? {
         let boundsIds: [Data]?
         let docTypeName: String?
-        // The DPP-layer enum has no `ContractGroup` variant, so this
-        // path only ever writes kinds 0, 1 and 2. Group-bound keys
-        // reach the store through the FFI persist path.
         let kind: Int
         switch publicKey.contractBounds {
         case .singleContract(let id):
@@ -319,6 +309,10 @@ extension PersistentPublicKey {
             boundsIds = [id]
             docTypeName = name
             kind = 2
+        case .contractGroup(let id):
+            boundsIds = [id]
+            docTypeName = nil
+            kind = 3
         case .none:
             boundsIds = nil
             docTypeName = nil

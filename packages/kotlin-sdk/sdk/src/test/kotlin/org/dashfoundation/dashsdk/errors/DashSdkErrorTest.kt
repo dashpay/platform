@@ -1782,6 +1782,55 @@ class DashSdkErrorTest {
     }
 
     /**
+     * A new payment refused beside unfinished asset locks has its own code
+     * (132), with every lock decoded from Rust's JSON detail, whatever class
+     * Rust gave it: a registration is not sent, a top-up holds the lock to
+     * resume. Never retryable as it is. A detail that does not decode keeps
+     * the code in Generic.
+     */
+    @Test
+    fun shouldReportEveryUnfinishedAssetLockThatRefusedANewPayment() {
+        val first = "${"0".repeat(62)}ab:3"
+        val second = "${"cd".repeat(32)}:0"
+        val detailJson = """{"outPoints":["$first","$second"]}"""
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 132, detailJson, 0, 0, NOT_SENT, false,
+        )
+        val registration = DashSdkError.fromNative(native)
+        assertTrue("$registration", registration is DashSdkError.PlatformWallet.UnfinishedAssetLocks)
+        registration as DashSdkError.PlatformWallet.UnfinishedAssetLocks
+        assertEquals(listOf(first, second), registration.outPoints.map { it.outPointHex })
+        // Wire order, as the acknowledgement takes it.
+        assertArrayEquals(byteArrayOf(0xab.toByte()) + ByteArray(31), registration.outPoints[0].txid)
+        assertEquals(3, registration.outPoints[0].vout)
+        assertEquals(PaymentDelivery.NOT_SENT, registration.delivery)
+        assertFalse("resume or acknowledge the locks, not a retry", registration.isRetryable)
+        assertSame(native, registration.native)
+
+        val topUp = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 132, detailJson, 0, 0, LOCK_HELD, false, heldOutPoint,
+            ),
+        )
+        assertTrue("$topUp", topUp is DashSdkError.PlatformWallet.UnfinishedAssetLocks)
+        assertArrayEquals(ByteArray(32) { 7 }, topUp.heldAssetLock!!.txid)
+
+        for (detail in listOf(
+            "not-json",
+            """{"outPoint":["$first"]}""",
+            """{"outPoints":"$first"}""",
+            """{"outPoints":["$first","cd:0"]}""",
+            """{"outPoints":["$first",3]}""",
+        )) {
+            val unread = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 132, detail),
+            )
+            assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
+            assertEquals(132, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+        }
+    }
+
+    /**
      * A spend refused for its fee carries both figures, exact past
      * Long.MAX_VALUE, and Rust's class: nothing was sent. A message that does
      * not decode keeps the code in Generic.

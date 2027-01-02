@@ -96,6 +96,18 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
       identityRecipientUnassigned: false,
     },
   ],
+  unfinishedAssetLocks: [
+    {
+      outPointTxid: 'ee'.repeat(32),
+      outPointVout: 0,
+      fundingType: 0,
+      status: 1,
+      amountDuffs: '50000000',
+      action: { kind: 'registerIdentity', identityIndex: 1, identityId: null },
+      acknowledged: false,
+    },
+  ],
+  refreshUnfinishedAssetLocks: { readFailed: 0, notServed: 0 },
   identityWithdrawals: [
     {
       id: 'ff'.repeat(32),

@@ -440,9 +440,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier transfer from
     /// this account turned out to have executed; calling again transfers
-    /// again. After an error whose `payment` class is `.maybeSent`, a node's
-    /// own refusal included, do not transfer again until the operation is
-    /// resolved or the user gives up on it.
+    /// again. `.earlierOperationUnattributed` means that nothing shows whether
+    /// it did: the user checks the balance before calling again. After an
+    /// error whose `payment` class is `.maybeSent`, a node's own refusal
+    /// included, do not transfer again until the operation is resolved or the
+    /// user gives up on it.
     ///
     /// Returns the addresses that changed. It is empty when the transfer was
     /// proved to have executed by other means than its result, which alone
@@ -1022,9 +1024,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier withdrawal from
     /// this account turned out to have executed; calling again withdraws
-    /// again. After an error whose `payment` class is `.maybeSent`, a node's
-    /// own refusal included, do not withdraw again until the operation is
-    /// resolved or the user gives up on it.
+    /// again. `.earlierOperationUnattributed` means that nothing shows whether
+    /// it did: the user checks the balance before calling again. After an
+    /// error whose `payment` class is `.maybeSent`, a node's own refusal
+    /// included, do not withdraw again until the operation is resolved or the
+    /// user gives up on it.
     ///
     /// Returns the per-address `UpdatedBalance`s the Rust changeset
     /// reports (drained inputs read `0`; the fee-source input retains the

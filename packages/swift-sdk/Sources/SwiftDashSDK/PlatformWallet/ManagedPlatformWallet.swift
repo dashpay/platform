@@ -5738,6 +5738,8 @@ extension ManagedPlatformWallet {
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier transfer of this
     /// sender turned out to have executed; calling again transfers again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again.
     /// After an error whose `payment` class is `.maybeSent`, a node's own
     /// refusal included, do not transfer again until the operation is
     /// resolved or the user gives up on it.
@@ -5830,6 +5832,8 @@ extension ManagedPlatformWallet {
     /// they are, throws `PlatformWalletError.pendingOperationInProgress` and
     /// nothing is signed. `.earlierOperationExecuted` means an earlier one
     /// turned out to have executed; calling again transfers again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again.
     /// After an error whose `payment` class is `.maybeSent`, a node's own
     /// refusal included, do not transfer again until the operation is
     /// resolved or the user gives up on it.
@@ -6039,7 +6043,9 @@ extension ManagedPlatformWallet {
     /// is not known, a second withdrawal of the same identity throws
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier withdrawal
-    /// turned out to have executed; calling again withdraws again. An error
+    /// turned out to have executed; calling again withdraws again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again. An error
     /// whose `payment` class is `.maybeSent`, a node's own refusal
     /// included, usually leaves the operation open: do not withdraw again
     /// until it is resolved or the user gives up on it. The class does not
@@ -7655,6 +7661,12 @@ extension ManagedPlatformWallet {
     /// `nil` states the current fund to join, read just before signing. A
     /// document that joins no contest ignores it.
     ///
+    /// `actionFeeAgreement` is what the owner agrees to pay in action fees,
+    /// from `SDK.documentActionFeeQuote(serializedContract:documentType:action:feeMultiplier:)`
+    /// over the contract the user was shown. `nil` agrees to nothing, and
+    /// Platform then refuses the write where the document type charges for it
+    /// (see ``DocumentActionFeeAgreement``).
+    ///
     /// Lifetime contract: the `signer` instance MUST stay alive for the
     /// duration of the synchronous FFI call inside this async wrapper
     /// (Rust holds a `passUnretained` ctx pointer to the underlying
@@ -7667,16 +7679,17 @@ extension ManagedPlatformWallet {
         documentType: String,
         propertiesJSON: String,
         signer: KeychainSigner,
-        maxContestFund: UInt64? = nil
+        maxContestFund: UInt64? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> (Identifier, String) {
         try await createDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
             propertiesJSON: propertiesJSON, signer: signer, maxContestFund: maxContestFund,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``createDocument(ownerIdentityId:contractId:documentType:propertiesJSON:signer:maxContestFund:)``
+    /// ``createDocument(ownerIdentityId:contractId:documentType:propertiesJSON:signer:maxContestFund:actionFeeAgreement:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// document's id and canonical JSON. Refuses, fails and succeeds exactly
     /// as the plain call does.
@@ -7686,12 +7699,13 @@ extension ManagedPlatformWallet {
         documentType: String,
         propertiesJSON: String,
         signer: KeychainSigner,
-        maxContestFund: UInt64? = nil
+        maxContestFund: UInt64? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> WalletWriteResult<(Identifier, String)> {
         let (value, evidence) = try await createDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
             propertiesJSON: propertiesJSON, signer: signer, maxContestFund: maxContestFund,
-            waitEvidence: .keepWalletWrite)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keepWalletWrite)
         return WalletWriteResult(value: value, evidence: evidence)
     }
 
@@ -7702,6 +7716,7 @@ extension ManagedPlatformWallet {
         propertiesJSON: String,
         signer: KeychainSigner,
         maxContestFund: UInt64?,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
@@ -7742,18 +7757,21 @@ extension ManagedPlatformWallet {
                             documentType.withCString { typePtr in
                                 propertiesJSON.withCString { propsPtr in
                                     documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_create_document_with_signer_with_wait_result(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            contractBp.baseAddress!,
-                                            typePtr,
-                                            propsPtr,
-                                            contestFund,
-                                            signerHandle,
-                                            outBp.baseAddress!,
-                                            &documentJsonPtr,
-                                            waitResultOut
-                                        )
+                                        actionFeeAgreement.withFFIPointer { agreementPtr -> PlatformWalletFFIResult in
+                                            platform_wallet_create_document_with_signer_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                contractBp.baseAddress!,
+                                                typePtr,
+                                                propsPtr,
+                                                contestFund,
+                                                agreementPtr,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                &documentJsonPtr,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -7804,22 +7822,26 @@ extension ManagedPlatformWallet {
     /// is pinned with `withExtendedLifetime` across the synchronous FFI
     /// call (Rust holds a `passUnretained` ctx pointer to the
     /// underlying `KeychainSigner`).
+    ///
+    /// `actionFeeAgreement` is what the signing identity agrees to pay for
+    /// the replace, as `createDocument` takes it.
     public func replaceDocument(
         ownerIdentityId: Identifier,
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
         propertiesJSON: String,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> (Identifier, String) {
         try await replaceDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
             documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``replaceDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)``
+    /// ``replaceDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:actionFeeAgreement:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// document's id and canonical JSON. Refuses, fails and succeeds exactly
     /// as the plain call does.
@@ -7829,12 +7851,13 @@ extension ManagedPlatformWallet {
         documentType: String,
         documentId: Identifier,
         propertiesJSON: String,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> WalletWriteResult<(Identifier, String)> {
         let (value, evidence) = try await replaceDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
             documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
-            waitEvidence: .keepWalletWrite)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keepWalletWrite)
         return WalletWriteResult(value: value, evidence: evidence)
     }
 
@@ -7845,6 +7868,7 @@ extension ManagedPlatformWallet {
         documentId: Identifier,
         propertiesJSON: String,
         signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
@@ -7874,18 +7898,21 @@ extension ManagedPlatformWallet {
                                 documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
                                     propertiesJSON.withCString { propsPtr in
                                         documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                            platform_wallet_document_replace_with_wait_result(
-                                                handle,
-                                                ownerBp.baseAddress!,
-                                                contractBp.baseAddress!,
-                                                typePtr,
-                                                docBp.baseAddress!,
-                                                propsPtr,
-                                                signerHandle,
-                                                outBp.baseAddress!,
-                                                &documentJsonPtr,
-                                                waitResultOut
-                                            )
+                                            actionFeeAgreement.withFFIPointer { agreementPtr -> PlatformWalletFFIResult in
+                                                platform_wallet_document_replace_with_wait_result(
+                                                    handle,
+                                                    ownerBp.baseAddress!,
+                                                    contractBp.baseAddress!,
+                                                    typePtr,
+                                                    docBp.baseAddress!,
+                                                    propsPtr,
+                                                    agreementPtr,
+                                                    signerHandle,
+                                                    outBp.baseAddress!,
+                                                    &documentJsonPtr,
+                                                    waitResultOut
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -7917,20 +7944,25 @@ extension ManagedPlatformWallet {
     /// `platform_wallet_document_delete`). Delete returns no document
     /// body, so there is no canonical JSON — callers remove the local
     /// `PersistentDocument` row by id.
+    ///
+    /// `actionFeeAgreement` is what the owner agrees to pay for
+    /// the delete, as `createDocument` takes it.
     public func deleteDocument(
         ownerIdentityId: Identifier,
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> Identifier {
         try await deleteDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
-            documentId: documentId, signer: signer, waitEvidence: .discard
+            documentId: documentId, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``deleteDocument(ownerIdentityId:contractId:documentType:documentId:signer:)``
+    /// ``deleteDocument(ownerIdentityId:contractId:documentType:documentId:signer:actionFeeAgreement:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// deleted document's id. Refuses, fails and succeeds exactly as the
     /// plain call does.
@@ -7939,11 +7971,13 @@ extension ManagedPlatformWallet {
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> WalletWriteResult<Identifier> {
         let (value, evidence) = try await deleteDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
-            documentId: documentId, signer: signer, waitEvidence: .keepWalletWrite)
+            documentId: documentId, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keepWalletWrite)
         return WalletWriteResult(value: value, evidence: evidence)
     }
 
@@ -7953,6 +7987,7 @@ extension ManagedPlatformWallet {
         documentType: String,
         documentId: Identifier,
         signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: Identifier, evidence: Evidence) {
         let handle = self.handle
@@ -7977,16 +8012,19 @@ extension ManagedPlatformWallet {
                             documentType.withCString { typePtr in
                                 documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
                                     documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_document_delete_with_wait_result(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            contractBp.baseAddress!,
-                                            typePtr,
-                                            docBp.baseAddress!,
-                                            signerHandle,
-                                            outBp.baseAddress!,
-                                            waitResultOut
-                                        )
+                                        actionFeeAgreement.withFFIPointer { agreementPtr -> PlatformWalletFFIResult in
+                                            platform_wallet_document_delete_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                contractBp.baseAddress!,
+                                                typePtr,
+                                                docBp.baseAddress!,
+                                                agreementPtr,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -8021,22 +8059,26 @@ extension ManagedPlatformWallet {
     /// Routes through
     /// `IdentityWallet::delete_document_by_values_with_signer` (via
     /// `platform_wallet_document_delete_by_values`).
+    ///
+    /// `actionFeeAgreement` is what the owner agrees to pay for
+    /// the delete, as `createDocument` takes it.
     public func deleteDocument(
         ownerIdentityId: Identifier,
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
         propertiesJSON: String,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> Identifier {
         try await deleteDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
             documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)``
+    /// ``deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:actionFeeAgreement:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// deleted document's id. Refuses, fails and succeeds exactly as the
     /// plain call does.
@@ -8046,12 +8088,13 @@ extension ManagedPlatformWallet {
         documentType: String,
         documentId: Identifier,
         propertiesJSON: String,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> WalletWriteResult<Identifier> {
         let (value, evidence) = try await deleteDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
             documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
-            waitEvidence: .keepWalletWrite)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keepWalletWrite)
         return WalletWriteResult(value: value, evidence: evidence)
     }
 
@@ -8062,6 +8105,7 @@ extension ManagedPlatformWallet {
         documentId: Identifier,
         propertiesJSON: String,
         signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: Identifier, evidence: Evidence) {
         let handle = self.handle
@@ -8088,17 +8132,20 @@ extension ManagedPlatformWallet {
                                 documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
                                     propertiesJSON.withCString { propsPtr in
                                         documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                            platform_wallet_document_delete_by_values_with_wait_result(
-                                                handle,
-                                                ownerBp.baseAddress!,
-                                                contractBp.baseAddress!,
-                                                typePtr,
-                                                docBp.baseAddress!,
-                                                propsPtr,
-                                                signerHandle,
-                                                outBp.baseAddress!,
-                                                waitResultOut
-                                            )
+                                            actionFeeAgreement.withFFIPointer { agreementPtr -> PlatformWalletFFIResult in
+                                                platform_wallet_document_delete_by_values_with_wait_result(
+                                                    handle,
+                                                    ownerBp.baseAddress!,
+                                                    contractBp.baseAddress!,
+                                                    typePtr,
+                                                    docBp.baseAddress!,
+                                                    propsPtr,
+                                                    agreementPtr,
+                                                    signerHandle,
+                                                    outBp.baseAddress!,
+                                                    waitResultOut
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -8202,21 +8249,26 @@ extension ManagedPlatformWallet {
     /// `platform_wallet_document_transfer`). Only valid for a document
     /// type whose schema marks it `transferable`; the caller gates the
     /// action against that flag.
+    ///
+    /// `actionFeeAgreement` is what the signing identity agrees to pay for
+    /// the transfer, as `createDocument` takes it.
     public func transferDocument(
         ownerIdentityId: Identifier,
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
         recipientId: Identifier,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> (Identifier, String) {
         try await transferDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
-            documentId: documentId, recipientId: recipientId, signer: signer, waitEvidence: .discard
+            documentId: documentId, recipientId: recipientId, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``transferDocument(ownerIdentityId:contractId:documentType:documentId:recipientId:signer:)``
+    /// ``transferDocument(ownerIdentityId:contractId:documentType:documentId:recipientId:signer:actionFeeAgreement:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// document's id and canonical JSON. Refuses, fails and succeeds exactly
     /// as the plain call does.
@@ -8226,12 +8278,13 @@ extension ManagedPlatformWallet {
         documentType: String,
         documentId: Identifier,
         recipientId: Identifier,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> WalletWriteResult<(Identifier, String)> {
         let (value, evidence) = try await transferDocument(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
             documentId: documentId, recipientId: recipientId, signer: signer,
-            waitEvidence: .keepWalletWrite)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keepWalletWrite)
         return WalletWriteResult(value: value, evidence: evidence)
     }
 
@@ -8242,6 +8295,7 @@ extension ManagedPlatformWallet {
         documentId: Identifier,
         recipientId: Identifier,
         signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
@@ -8272,18 +8326,21 @@ extension ManagedPlatformWallet {
                                 documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
                                     recipientBytes.withUnsafeBufferPointer { recipBp -> PlatformWalletFFIResult in
                                         documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                            platform_wallet_document_transfer_with_wait_result(
-                                                handle,
-                                                ownerBp.baseAddress!,
-                                                contractBp.baseAddress!,
-                                                typePtr,
-                                                docBp.baseAddress!,
-                                                recipBp.baseAddress!,
-                                                signerHandle,
-                                                outBp.baseAddress!,
-                                                &documentJsonPtr,
-                                                waitResultOut
-                                            )
+                                            actionFeeAgreement.withFFIPointer { agreementPtr -> PlatformWalletFFIResult in
+                                                platform_wallet_document_transfer_with_wait_result(
+                                                    handle,
+                                                    ownerBp.baseAddress!,
+                                                    contractBp.baseAddress!,
+                                                    typePtr,
+                                                    docBp.baseAddress!,
+                                                    recipBp.baseAddress!,
+                                                    agreementPtr,
+                                                    signerHandle,
+                                                    outBp.baseAddress!,
+                                                    &documentJsonPtr,
+                                                    waitResultOut
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -8320,21 +8377,26 @@ extension ManagedPlatformWallet {
     /// `platform_wallet_document_set_price`). Only valid for a document
     /// type whose schema enables a trade mode; the caller gates the
     /// action against that flag.
+    ///
+    /// `actionFeeAgreement` is what the signing identity agrees to pay for
+    /// the price update, as `createDocument` takes it.
     public func setDocumentPrice(
         ownerIdentityId: Identifier,
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
         price: UInt64,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> (Identifier, String) {
         try await setDocumentPrice(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
-            documentId: documentId, price: price, signer: signer, waitEvidence: .discard
+            documentId: documentId, price: price, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``setDocumentPrice(ownerIdentityId:contractId:documentType:documentId:price:signer:)``
+    /// ``setDocumentPrice(ownerIdentityId:contractId:documentType:documentId:price:signer:actionFeeAgreement:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// document's id and canonical JSON. Refuses, fails and succeeds exactly
     /// as the plain call does.
@@ -8344,11 +8406,13 @@ extension ManagedPlatformWallet {
         documentType: String,
         documentId: Identifier,
         price: UInt64,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> WalletWriteResult<(Identifier, String)> {
         let (value, evidence) = try await setDocumentPrice(
             ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
-            documentId: documentId, price: price, signer: signer, waitEvidence: .keepWalletWrite)
+            documentId: documentId, price: price, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keepWalletWrite)
         return WalletWriteResult(value: value, evidence: evidence)
     }
 
@@ -8359,6 +8423,7 @@ extension ManagedPlatformWallet {
         documentId: Identifier,
         price: UInt64,
         signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
@@ -8385,18 +8450,21 @@ extension ManagedPlatformWallet {
                             documentType.withCString { typePtr in
                                 documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
                                     documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_document_set_price_with_wait_result(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            contractBp.baseAddress!,
-                                            typePtr,
-                                            docBp.baseAddress!,
-                                            price,
-                                            signerHandle,
-                                            outBp.baseAddress!,
-                                            &documentJsonPtr,
-                                            waitResultOut
-                                        )
+                                        actionFeeAgreement.withFFIPointer { agreementPtr -> PlatformWalletFFIResult in
+                                            platform_wallet_document_set_price_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                contractBp.baseAddress!,
+                                                typePtr,
+                                                docBp.baseAddress!,
+                                                price,
+                                                agreementPtr,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                &documentJsonPtr,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -8429,21 +8497,26 @@ extension ManagedPlatformWallet {
     /// `platform_wallet_document_purchase`). Consensus rejects a
     /// purchase where the buyer is the current owner — the caller's UI
     /// gates against that self-buy case.
+    ///
+    /// `actionFeeAgreement` is what the purchaser agrees to pay for
+    /// the purchase, as `createDocument` takes it.
     public func purchaseDocument(
         purchaserId: Identifier,
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
         price: UInt64,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> (Identifier, String) {
         try await purchaseDocument(
             purchaserId: purchaserId, contractId: contractId, documentType: documentType,
-            documentId: documentId, price: price, signer: signer, waitEvidence: .discard
+            documentId: documentId, price: price, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``purchaseDocument(purchaserId:contractId:documentType:documentId:price:signer:)``
+    /// ``purchaseDocument(purchaserId:contractId:documentType:documentId:price:signer:actionFeeAgreement:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// document's id and canonical JSON. Refuses, fails and succeeds exactly
     /// as the plain call does.
@@ -8453,11 +8526,13 @@ extension ManagedPlatformWallet {
         documentType: String,
         documentId: Identifier,
         price: UInt64,
-        signer: KeychainSigner
+        signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> WalletWriteResult<(Identifier, String)> {
         let (value, evidence) = try await purchaseDocument(
             purchaserId: purchaserId, contractId: contractId, documentType: documentType,
-            documentId: documentId, price: price, signer: signer, waitEvidence: .keepWalletWrite)
+            documentId: documentId, price: price, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keepWalletWrite)
         return WalletWriteResult(value: value, evidence: evidence)
     }
 
@@ -8468,6 +8543,7 @@ extension ManagedPlatformWallet {
         documentId: Identifier,
         price: UInt64,
         signer: KeychainSigner,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
@@ -8494,18 +8570,21 @@ extension ManagedPlatformWallet {
                             documentType.withCString { typePtr in
                                 documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
                                     documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_document_purchase_with_wait_result(
-                                            handle,
-                                            purchaserBp.baseAddress!,
-                                            contractBp.baseAddress!,
-                                            typePtr,
-                                            docBp.baseAddress!,
-                                            price,
-                                            signerHandle,
-                                            outBp.baseAddress!,
-                                            &documentJsonPtr,
-                                            waitResultOut
-                                        )
+                                        actionFeeAgreement.withFFIPointer { agreementPtr -> PlatformWalletFFIResult in
+                                            platform_wallet_document_purchase_with_wait_result(
+                                                handle,
+                                                purchaserBp.baseAddress!,
+                                                contractBp.baseAddress!,
+                                                typePtr,
+                                                docBp.baseAddress!,
+                                                price,
+                                                agreementPtr,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                &documentJsonPtr,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -8577,11 +8656,18 @@ extension ManagedPlatformWallet {
     /// call is refused after that too, with `.invalidParameter` and nothing
     /// built: call again once that one was sent or has ended.
     ///
+    /// Throws `PlatformWalletError.assetLockAlreadyConsumed` once, with nothing
+    /// built and the class `.notSent`, when that check finds that Platform has
+    /// used an earlier registration lock: the user may be repeating a
+    /// registration that went through. Its identity is in the wallet by then
+    /// where it could be read. Show the message; a new payment goes ahead.
+    ///
     /// A registration that was sent is a pending operation until its outcome is
     /// proved, after a restart too. Until then this throws
     /// `PlatformWalletError.pendingOperationInProgress` with nothing built or
     /// signed; `.earlierOperationExecuted` says once that an earlier one, paid by
-    /// another lock, turns out to have registered its identity.
+    /// another lock, turns out to have registered its identity, and
+    /// `.earlierOperationUnattributed` that nothing shows whether it did.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
@@ -8948,9 +9034,8 @@ extension ManagedPlatformWallet {
     /// registration.
     ///
     /// `amountDuffs` must meet the Rust-side minimum top-up asset-lock
-    /// balance; a smaller amount is rejected before any lock is broadcast
-    /// (callers should also gate on the minimum in the UI so a sub-floor
-    /// amount never reaches here). Returns the identity's post-transition
+    /// balance; a smaller amount is rejected, with an error that names the
+    /// minimum, before any lock is built. Returns the identity's post-transition
     /// credit balance; the local `ManagedIdentity` balance is updated inside
     /// the FFI call.
     ///
@@ -8961,6 +9046,12 @@ extension ManagedPlatformWallet {
     /// that names the locks, acknowledge each
     /// (`acknowledgeUnfinishedAssetLock`) and call again: a new payment. Of two
     /// top-ups of one identity started at once, one is refused this way.
+    ///
+    /// Throws `PlatformWalletError.assetLockAlreadyConsumed` once, with nothing
+    /// built and the class `.notSent`, when that check finds that Platform has
+    /// used an earlier lock that paid this identity: the user may be repeating a
+    /// top-up that went through. The identity's balance is read again first.
+    /// Show the message; the same call made again goes ahead.
     public func topUpIdentityWithFunding(
         identityId: Data,
         amountDuffs: UInt64,
@@ -9196,7 +9287,9 @@ extension ManagedPlatformWallet {
     /// minimum (`invalidParameter`), an identity Platform does not know
     /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`), an
     /// unfinished lock of the wallet that pays the same identity
-    /// (`unfinishedAssetLocks`, see below), and a store that does not declare
+    /// (`unfinishedAssetLocks`, see below), such a lock found used by that check
+    /// (`assetLockAlreadyConsumed`, once, as in `topUpIdentityWithFunding`),
+    /// and a store that does not declare
     /// `PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients`
     /// with atomic changesets and asset-lock funding indices.
     ///

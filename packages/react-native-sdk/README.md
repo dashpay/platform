@@ -1635,6 +1635,42 @@ the app wrote, is listed as open with the status `unreadable`, `tag` 0,
 them as "never sent". The wallet does not look for its outcome. Given up, it is
 removed, so it does not stay in the list as `abandoned`.
 
+## Unfinished asset locks
+
+A registration or a top-up paid from Core builds an asset lock first. When the
+app ends before Platform used it, the lock stays unfinished, and the payment it
+was built for may still go through. While a registration lock is unfinished,
+Rust refuses every new registration from Core. While a lock that pays an
+identity is unfinished, it refuses a new top-up of that identity from Core. Both
+reject with wallet code 132 (`UNFINISHED_ASSET_LOCKS_ERROR_CODE`) before
+anything is built or sent, and a restart does not lift it.
+
+- **Recognise it** by `code`, not by `delivery`: that is `lockHeld` for a top-up
+  whose earlier lock can be resumed, and `notSent` otherwise.
+  `unfinishedAssetLocks` of the error names every lock in the way. Go by the
+  error and never by the list below: a listed lock the user agreed to pay beside
+  refuses nothing, nor does a top-up recovered from the chain (`fundingType` 1,
+  `status` 5) below protocol version 16, where the network cannot say whether it
+  was used.
+- **Read the locks** with `unfinishedAssetLocks(managerId, walletId)`: each with
+  its amount, its status and `action`, which says what takes it further
+  (`resumeIdentityWithAssetLock`, `resumeTopUpToRecordedRecipient`, or a step
+  before one of them). Nothing takes a `registrationSlotTaken` one further, and
+  it must not be resumed. `refreshUnfinishedAssetLocks` asks Platform first and
+  drops the ones it has used, except a used registration lock whose identity the
+  wallet does not hold: that one stays listed, and its resume takes the identity
+  in and sends nothing. So a lock that is left can still be a used one.
+- **Let the user decide.** They resume a lock, or agree to pay beside it after a
+  warning that both payments may go through. Pass each lock of the error to
+  `acknowledgeUnfinishedAssetLock`, then make the call again. A refused
+  registration has given its slot back, so call `provisionNewIdentity` first.
+- **When the acknowledgement is refused,** `code` 23 means that there is nothing
+  to agree to: go on with the next lock. `code` 24 means that the lock was used
+  meanwhile, so its payment may have gone through: stop, tell the user, and pay
+  only when they confirm again. Which lock may be acknowledged is Rust's to say.
+- An agreement holds for that lock until the wallet is loaded again. Nothing is
+  stored, and the lock can still be resumed.
+
 ## Errors
 
 Every function rejects with a `DashSdkError` for an error the SDK reported:
@@ -1648,6 +1684,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
+| `unfinishedAssetLocks` | For `wallet` code 132: every earlier asset lock the new payment was refused beside, each in the form of `heldAssetLock`. `null` for every other error (see [Unfinished asset locks](#unfinished-asset-locks)) |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `platformRefusal` | Whether to show the rejection as Platform's refusal, as Rust's wallet marked it: `true` only for a `maybeSent` rejection Platform's consensus rules refused (`consensusCode` names the rule). It stays `maybeSent`, with its hold: show "Platform refused this" with the code and ask the user to check before trying again. `false` for every other error |
 | `message` | For people, not for branching |

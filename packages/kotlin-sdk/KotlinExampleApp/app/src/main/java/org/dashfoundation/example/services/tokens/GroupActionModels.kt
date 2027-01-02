@@ -4,8 +4,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.dashfoundation.dashsdk.tokens.TokenProposedConfigChange
 import org.dashfoundation.example.util.LenientJson
 
 /**
@@ -18,7 +21,8 @@ import org.dashfoundation.example.util.LenientJson
  * {
  *   "actionId": "<base58 32-byte id>",
  *   "type": "mint" | "burn" | "freeze" | "unfreeze" | "destroyFrozenFunds"
- *         | "pause" | "resume" | "setPrice" | "directPurchase" | "<other>",
+ *         | "pause" | "resume" | "setPrice" | "directPurchase" | "configUpdate"
+ *         | "<other>",
  *   "proposer": "<base58 identity id>",
  *   "tokenContractPosition": <u16>,
  *   "closed": <bool>,
@@ -52,6 +56,7 @@ data class GroupActionProposal(
             "resume" -> "Resume"
             "setPrice" -> "Set Price"
             "directPurchase" -> "Direct Purchase"
+            "configUpdate" -> "Config Update"
             else -> type.replaceFirstChar { it.uppercase() }
         }
 
@@ -60,7 +65,23 @@ data class GroupActionProposal(
         get() = type in setOf(
             "mint", "burn", "freeze", "unfreeze", "destroyFrozenFunds",
             "pause", "resume", "setPrice",
-        )
+        ) || proposedConfigChange != null
+
+    /** Whether the proposal changes one item of the token's configuration. */
+    val isConfigUpdate: Boolean get() = type == "configUpdate"
+
+    /**
+     * The proposed configuration change as Rust returned it, to send back
+     * unchanged as a co-signature. Null for another proposal type, and for an
+     * item Rust cannot replay.
+     */
+    val proposedConfigChange: TokenProposedConfigChange?
+        get() {
+            if (!isConfigUpdate) return null
+            val tag = paramString("changeItemTag")?.toIntOrNull() ?: return null
+            val payload = paramString("changeItemPayloadJson") ?: return null
+            return TokenProposedConfigChange(tag, payload)
+        }
 
     fun paramString(key: String): String? =
         (params[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
@@ -85,6 +106,7 @@ data class GroupActionProposal(
                     ?: "Disable direct purchase"
                 "directPurchase" ->
                     "Purchase ${paramString("amount")} for ${paramString("totalCost")} credits"
+                "configUpdate" -> paramString("description") ?: displayLabel
                 else -> displayLabel
             }
         }
@@ -102,6 +124,18 @@ data class GroupActionProposal(
                 emptyList()
             }
         }
+
+        /**
+         * The proposals of the token at [tokenPosition] among [proposals]: the
+         * query answers for a group, which tokens of one contract can share.
+         * Each action once, under the group it was first found at.
+         */
+        fun forToken(
+            proposals: List<Pair<Int, GroupActionProposal>>,
+            tokenPosition: Int,
+        ): List<Pair<Int, GroupActionProposal>> =
+            proposals.filter { it.second.tokenContractPosition == tokenPosition }
+                .distinctBy { it.second.actionIdBase58 }
 
         /** Decode one proposal element (also used for the nav-route payload). */
         fun parse(json: String): GroupActionProposal? = try {
@@ -139,21 +173,21 @@ data class GroupActionSigner(
     val power: Int,
 ) {
     companion object {
-        fun parseList(json: String?): List<GroupActionSigner> {
-            if (json.isNullOrBlank()) return emptyList()
-            return try {
-                LenientJson.parseToJsonElement(json).jsonArray.mapNotNull { element ->
-                    val obj = element as? JsonObject ?: return@mapNotNull null
-                    val id = (obj["identityId"] as? JsonPrimitive)?.content
-                        ?: return@mapNotNull null
-                    GroupActionSigner(
-                        identityIdBase58 = id,
-                        power = (obj["power"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-                    )
-                }
-            } catch (_: Exception) {
-                emptyList()
+        /**
+         * The signers, or null when any of the answer cannot be read: a
+         * missing signer would read as "has not signed", and Platform charges
+         * for a second signature it refuses.
+         */
+        fun parseList(json: String?): List<GroupActionSigner>? = try {
+            LenientJson.parseToJsonElement(json.orEmpty()).jsonArray.map { element ->
+                val signer = element.jsonObject
+                GroupActionSigner(
+                    identityIdBase58 = signer.getValue("identityId").jsonPrimitive.content,
+                    power = signer.getValue("power").jsonPrimitive.int,
+                )
             }
+        } catch (_: Exception) {
+            null
         }
     }
 }

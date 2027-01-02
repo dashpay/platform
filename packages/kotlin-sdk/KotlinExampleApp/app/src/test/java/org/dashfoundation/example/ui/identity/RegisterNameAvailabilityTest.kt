@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.identity
 
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -82,5 +83,36 @@ class RegisterNameAvailabilityTest {
         // A genuinely different name is still offered.
         val other = NameAvailability("bob", "Available", available = true, normalizedLabel = "b0b")
         assertTrue(nameAvailabilityForVisit(other, setOf("a11ce")).available)
+    }
+
+    @Test
+    fun `should register a contested name only with the fund shown for it`() = runTest {
+        val contested = NameAvailability("alice", "Available", available = true, isContested = true)
+        assertFalse("not read yet", contestFundAllowsRegistration(contested, null))
+        val fund = readContestFund("alice") { 10_000_000_000L }
+        assertTrue(contestFundAllowsRegistration(contested, fund))
+        assertEquals(10_000_000_000L, maxContestFund(contested, fund))
+        assertEquals("0.1 DASH (10000000000 credits)", contestFundText(fund))
+
+        val ofAnotherName = ContestFund.Known("bob", 10_000_000_000L)
+        assertFalse(contestFundAllowsRegistration(contested, ofAnotherName))
+        val none = ContestFund.Known("alice", null)
+        assertFalse(contestFundAllowsRegistration(contested, none))
+        assertEquals("None", contestFundText(none))
+    }
+
+    @Test
+    fun `should show why the fund could not be read and not register`() = runTest {
+        val contested = NameAvailability("alice", "Available", available = true, isContested = true)
+        val failed = readContestFund("alice") { error("no connection") }
+        assertEquals("no connection", contestFundText(failed))
+        assertFalse(contestFundAllowsRegistration(contested, failed))
+    }
+
+    @Test
+    fun `should state no fund for a name that is not contested`() {
+        val regular = NameAvailability("a-long-regular-name-2", "Available", available = true)
+        assertTrue(contestFundAllowsRegistration(regular, null))
+        assertEquals(null, maxContestFund(regular, ContestFund.Known(regular.label, 5L)))
     }
 }
