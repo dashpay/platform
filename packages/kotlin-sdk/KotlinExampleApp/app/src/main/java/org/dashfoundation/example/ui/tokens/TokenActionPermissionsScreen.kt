@@ -41,6 +41,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.PendingGroupActions
 import org.dashfoundation.example.navigation.TokenAction
+import org.dashfoundation.example.navigation.TokenHistory
 import org.dashfoundation.example.services.tokens.GroupActionRuleEvaluator
 import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
@@ -94,6 +95,9 @@ fun TokenActionPermissionsScreen(
     val contract by (contractFlow
         ?: remember { kotlinx.coroutines.flow.flowOf<DataContractEntity?>(null) })
         .collectEachAsStateWithLifecycle(initialValue = null)
+    val minimumPoolNotesRules = remember(contract?.serializedContract, token?.position) {
+        GroupActionRuleEvaluator.minimumPoolNotesRules(contract, token?.position)
+    }
 
     // Identity candidates: wallet-owned on the contract's network
     // (falls back to any wallet-owned when the contract isn't loaded —
@@ -242,7 +246,7 @@ fun TokenActionPermissionsScreen(
 
             val identity = resolvedIdentity
             if (identity != null &&
-                GroupActionRuleEvaluator.relevantGroupPositions(currentToken).isNotEmpty()
+                GroupActionRuleEvaluator.relevantGroupPositions(currentToken, minimumPoolNotesRules).isNotEmpty()
             ) {
                 FormSection {
                     ListItem(
@@ -260,6 +264,21 @@ fun TokenActionPermissionsScreen(
                             .testTag("tokenActions.pendingGroupActions"),
                     )
                 }
+            }
+
+            // Recorded events. A public read, so it needs no identity.
+            FormSection {
+                ListItem(
+                    headlineContent = { Text("History") },
+                    supportingContent = { Text("Page through this token's recorded events") },
+                    modifier = Modifier
+                        .clickable {
+                            navController.navigate(
+                                TokenHistory(tokenIdHex, identity?.identityId?.toHex()),
+                            )
+                        }
+                        .testTag("tokenActions.history"),
+                )
             }
 
             FormSection(title = "Actions") {

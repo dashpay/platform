@@ -293,6 +293,7 @@ NativeLoader.preparedFallbacks(): Array<DashSDKException>
 NativeLoader.preparedHandbackFailure(): DashSDKException
 P2pqkhFundingNative.registerIdentity(Long, Int, ByteArray, Long, Long, Int, Long, Array<String>): ByteArray
 P2pqkhFundingNative.topUpIdentity(Long, ByteArray, Int, Long, Long, Long, Long, Array<String>): Long
+P2pqkhNative.addressForms(Long, ByteArray): String
 P2pqkhNative.addresses(Long): String
 P2pqkhNative.addressesToDerive(Long, Int): Long
 P2pqkhNative.awaitingStorage(Long): String
@@ -346,6 +347,7 @@ QueriesNative.dataContractFetchWithSerialization(Long, String): Array<Any>
 QueriesNative.dataContractGetPropertyConstraints(Long, ByteArray, String): String
 QueriesNative.dataContractJsonExpandPropertyTypeShorthands(String): String
 QueriesNative.dataContractsFetchByRange(Long, Int, String, String, Boolean): String
+QueriesNative.documentActionFeeQuote(Long, ByteArray, String, String, Long, Int): String
 QueriesNative.documentAverage(Long, Long, String, String, String, String, String, Long): String
 QueriesNative.documentCount(Long, Long, String, String, String, String, Long): String
 QueriesNative.documentHistory(Long, String, String, String, Int, Long, Long, Int): String
@@ -492,14 +494,14 @@ TrackedMasternodesNative.verifyKey(Long, ByteArray, Int, ByteArray): Int
 TrackedMasternodesNative.withdraw(Long, ByteArray, Long, Int, ByteArray, String, Array<String>): Long
 TransactionsNative.castContestedResourceVote(Long, String, String, String, String, Int, String, ByteArray, ByteArray, Int, Boolean): String
 TransactionsNative.castContestedResourceVoteWithSigner(Long, String, String, String, String, Int, String, ByteArray, ByteArray, Long, Boolean): String
-TransactionsNative.documentCreate(Long, ByteArray, ByteArray, String, String, Long, Long, Array<String>): String
-TransactionsNative.documentDelete(Long, ByteArray, ByteArray, String, ByteArray, Long, Array<String>): ByteArray
-TransactionsNative.documentDeleteByValues(Long, ByteArray, ByteArray, String, ByteArray, String, Long): ByteArray
+TransactionsNative.documentCreateV2(Long, ByteArray, ByteArray, String, String, Long, String, Long, Array<String>): String
+TransactionsNative.documentDeleteByValuesV2(Long, ByteArray, ByteArray, String, ByteArray, String, String, Long): ByteArray
+TransactionsNative.documentDeleteV2(Long, ByteArray, ByteArray, String, ByteArray, String, Long, Array<String>): ByteArray
 TransactionsNative.documentEraseAndObserve(Long, ByteArray, ByteArray, String, ByteArray, Long, Array<String>): String
-TransactionsNative.documentPurchase(Long, ByteArray, ByteArray, String, ByteArray, Long, Long, Array<String>): String
-TransactionsNative.documentReplace(Long, ByteArray, ByteArray, String, ByteArray, String, Long, Array<String>): String
-TransactionsNative.documentSetPrice(Long, ByteArray, ByteArray, String, ByteArray, Long, Long, Array<String>): String
-TransactionsNative.documentTransfer(Long, ByteArray, ByteArray, String, ByteArray, ByteArray, Long, Array<String>): String
+TransactionsNative.documentPurchaseV2(Long, ByteArray, ByteArray, String, ByteArray, Long, String, Long, Array<String>): String
+TransactionsNative.documentReplaceV2(Long, ByteArray, ByteArray, String, ByteArray, String, String, Long, Array<String>): String
+TransactionsNative.documentSetPriceV2(Long, ByteArray, ByteArray, String, ByteArray, Long, String, Long, Array<String>): String
+TransactionsNative.documentTransferV2(Long, ByteArray, ByteArray, String, ByteArray, ByteArray, String, Long, Array<String>): String
 TransactionsNative.identityKeyDisableRefusal(Long, ByteArray, Int): String
 TransactionsNative.parseStateTransition(ByteArray): ByteArray
 TransactionsNative.updateIdentity(Long, ByteArray, ByteArray, IntArray, Long, IntArray, Long, Boolean): String
@@ -508,6 +510,9 @@ TransitionNative.broadcast(Long, ByteArray, ByteArray): String
 TransitionNative.pair(ByteArray, ByteArray): String
 TransitionNative.verifiedReceipt(Long, ByteArray, ByteArray): String
 TxDecodeNative.decodeTransaction(ByteArray, Int): ByteArray
+UnfinishedAssetLocksNative.acknowledgeUnfinishedAssetLock(Long, ByteArray, Int): Unit
+UnfinishedAssetLocksNative.refreshUnfinishedAssetLocks(Long): LongArray
+UnfinishedAssetLocksNative.unfinishedAssetLocks(Long): ByteArray
 WalletDpnsNative.fetchContestVoteState(Long, ByteArray, String): String
 WalletDpnsNative.syncDpnsNames(Long, ByteArray): Long
 WalletDrainNative.attemptFinished(Int): Boolean

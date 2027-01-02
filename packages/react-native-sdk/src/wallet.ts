@@ -258,7 +258,11 @@ export interface WalletBalance {
 
 /** `DashPayUnlockStatus` of both SDKs. */
 export interface WalletUnlockStatus {
-  /** Deferred account-build operations waiting for an unlock. */
+  /**
+   * Deferred operations waiting for an unlock: payment accounts of contacts to
+   * build, up to two for one contact, and requests made with a contact code to
+   * check. Not a number of contacts. Contact details to decrypt are not counted.
+   */
   pendingAccountBuilds: number;
   /** The stored seed does not bind to this wallet: signing that needs it stays disabled. */
   seedMismatch: boolean;

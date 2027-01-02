@@ -6,7 +6,7 @@ mod item;
 mod resolve;
 mod result;
 pub use crate::internal_cache::{
-    PersistedBatchNonceResolution, PersistedBatchNonceSource, PersistedBatchNonces,
+    BatchNonceResolution, PersistedBatchNonceSource, PersistedBatchNonces,
 };
 pub use builder::BatchBuilder;
 pub use bundle::{BatchBundleSigner, BundleSignatures};

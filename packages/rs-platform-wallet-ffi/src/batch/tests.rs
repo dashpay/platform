@@ -43,7 +43,7 @@ use dpp::platform_value::{platform_value, BinaryData};
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
-use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::split_form::{RawStateTransition, StateTransitionInForm};
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
@@ -87,6 +87,7 @@ fn record(state: PendingBatchState) -> PendingBatch {
             last: 2,
         }],
         notes_spent_elsewhere: vec![[9; 32]],
+        refused_on_arrival: false,
         state,
     }
 }
@@ -454,6 +455,16 @@ impl PendingBatchStore for DurableStore {
         self.records.store_pending_batch(batch).await
     }
 
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        self.records
+            .set_refused_on_arrival(intent_id, refused_on_arrival)
+            .await
+    }
+
     async fn pending_batches(
         &self,
         wallet_id: [u8; 32],
@@ -471,7 +482,7 @@ impl PendingBatchStore for DurableStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         self.records.store_signed_batch(batch, transitions).await
     }

@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
+import org.dashfoundation.dashsdk.persistence.contractBounds
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.AddIdentityKey
@@ -53,7 +54,8 @@ import org.dashfoundation.example.util.hexToBytes
  * A key with a budget or an expiry shows them on its row (what is left of the budget only
  * next to the total it was read for, from one remaining-budgets read for every budgeted
  * key), and a **Limits** action (`keyLimits.update.swipe.<keyId>`, Swift's leading-edge
- * swipe in `KeysListView.swift`) that opens [UpdateKeyLimitsScreen].
+ * swipe in `KeysListView.swift`) that opens [UpdateKeyLimitsScreen]. A key bound to a
+ * contract, a document type or a contract group names it on its row.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -176,6 +178,14 @@ fun KeysListScreen(identityIdHex: String, navController: NavHostController) {
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
+                                    )
+                                }
+                                key.contractBounds?.let { bounds ->
+                                    Text(
+                                        KeyLimitsFormatting.bounds(bounds),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("keysList.bounds.${key.keyId}"),
                                     )
                                 }
                             }

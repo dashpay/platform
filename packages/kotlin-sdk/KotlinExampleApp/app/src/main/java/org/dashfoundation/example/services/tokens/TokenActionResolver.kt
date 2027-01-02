@@ -43,6 +43,7 @@ enum class TokenActionKind(
     val subtitle: String,
 ) {
     TRANSFER("transfer", "Transfer", "Move tokens to another identity"),
+    SHIELD("shield", "Shield", "Move tokens into the token's shielded pool"),
     MINT("mint", "Mint", "Issue new tokens"),
     BURN("burn", "Burn", "Destroy tokens you hold"),
     FREEZE("freeze", "Freeze", "Freeze a holder's balance"),
@@ -62,6 +63,22 @@ enum class TokenActionKind(
         "setConventions", "Set / Change Conventions", "Update token name / localizations",
     ),
     UPDATE_MAX_SUPPLY("updateMaxSupply", "Update Max Supply", "Change the maximum supply"),
+    UPDATE_TRADE_MODE("updateTradeMode", "Update Trade Mode", "Allow or stop marketplace trading"),
+    UPDATE_NEW_TOKENS_DESTINATION(
+        "updateNewTokensDestination", "Update Mint Destination", "Change where newly minted tokens go",
+    ),
+    UPDATE_MINTING_DESTINATION_CHOICE(
+        "updateMintingDestinationChoice", "Update Mint Recipient Choice",
+        "Let a mint name its recipient, or not",
+    ),
+    UPDATE_MAIN_CONTROL_GROUP(
+        "updateMainControlGroup", "Update Main Control Group",
+        "Change the group that main-group rules refer to",
+    ),
+    UPDATE_PERMISSIONS(
+        "updatePermissions", "Change Permissions",
+        "Change who may do something, or who may change that rule",
+    ),
     CHANGE_DISTRIBUTION(
         "changeDistribution", "Change Distribution Rules",
         "Change perpetual / pre-programmed distribution",
@@ -250,14 +267,16 @@ object TokenActionResolver {
         val rows = ArrayList<ResolvedTokenAction>(TokenActionKind.entries.size)
 
         // Transfer — always visible; only the paused gate is modelled.
-        rows += ResolvedTokenAction(
-            TokenActionKind.TRANSFER,
-            if (token.isPaused) {
-                TokenActionPermission.Denied("Token is paused")
-            } else {
-                TokenActionPermission.Allowed
-            },
-        )
+        val transfer = if (token.isPaused) {
+            TokenActionPermission.Denied("Token is paused")
+        } else {
+            TokenActionPermission.Allowed
+        }
+        rows += ResolvedTokenAction(TokenActionKind.TRANSFER, transfer)
+        // Shield moves the balance out of the identity like a transfer, so the
+        // row is gated the same way. Whether the token has a shielded pool is
+        // Rust's answer, asked by the form itself.
+        rows += ResolvedTokenAction(TokenActionKind.SHIELD, transfer)
 
         // Mint — plus the "no destination configured" guard.
         rows += ResolvedTokenAction(
@@ -398,22 +417,28 @@ object TokenActionResolver {
             },
         )
 
-        // Conventions / max supply.
-        rows += ResolvedTokenAction(
-            TokenActionKind.SET_CONVENTIONS,
-            TokenActionEvaluator.evaluate(
-                token.conventionsChangeRules, "Conventions change", identity, contract, token,
-            ),
-        )
+        // Max supply.
         rows += ResolvedTokenAction(
             TokenActionKind.UPDATE_MAX_SUPPLY,
-            maxSupplyCoSignGuard(
-                TokenActionEvaluator.evaluate(
-                    token.maxSupplyChangeRules, "Max supply change", identity, contract, token,
-                ),
-                token, identity, contract,
+            TokenActionEvaluator.evaluate(
+                token.maxSupplyChangeRules, "Max supply change", identity, contract, token,
             ),
         )
+
+        // The other configuration forms are not gated on the stored rules: the
+        // wallet builds the update from the live contract and Platform decides
+        // whether this identity may make the change, so a rule that changed
+        // since the contract was stored cannot lock a form.
+        for (kind in listOf(
+            TokenActionKind.SET_CONVENTIONS,
+            TokenActionKind.UPDATE_TRADE_MODE,
+            TokenActionKind.UPDATE_NEW_TOKENS_DESTINATION,
+            TokenActionKind.UPDATE_MINTING_DESTINATION_CHOICE,
+            TokenActionKind.UPDATE_MAIN_CONTROL_GROUP,
+            TokenActionKind.UPDATE_PERMISSIONS,
+        )) {
+            rows += ResolvedTokenAction(kind, TokenActionPermission.Allowed)
+        }
 
         // Change distribution — headline rule fallback chain.
         val distributionRule = distributionChange?.perpetualDistributionRules
@@ -432,35 +457,6 @@ object TokenActionResolver {
         )
 
         return rows
-    }
-
-    /**
-     * A group-gated max-supply change that the proposer cannot complete
-     * alone needs a second signature, and the co-sign screen cannot replay a
-     * config-update proposal yet ([GroupActionProposal.isCoSignSupported]).
-     * Keep the row closed rather than let a member pay for a proposal no one
-     * can finish in this app.
-     */
-    private fun maxSupplyCoSignGuard(
-        permission: TokenActionPermission,
-        token: TokenEntity,
-        identity: IdentityEntity,
-        contract: DataContractEntity?,
-    ): TokenActionPermission {
-        if (!permission.isAllowed) return permission
-        val position = GroupActionRuleEvaluator.inferredGroupPosition(
-            token.maxSupplyChangeRules, token.mainControlGroupPosition,
-        ) ?: return permission
-        val groups = ContractGroups.from(contract) ?: return permission
-        val power = groups.members(position)[Base58.encode(identity.identityId)] ?: 0
-        return if (power >= groups.requiredPower(position)) {
-            permission
-        } else {
-            TokenActionPermission.Denied(
-                "Max supply change: needs co-signers, and this app cannot co-sign " +
-                    "a max-supply proposal yet",
-            )
-        }
     }
 
     private fun pausedGuard(

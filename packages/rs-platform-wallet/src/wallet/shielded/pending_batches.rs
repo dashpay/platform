@@ -10,7 +10,7 @@
 //! of either attempt or a proved consumed first nonce.
 
 use dpp::prelude::Identifier;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::split_form::StateTransitionInForm;
 use rusqlite::{params, Connection};
 
 use super::token_pool::{from_sql_u64, to_sql_u64};
@@ -41,7 +41,8 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             identity_id  BLOB    NOT NULL,
             first_contract BLOB  NOT NULL,
             sequence     INTEGER NOT NULL,
-            protocol_version INTEGER
+            protocol_version INTEGER,
+            refused_on_arrival INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS shielded_pending_batch_attempts (
             intent_id    BLOB    NOT NULL,
@@ -74,6 +75,14 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     if !columns.iter().any(|column| column == "protocol_version") {
         conn.execute(
             "ALTER TABLE shielded_pending_batches ADD COLUMN protocol_version INTEGER",
+            [],
+        )?;
+    }
+    // A batch kept before this was recorded says nothing of its sends: a node may hold it.
+    if !columns.iter().any(|column| column == "refused_on_arrival") {
+        conn.execute(
+            "ALTER TABLE shielded_pending_batches \
+             ADD COLUMN refused_on_arrival INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -111,21 +120,37 @@ pub(super) fn store(
     store_signed(conn, batch, &[])
 }
 
+/// Set whether every send of the kept batch `intent_id` was refused on arrival. Returns whether
+/// the batch is still kept: one settled and removed meanwhile is not inserted again.
+pub(super) fn set_refused_on_arrival(
+    conn: &Connection,
+    intent_id: &[u8; 32],
+    refused_on_arrival: bool,
+) -> Result<bool, PlatformWalletError> {
+    let changed = conn
+        .execute(
+            "UPDATE shielded_pending_batches SET refused_on_arrival = ?2 WHERE intent_id = ?1",
+            params![intent_id.as_slice(), refused_on_arrival],
+        )
+        .map_err(storage("write"))?;
+    Ok(changed > 0)
+}
+
 /// Keep `batch` as [`store`] does and, in the same transaction, the pool deposits the signed
 /// attempts `transitions` carry: either both are kept or neither is.
 pub(super) fn store_signed(
     conn: &mut Connection,
     batch: &PendingBatch,
-    transitions: &[&StateTransition],
+    transitions: &[&StateTransitionInForm],
 ) -> Result<(), PlatformWalletError> {
     let tx = conn.transaction().map_err(storage("begin"))?;
     write(&tx, batch)?;
-    for transition in transitions {
+    for signed in transitions {
         super::token_pool_identity::record_batch_deposits(
             &tx,
             batch.wallet_id,
             batch.identity_id,
-            transition,
+            signed.transition(),
         )?;
     }
     tx.commit().map_err(storage("commit"))
@@ -158,15 +183,17 @@ fn write(tx: &Connection, batch: &PendingBatch) -> Result<(), PlatformWalletErro
         };
         tx.execute(
             "INSERT INTO shielded_pending_batches \
-             (intent_id, wallet_id, identity_id, first_contract, sequence, protocol_version) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (intent_id, wallet_id, identity_id, first_contract, sequence, protocol_version, \
+              refused_on_arrival) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 batch.intent_id.as_slice(),
                 batch.wallet_id.as_slice(),
                 batch.identity_id.as_slice(),
                 batch.first_contract.as_slice(),
                 sequence,
-                batch.protocol_version
+                batch.protocol_version,
+                batch.refused_on_arrival
             ],
         )
         .map_err(storage("write"))?;
@@ -238,7 +265,8 @@ fn read(
 ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
     let mut statement = conn
         .prepare(&format!(
-            "SELECT intent_id, wallet_id, identity_id, first_contract, protocol_version \
+            "SELECT intent_id, wallet_id, identity_id, first_contract, protocol_version, \
+             refused_on_arrival \
              FROM shielded_pending_batches {filter} ORDER BY sequence"
         ))
         .map_err(storage("read"))?;
@@ -250,13 +278,16 @@ fn read(
                 row.get::<_, Vec<u8>>(2)?,
                 row.get::<_, Vec<u8>>(3)?,
                 row.get::<_, Option<u32>>(4)?,
+                row.get::<_, bool>(5)?,
             ))
         })
         .map_err(storage("read"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage("read"))?;
     let mut batches = Vec::with_capacity(intents.len());
-    for (intent_id, wallet_id, identity_id, first_contract, protocol_version) in intents {
+    for (intent_id, wallet_id, identity_id, first_contract, protocol_version, refused_on_arrival) in
+        intents
+    {
         let intent_id = bytes32(intent_id, "intent id")?;
         let wallet_id: WalletId = bytes32(wallet_id, "wallet id")?;
         let identity_id = Identifier::new(bytes32(identity_id, "identity id")?);
@@ -335,6 +366,7 @@ fn read(
             first_contract,
             nonces,
             notes_spent_elsewhere,
+            refused_on_arrival,
             state: PendingBatchState::Unresolved,
         });
     }

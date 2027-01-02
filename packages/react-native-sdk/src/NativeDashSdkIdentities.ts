@@ -75,6 +75,30 @@ export type NativeTrackedAssetLock = {
   identityRecipientUnassigned: boolean;
 };
 
+/** Plain shape of `UnfinishedAssetLock`. */
+export type NativeUnfinishedAssetLock = {
+  outPointTxid: string;
+  outPointVout: number;
+  fundingType: number;
+  status: number;
+  amountDuffs: string;
+  action: NativeUnfinishedAssetLockAction;
+  acknowledged: boolean;
+};
+
+/** Plain shape of `UnfinishedAssetLockAction`. */
+export type NativeUnfinishedAssetLockAction = {
+  kind: string;
+  identityIndex: number | null;
+  identityId: string | null;
+};
+
+/** Plain shape of `UnfinishedAssetLocksRefresh`. */
+export type NativeUnfinishedAssetLocksRefresh = {
+  readFailed: number;
+  notServed: number;
+};
+
 /** Plain shape of `StoredIdentity`. */
 export type NativeStoredIdentity = {
   identityId: string;
@@ -225,6 +249,19 @@ export interface Spec extends TurboModule {
     managerId: string,
     walletId: string,
   ): Promise<Array<NativeTrackedAssetLock>>;
+  unfinishedAssetLocks(
+    managerId: string,
+    walletId: string,
+  ): Promise<Array<NativeUnfinishedAssetLock>>;
+  refreshUnfinishedAssetLocks(
+    managerId: string,
+    walletId: string,
+  ): Promise<NativeUnfinishedAssetLocksRefresh>;
+  acknowledgeUnfinishedAssetLock(
+    managerId: string,
+    walletId: string,
+    outPoint: CodegenTypes.UnsafeObject,
+  ): Promise<void>;
   resumeIdentityWithAssetLock(
     managerId: string,
     walletId: string,

@@ -201,6 +201,22 @@ a network at protocol version 16.
 | TokenTransferActionView.swift | ui/tokens/TokenActionScreens.kt · `TokenAction(transfer)` | ported |
 | TokenUnfreezeActionView.swift | ui/tokens/TokenActionScreens.kt · `TokenAction(unfreeze)` | ported |
 | TokenUpdateMaxSupplyActionView.swift | ui/tokens/TokenActionScreens.kt · `TokenAction(updateMaxSupply)` | ported |
+| TokenConfigChangeForm.swift | ui/tokens/TokenConfigChangeForms.kt | ported |
+| TokenShieldActionView.swift | ui/tokens/TokenPoolDeposits.kt · `TokenAction(shield)` | ported |
+| TokenUpdateActionTakersActionView.swift | ui/tokens/TokenConfigChangeForms.kt · `TokenAction(updatePermissions)` | ported |
+| TokenUpdateConventionsActionView.swift | ui/tokens/TokenConfigChangeForms.kt · `TokenAction(setConventions)` | ported |
+| TokenUpdateMainControlGroupActionView.swift | ui/tokens/TokenConfigChangeForms.kt · `TokenAction(updateMainControlGroup)` | ported |
+| TokenUpdateMintingDestinationChoiceActionView.swift | ui/tokens/TokenConfigChangeForms.kt · `TokenAction(updateMintingDestinationChoice)` | ported |
+| TokenUpdateNewTokensDestinationActionView.swift | ui/tokens/TokenConfigChangeForms.kt · `TokenAction(updateNewTokensDestination)` | ported |
+| TokenUpdateTradeModeActionView.swift | ui/tokens/TokenConfigChangeForms.kt · `TokenAction(updateTradeMode)` | ported |
+
+## Views/TokenHistory/
+
+| Swift file | Android file / route | Status |
+| --- | --- | --- |
+| TokenHistoryView.swift | ui/tokens/TokenHistoryScreen.kt · `TokenHistory` | ported |
+| TokenHistoryPresentation.swift | ui/tokens/TokenHistoryPresentation.kt | ported |
+| TokenHistoryRow.swift | ui/tokens/TokenHistoryScreen.kt | ported |
 
 ## Core/Views/
 

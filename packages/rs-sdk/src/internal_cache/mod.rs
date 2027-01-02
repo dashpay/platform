@@ -13,9 +13,9 @@ use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFet
 use lru::LruCache;
 use persisted::PersistedBatchSources;
 pub use persisted::{PersistedBatchNonceSource, PersistedBatchNonces};
-pub(crate) use ranges::NonceRange;
-pub use ranges::PersistedBatchNonceResolution;
+pub use ranges::BatchNonceResolution;
 use ranges::Reservations;
+pub(crate) use ranges::{first_contract_first, NonceRange};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -106,10 +106,21 @@ pub(crate) struct NonceReservation {
     /// When the cache last handed out a nonce Platform could accept before
     /// this one, which a release restores.
     previous_last_reservation: Option<Instant>,
-    /// Whether the nonce is one a caller asked back
-    /// ([`NonceCache::reuse_identity_nonce`]). A release makes it ready for
-    /// the next transition again, and leaves the cache's own nonce as it is.
-    asked_back: bool,
+    /// How it was handed out, which decides what giving it back does.
+    kind: ReservationKind,
+}
+
+/// How the cache handed out a nonce ([`NonceReservation`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReservationKind {
+    /// The next one of its key, counted in the key's entry.
+    Counted,
+    /// An identity nonce a caller asked back ([`NonceCache::reuse_identity_nonce`]). Given
+    /// back, it is ready for the next transition again.
+    AskedBack,
+    /// The first nonce of a batch no node admitted, on a contract ("Batches no node admitted"
+    /// on [`NonceCache`]). Given back, it is lent to the next transition.
+    Lent,
 }
 
 /// The identity nonces callers asked back ([`NonceCache::reuse_identity_nonce`]):
@@ -207,6 +218,56 @@ pub(crate) struct IdentityContractPair {
 /// took the nonce that way just before it was asked back, or at the same
 /// moment on another thread, then shares it with the one that takes it as
 /// asked back, and Platform refuses whichever comes second, unpaid.
+///
+/// # Batches no node admitted
+///
+/// A signed batch keeps every nonce it reserved until a proof ends it: a node
+/// may hold its bytes and include them later. The proof that ends a batch
+/// nothing included is that its first nonce was used, and no transition of this
+/// client would ever use it: each new nonce is above every reserved one. So a
+/// client whose batches were refused on arrival would run out of the 24 nonces
+/// Platform takes, with nothing it could send to bring the proof about.
+///
+/// For a batch no node admitted, the cache makes that proof possible: once the
+/// batch's intent is dropped, it lends the batch's first nonce on each
+/// contract. No node admitted a batch when every send of it ended in a node's
+/// definite refusal on arrival, or when it was never sent and no record a
+/// caller keeps holds it (one that does may still be sent from that record, and
+/// says itself how its sends ended). A send from a kept record ends the loan,
+/// and one that is refused on arrival starts it again. While its intent is held
+/// nothing of a batch is lent: its holder may send it again at any time, and no
+/// second intent of the same bytes comes to be.
+///
+/// While no proof ends it the batch still counts as one that may execute: a
+/// node saw its bytes.
+///
+/// The nonce goes to the next transition of the identity on that contract: to a
+/// single one, or to a batch, as the start of its range. Platform takes one
+/// transition per nonce and refuses a batch with any nonce it does not take,
+/// unpaid. So at most one of the two ever executes: whichever uses the shared
+/// nonce first, the other can no longer be included. (A block may still have
+/// refused the batch with a fee before that, which uses its first item's nonce
+/// only: a write that borrowed on a later contract then executes after it.) A
+/// proved read shows the nonce taken and the batch over on every contract, and
+/// what is still usable of its ranges returns. A range may run on into the rest of such a
+/// batch, and into others no node admitted whose first nonce it also takes:
+/// every batch it shares a nonce with is ruled out by it, and it by them.
+/// Nothing else is ever handed a nonce a signed batch holds.
+///
+/// What a node may have admitted is counted per send, whichever handle or kept
+/// record sent the batch: a later refusal takes off its own send and no other,
+/// so a batch a node may once have taken is never lent again.
+///
+/// A nonce lent to a range is out until the range is signed, and then held by
+/// that batch like any other of its nonces. One lent to a single transition is
+/// out until a proved read shows it taken, also when the batch it was of is over
+/// before that. The cache is not told whether that transition was sent, so the
+/// rule of "Accepted window" applies to it: once Platform would refuse the new
+/// nonces a transition needs as too far ahead, and the borrower had
+/// [`RESERVATION_SETTLE_TIME`], it is lent again. A nonce is lent only while a proved read of the contract
+/// window, made when it is lent, shows that Platform still takes it. The cache
+/// does not call it handed out from memory ([`NonceCache::is_from_memory`]): a
+/// refusal of it as used already may mean that the batch was included after all.
 ///
 /// # First-time interactions
 ///
@@ -348,7 +409,7 @@ impl NonceCache {
         identity_id: Identifier,
         reservation: NonceReservation,
     ) -> bool {
-        if reservation.asked_back {
+        if reservation.kind == ReservationKind::AskedBack {
             // A compare-and-set, as `release` is: once the nonce was asked
             // back anew and handed to a later transition, this reservation no
             // longer holds it, and that transition's hold stands.
@@ -508,7 +569,7 @@ impl NonceCache {
             nonce,
             id: reservation_id,
             previous_last_reservation: None,
-            asked_back: true,
+            kind: ReservationKind::AskedBack,
         }))
     }
 
@@ -618,22 +679,23 @@ impl NonceCache {
     }
 
     /// Give back `reservation`, an identity-contract nonce of `identity_id` on
-    /// `contract_id` whose transition was never sent ([`Self::release`]).
+    /// `contract_id` whose transition was never sent ([`Self::release`]). The
+    /// first nonce of a batch no node admitted, which was lent, is lent to the
+    /// next transition.
     pub(crate) async fn release_identity_contract_nonce(
         &self,
         identity_id: Identifier,
         contract_id: Identifier,
         reservation: NonceReservation,
     ) -> bool {
-        Self::release(
-            &self.contract_nonces,
-            IdentityContractPair {
-                identity_id,
-                contract_id,
-            },
-            reservation,
-        )
-        .await
+        let key = IdentityContractPair {
+            identity_id,
+            contract_id,
+        };
+        if reservation.kind == ReservationKind::Lent {
+            return self.return_lent_nonce(key, reservation);
+        }
+        Self::release(&self.contract_nonces, key, reservation).await
     }
 
     async fn identity_contract_nonce(
@@ -651,6 +713,16 @@ impl NonceCache {
         };
         loop {
             self.restore_persisted_batches().await?;
+            // The first nonce of a batch no node admitted goes out before a new one.
+            if bump_first {
+                match self.lend_first_nonce(sdk, key).await? {
+                    Ok(Some(lent)) => return Ok((lent.nonce, Some(lent))),
+                    Ok(None) => {}
+                    // A source registered since the restore is unread: read it, and start
+                    // again.
+                    Err(_) => continue,
+                }
+            }
             let handed_out = Self::get_or_fetch_above(
                 &self.contract_nonces,
                 key,
@@ -737,9 +809,11 @@ impl NonceCache {
     /// counted on from a nonce it remembered, and gave this one to no other single transition. `false` for a nonce Platform's was read for, for one that was asked back,
     /// whose holder relies on the refusal ("Nonces asked back" on [`NonceCache`]), and for one
     /// a full window that started again may have handed out twice ("Accepted window" there). A
-    /// batch that may still execute keeps its nonces, so none of them is handed out here. One a
-    /// settled batch used can be: the refusal is then explained by that batch, whose outcome is
-    /// known, and says as little about this transition as another client's would.
+    /// batch that may still execute keeps its nonces, so none of them is handed out here, but
+    /// for the first nonce of one no node admitted, which is lent and is not one from memory
+    /// either ("Batches no node admitted" there). One a settled batch used can be: the refusal
+    /// is then explained by that batch, whose outcome is known, and says as little about this
+    /// transition as another client's would.
     /// Also `false` when the cache no longer knows: the entry was evicted, it was made while the
     /// cache was full and may replace an evicted one, or Platform's nonce was read for a later
     /// nonce since.
@@ -907,7 +981,7 @@ impl NonceCache {
                             nonce: insert_nonce,
                             id: next_reservation_id(),
                             previous_last_reservation: entry.last_reservation,
-                            asked_back: false,
+                            kind: ReservationKind::Counted,
                         };
                         entry.current_nonce = insert_nonce;
                         entry.releasable = reservation.id;
@@ -996,7 +1070,7 @@ impl NonceCache {
             nonce: insert_nonce,
             id: next_reservation_id(),
             previous_last_reservation: last_reservation,
-            asked_back: false,
+            kind: ReservationKind::Counted,
         });
         // A nonce past the window does not hold off reuse: Platform refuses
         // it unless it catches up first, and then the window moves with it.

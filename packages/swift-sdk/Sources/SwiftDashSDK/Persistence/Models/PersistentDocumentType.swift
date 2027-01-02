@@ -227,6 +227,27 @@ extension PersistentDocumentType {
         )
     }
 
+    /// What this type charges for `action`, with the agreement to hand the
+    /// write, or `nil` when it charges nothing: what
+    /// `SDK.documentActionFeeQuote(serializedContract:documentType:action:feeMultiplier:)`
+    /// reads from the parent contract's stored platform serialization. That
+    /// must be the contract the user is shown.
+    ///
+    /// - Throws: `SDKError.invalidState` when the parent contract has no
+    ///   stored serialization, or what the SDK call throws.
+    public func actionFeeQuote(
+        for action: DocumentFeeAction,
+        feeMultiplier: AgreedFeeMultiplier,
+        using sdk: SDK
+    ) throws -> DocumentActionFeeQuote? {
+        try sdk.documentActionFeeQuote(
+            serializedContract: storedContractSerialization(),
+            documentType: name,
+            action: action,
+            feeMultiplier: feeMultiplier
+        )
+    }
+
     /// The first `propertyConstraints` rule a document of this type, created
     /// with `propertiesJSON` and owned by `ownerId`, would break, or `nil`
     /// when it meets every rule judged: what

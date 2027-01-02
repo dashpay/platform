@@ -323,6 +323,16 @@ impl PendingBatchStore for HeldStore {
         self.inner.store_pending_batch(batch).await
     }
 
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        self.inner
+            .set_refused_on_arrival(intent_id, refused_on_arrival)
+            .await
+    }
+
     async fn pending_batches(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
@@ -334,7 +344,7 @@ impl PendingBatchStore for HeldStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         self.inner.store_signed_batch(batch, transitions).await
     }

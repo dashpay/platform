@@ -322,7 +322,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
 /// can always be written back; it receives the proposal's id.
 ///
 /// Returns the confirmed document's canonical JSON (the shape
-/// `TransactionsNative.documentCreate` returns), its Rust string freed here. Null after
+/// `TransactionsNative.documentCreateV2` returns), its Rust string freed here. Null after
 /// throwing; a refusal by Platform carries its consensus code.
 /// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
 /// `String?[1]` that receives the write's evidence JSON on success.

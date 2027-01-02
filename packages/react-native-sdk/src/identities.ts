@@ -200,6 +200,72 @@ export interface TrackedAssetLock {
 }
 
 /**
+ * What takes an unfinished asset lock further, as Rust decided it.
+ *
+ * - `registerIdentity`: resume the registration at `identityIndex` with
+ *   {@link resumeIdentityWithAssetLock}. When the lock already registered its
+ *   identity, the resume returns that one and sends nothing. For a lock rebuilt
+ *   from the chain, whose slot is not known, it is the lowest slot the wallet
+ *   has free, the same for several such locks: read the list again before each
+ *   resume.
+ * - `registrationSlotTaken`: nothing. Another identity is at `identityIndex`,
+ *   the slot the lock registers. Do not resume it: Platform would refuse the
+ *   registration and charge the lock for it.
+ * - `topUpIdentity`: resume the top-up, which pays `identityId`, with
+ *   {@link resumeTopUpToRecordedRecipient}.
+ * - `loadIdentity`: load the identity at `identityIndex` first. The lock tops
+ *   it up, and the wallet does not hold it.
+ * - `assignRecipient`: assign the identity the top-up pays first, with
+ *   {@link assignTopUpRecipient}. The lock records none.
+ *
+ * `identityIndex` and `identityId` are `null` where the kind has none.
+ */
+export interface UnfinishedAssetLockAction {
+  kind:
+    | 'registerIdentity'
+    | 'registrationSlotTaken'
+    | 'topUpIdentity'
+    | 'loadIdentity'
+    | 'assignRecipient';
+  identityIndex: number | null;
+  identityId: IdentityId | null;
+}
+
+/**
+ * An asset lock for an identity's registration or top-up that nothing says
+ * Platform used up, with what takes it further. Every field is Rust's.
+ */
+export interface UnfinishedAssetLock {
+  /** The lock's txid in display order (see {@link Txid}), as the resume calls take it. */
+  outPointTxid: Txid;
+  outPointVout: number;
+  /** As {@link TrackedAssetLock.fundingType}: 0 registration, 1 top-up, 2 top-up not bound to an identity. */
+  fundingType: number;
+  /**
+   * 0 built, 1 broadcast, 2 InstantSend locked, 3 ChainLocked, 5 recovered
+   * from chain. With 5 Platform may have used the lock, and no read has proved
+   * yet whether it did.
+   */
+  status: number;
+  amountDuffs: UInt64String;
+  action: UnfinishedAssetLockAction;
+  /**
+   * Whether the user agreed to pay with a new lock although this one is
+   * unfinished ({@link acknowledgeUnfinishedAssetLock}). It can still be
+   * resumed. Not kept once the wallet is loaded again.
+   */
+  acknowledged: boolean;
+}
+
+/** What {@link refreshUnfinishedAssetLocks} got no answer about; both are 0 when Platform answered for every lock. */
+export interface UnfinishedAssetLocksRefresh {
+  /** Locks whose read failed, for a reason that can pass, such as no connection. */
+  readFailed: number;
+  /** Locks whose state the network does not serve yet: its protocol version is below 16. */
+  notServed: number;
+}
+
+/**
  * Keys of a registration together with the identity slot that derived them:
  * pass the {@link NewIdentityKeySet} of {@link prepareNewIdentityKeys} as it
  * came (its other fields are not read).
@@ -780,6 +846,89 @@ export function trackedAssetLocks(
   walletId: WalletId,
 ): Promise<TrackedAssetLock[]> {
   return call(() => NativeDashSdkIdentities.trackedAssetLocks(managerId, walletId));
+}
+
+/**
+ * The wallet's unfinished asset locks for an identity's registration or
+ * top-up, in the order of their outpoints, each with what takes it further.
+ * Rust decides which locks are listed. Reads only what the wallet holds: call
+ * {@link refreshUnfinishedAssetLocks} first to leave out the ones Platform has
+ * used. A lock that a running registration or top-up is paying with is listed
+ * too.
+ *
+ * Such a lock can refuse a new registration or top-up for the same purpose
+ * (`UNFINISHED_ASSET_LOCKS_ERROR_CODE`), also after a restart. Go by that
+ * error, which names the locks that refused the payment, and never by this
+ * list: a listed lock the user agreed to pay beside refuses nothing, nor does a
+ * top-up (`fundingType` 1) recovered from the chain while the network does not
+ * serve its state (protocol version below 16). The user resumes a lock, or
+ * agrees to pay beside it ({@link acknowledgeUnfinishedAssetLock}).
+ *
+ * iOS: `ManagedPlatformWallet.unfinishedAssetLocks()`. Android:
+ * `ManagedPlatformWallet.unfinishedAssetLocks()`.
+ */
+export function unfinishedAssetLocks(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<UnfinishedAssetLock[]> {
+  return call(
+    () => NativeDashSdkIdentities.unfinishedAssetLocks(managerId, walletId) as Promise<UnfinishedAssetLock[]>,
+  );
+}
+
+/**
+ * Asks Platform about every unfinished asset lock of the wallet and stores
+ * what it proves: a used one leaves the list. It sends no transition and needs
+ * no signer, so a used registration lock whose identity the wallet does not
+ * hold stays listed: its resume takes the identity in.
+ *
+ * It waits for the network, for as long as the SDK's timeouts when Platform
+ * does not answer. A count in the result means that Platform gave no answer
+ * for that many locks, which stay as they were.
+ *
+ * iOS: `ManagedPlatformWallet.refreshUnfinishedAssetLocks()`. Android:
+ * `ManagedPlatformWallet.refreshUnfinishedAssetLocks()`.
+ */
+export function refreshUnfinishedAssetLocks(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<UnfinishedAssetLocksRefresh> {
+  return call(() => NativeDashSdkIdentities.refreshUnfinishedAssetLocks(managerId, walletId));
+}
+
+/**
+ * Records that the user agreed to pay with a new asset lock although the one
+ * at `outPoint` is unfinished: a new registration or top-up is then no longer
+ * refused for this lock. When the lock executes after all, both pay, so call
+ * this only after a warning that names it. `outPoint` can be an entry of
+ * `DashSdkError.unfinishedAssetLocks` as it came.
+ *
+ * It holds for this lock only, until the wallet is loaded again; nothing is
+ * stored or sent. The lock stays listed, with `acknowledged` set, and can still
+ * be resumed.
+ *
+ * Rejects, with nothing recorded, with a `wallet` error. The first two codes
+ * need opposite answers from the app:
+ *
+ * - `code` 23: pass over this lock and go on. The wallet does not track it, or
+ *   no refusal has named it since it was built or the wallet was loaded: the
+ *   warning was about an earlier lock at this outpoint. The new payment is
+ *   refused again when this one stands against it.
+ * - `code` 24: stop, do not pay. The lock was used meanwhile, so its payment
+ *   may have gone through, and the wallet no longer refuses a new one beside
+ *   it. Tell the user, and pay only when they confirm again. The lock keeps
+ *   rejecting with this, so pass over it then.
+ * - `code` 2: the lock funds no registration or top-up of an identity.
+ *
+ * iOS: `ManagedPlatformWallet.acknowledgeUnfinishedAssetLock(outPoint:)`.
+ * Android: `ManagedPlatformWallet.acknowledgeUnfinishedAssetLock(outPoint)`.
+ */
+export function acknowledgeUnfinishedAssetLock(
+  managerId: ManagerId,
+  walletId: WalletId,
+  outPoint: OutPoint,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.acknowledgeUnfinishedAssetLock(managerId, walletId, outPoint));
 }
 
 /**

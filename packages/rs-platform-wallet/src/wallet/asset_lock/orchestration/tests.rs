@@ -372,6 +372,7 @@ fn should_resume_a_top_up_fallback_only_to_the_recorded_identity() {
     let row = |funding_type, status, identity_recipient| TrackedResumeMetadata {
         funding_type,
         identity_index: 0,
+        amount_duffs: 1_000_000,
         status,
         identity_recipient,
         platform_address_recipients: None,
@@ -1359,4 +1360,20 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
     assert_matches!(promotion_err, PlatformWalletError::AssetLockProofWait(_));
 
     assert_downgraded_to_already_consumed(&ctx).await;
+}
+
+/// A load keeps the coins of a lock back only below the latest minimum.
+#[test]
+fn should_ask_no_more_of_a_new_identity_at_an_earlier_version_than_at_the_latest() {
+    let minimum_at = |version: &PlatformVersion| {
+        new_identity_minimum_duffs(dashcore::Network::Testnet, version.protocol_version).unwrap()
+    };
+    let latest = minimum_at(PlatformVersion::latest());
+    for version in PLATFORM_VERSIONS {
+        assert!(
+            minimum_at(version) <= latest,
+            "{}",
+            version.protocol_version
+        );
+    }
 }

@@ -524,6 +524,13 @@ struct OptionsView: View {
                     }
                 }
 
+                Section("Developer") {
+                    NavigationLink(destination: SignedPaymentView()) {
+                        Label("Signed Payment", systemImage: "signature")
+                    }
+                    .accessibilityIdentifier("settings.signedPaymentLink")
+                }
+
                 Section("Diagnostics") {
                     Button(action: exportLogs) {
                         HStack {

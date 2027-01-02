@@ -820,7 +820,7 @@ impl Sdk {
     ) -> Result<(), Error> {
         let transition = decode_submission(raw, platform_version)?;
         let request = checked_raw_broadcast_request(raw, platform_version)?;
-        TransitionSubmission::submit_request(&transition, request, self, settings)
+        TransitionSubmission::submit_request(transition.transition(), request, self, settings)
             .await?
             .1
     }
@@ -838,7 +838,7 @@ impl Sdk {
     ) -> Result<StateTransitionWaitResult, Error> {
         let transition = decode_submission(raw, platform_version)?;
         TransitionSubmission::from_request(
-            &transition,
+            transition.transition(),
             raw.broadcast_request_for_state_transition()?,
         )
         .wait_settling_refusal(
@@ -906,7 +906,8 @@ pub(super) async fn broadcast_and_wait_at(
     let sent_before = possibly_admitted.as_deref() == Some(&true);
     let dispatch = async {
         let (submission, mut broadcast) =
-            TransitionSubmission::submit_request(&transition, request, sdk, settings).await?;
+            TransitionSubmission::submit_request(transition.transition(), request, sdk, settings)
+                .await?;
         // An earlier send may have delivered the bytes, whatever this one was answered.
         if sent_before {
             broadcast = broadcast.map_err(Error::with_result_to_wait_for);
@@ -1392,7 +1393,7 @@ fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
 
 /// A cancelled dispatch leaves the signed bytes live. A later refusal
 /// describes only that node and cannot authorize a replacement signature.
-pub(super) async fn track_admission<T>(
+pub(crate) async fn track_admission<T>(
     possibly_admitted: &mut bool,
     dispatch: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {

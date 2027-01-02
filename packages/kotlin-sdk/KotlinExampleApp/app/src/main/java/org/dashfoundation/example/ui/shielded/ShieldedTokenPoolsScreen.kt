@@ -64,6 +64,7 @@ import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.navigation.ShieldedTokenBurn
 import org.dashfoundation.example.navigation.ShieldedTokenSend
 import org.dashfoundation.example.navigation.ShieldedTokenUnshield
 import org.dashfoundation.example.ui.components.EmissionKey
@@ -302,6 +303,11 @@ fun ShieldedTokenPoolsScreen(walletIdHex: String, navController: NavHostControll
                                     ShieldedTokenUnshield(walletIdHex, balance.tokenId.toHex(), balance.accountIndex),
                                 )
                             },
+                            onBurn = {
+                                navController.navigate(
+                                    ShieldedTokenBurn(walletIdHex, balance.tokenId.toHex(), balance.accountIndex),
+                                )
+                            },
                             onUnwatch = {
                                 val activeManager = manager ?: return@BalanceRow
                                 scope.launch {
@@ -423,6 +429,7 @@ private fun BalanceRow(
     showsAccount: Boolean,
     onSend: () -> Unit,
     onUnshield: () -> Unit,
+    onBurn: () -> Unit,
     onUnwatch: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -504,6 +511,11 @@ private fun BalanceRow(
                     enabled = balance.balance > 0uL,
                     modifier = Modifier.testTag("shieldedTokens.unshieldButton"),
                 ) { Text("Unshield") }
+                TextButton(
+                    onClick = onBurn,
+                    enabled = balance.balance > 0uL,
+                    modifier = Modifier.testTag("shieldedTokens.burnButton"),
+                ) { Text("Burn", color = MaterialTheme.colorScheme.error.copy(alpha = if (balance.balance > 0uL) 1f else 0.38f)) }
             }
         }
     }

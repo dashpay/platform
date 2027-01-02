@@ -14,6 +14,7 @@ use dpp::state_transition::batch_transition::batched_transition::{
 };
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::state_transition::split_form::{StateTransitionForm, StateTransitionInForm};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
 use dpp::version::PlatformVersion;
@@ -52,6 +53,7 @@ fn batch(intent: u8, witness: bool) -> PendingBatch {
             },
         ],
         notes_spent_elsewhere: vec![[9; 32], [8; 32]],
+        refused_on_arrival: false,
         state: PendingBatchState::Unresolved,
     }
 }
@@ -114,7 +116,7 @@ async fn should_drop_a_wallets_pending_batches_with_the_wallet() {
         .is_empty());
 }
 
-fn shield_and_mint(shield_nonce: u64) -> StateTransition {
+fn shield_and_mint(shield_nonce: u64) -> StateTransitionInForm {
     let base = |nonce| {
         TokenBaseTransitionV0 {
             identity_contract_nonce: nonce,
@@ -146,7 +148,7 @@ fn shield_and_mint(shield_nonce: u64) -> StateTransition {
         amount: 1,
         public_note: None,
     };
-    StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+    let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
         owner_id: OWNER,
         transitions: vec![
             BatchedTransition::Token(TokenTransition::Mint(mint.into())),
@@ -155,7 +157,8 @@ fn shield_and_mint(shield_nonce: u64) -> StateTransition {
         user_fee_increase: 0,
         signature_public_key_id: 0,
         signature: Default::default(),
-    }))
+    }));
+    StateTransitionInForm::new(batch, StateTransitionForm::Legacy)
 }
 
 async fn deposit_rows(store: &RwLock<FileBackedShieldedStore>) -> Vec<(Vec<u8>, Vec<u8>, i64)> {
@@ -336,13 +339,24 @@ fn should_upgrade_unversioned_batch_rows_once_and_keep_them_readable() {
     let old = super::load_all(&conn).unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].protocol_version, None);
+    // A row kept before it said how its sends ended: a node may hold the batch.
+    assert!(!old[0].refused_on_arrival);
     let mut signed = batch(1, true);
     signed.protocol_version = Some(PlatformVersion::latest().protocol_version);
+    signed.refused_on_arrival = true;
     super::store(&mut conn, &signed).unwrap();
     assert_eq!(
         super::load_all(&conn).unwrap(),
-        vec![old[0].clone(), signed]
+        vec![old[0].clone(), signed.clone()]
     );
+    // Changed alone, and never inserted for a batch that is gone.
+    assert!(super::set_refused_on_arrival(&conn, &signed.intent_id, false).unwrap());
+    signed.refused_on_arrival = false;
+    assert_eq!(super::load_all(&conn).unwrap()[1], signed);
+    signed.record_first_nonce_consumed();
+    super::store(&mut conn, &signed).unwrap();
+    assert!(!super::set_refused_on_arrival(&conn, &signed.intent_id, true).unwrap());
+    assert_eq!(super::load_all(&conn).unwrap(), old);
 }
 
 #[tokio::test]

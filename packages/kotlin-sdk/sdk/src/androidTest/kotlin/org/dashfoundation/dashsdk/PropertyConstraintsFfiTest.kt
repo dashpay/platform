@@ -82,6 +82,7 @@ class PropertyConstraintsFfiTest {
         assertNull(PropertyConstraintViolation.fromJson(verdict!!))
     }
 
+
     @Test
     fun shouldKeepTheNativeErrorCodes() {
         // DashSDKErrorCode: 1 InvalidParameter, 4 SerializationError, 7 NotFound

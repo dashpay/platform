@@ -3,7 +3,7 @@ import SwiftDashSDK
 import SwiftData
 import UIKit
 
-/// Read-only detail page for one aggregated masternode. Pushed from the
+/// Detail page for one aggregated masternode. Pushed from the
 /// Identities → Masternodes list via value-based navigation.
 ///
 /// All fields are pre-aggregated in Rust and mirrored on
@@ -34,8 +34,9 @@ struct MasternodeDetailView: View {
     /// balance read releases only the hold it saw start before it.
     @State private var claimHoldGeneration = 0
 
-    /// Which withdrawal signing keys this wallet holds (SDK preflight —
-    /// the same seedless resolution the claim signs with). `nil` until
+    /// Which withdrawal signing keys this wallet holds (SDK preflight, the
+    /// same seedless resolution the claim signs with), and the owner key's
+    /// index, which a key rotation signs with. `nil` until
     /// resolved, or when the preflight failed (`withdrawalKeysError`).
     @State private var withdrawalKeys: MasternodeWithdrawalKeys?
     @State private var withdrawalKeysError: String?
@@ -45,6 +46,10 @@ struct MasternodeDetailView: View {
     @State private var votingKeyMasternodes: [String]?
     @State private var votingKeyMasternodesError: String?
     @State private var loadingVotingKeyMasternodes = false
+
+    /// The wallet's record of this masternode, for what the stored row does
+    /// not keep: the Platform HTTP port and the node's DAPI address.
+    @State private var record: PlatformMasternode?
 
     /// Core payout coinbase TXOs paid to this node's payout address, if
     /// that address belongs to this wallet. Sourced from persisted
@@ -233,6 +238,20 @@ struct MasternodeDetailView: View {
                 }
             }
 
+            // A masternode that left the list takes no further transactions.
+            if masternode.status != .retired {
+                MasternodeOperationsSection(
+                    masternode: OperatedMasternode(
+                        masternode, httpPort: record?.platformHTTPPort,
+                        // As Rust resolved it by deriving the key. The stored row's
+                        // index is a join on addresses and may be of another account.
+                        ownerKeyIndex: withdrawalKeys?.ownerKeyIndex))
+            }
+
+            if masternode.isEvonode {
+                EvonodeStatusSection(nodeAddress: record?.platformDAPIAddress)
+            }
+
             if masternode.revoked {
                 Section("Revocation") {
                     MasternodeDetailRow(
@@ -311,8 +330,10 @@ struct MasternodeDetailView: View {
         .navigationTitle(masternode.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            record = walletManager.masternodes(for: masternode.walletId)
+                .first { $0.proTxHash == masternode.proTxHash }
+            loadWithdrawalKeys()
             if masternode.isEvonode {
-                loadWithdrawalKeys()
                 await fetchClaimableBalance()
             }
         }

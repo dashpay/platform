@@ -4,6 +4,7 @@
 //! copied here.
 
 use std::ptr;
+use std::sync::Arc;
 
 use platform_wallet::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
 
@@ -294,6 +295,49 @@ pub unsafe extern "C" fn platform_wallet_acknowledge_unfinished_asset_lock(
     )
 }
 
+/// Give up the registration lock at `out_point`, which the wallet does not
+/// send because it is too small (`AssetLockStuckReasonFFI::BelowMinimum`). It
+/// is not tracked any more, which is stored before this returns, and holds its
+/// coins no longer. One that is locked for another reason as well stays locked.
+///
+/// Call this only after the user confirmed it for this lock: nothing proves
+/// that it was never sent. If it was, the network refuses a payment made with
+/// the same coins, and the wallet tracks the lock again once it sees it.
+///
+/// Errors. The wallet still tracks the lock, if it did, and keeps its coins:
+/// - `ErrorAssetLockNotTracked` (23): the wallet does not track the lock.
+/// - `ErrorInvalidParameter` (2): the wallet does not leave it unsent. It may
+///   still pay, or has paid. Read the list and the reason again.
+/// - The store's error when it did not take the removal. After
+///   `ErrorPersisterStoreTransient` (51) call this again: a store that could not
+///   settle its commit may show the lock gone after a restart all the same.
+///
+/// # Safety
+/// `out_point`, when not null, must be valid and readable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_give_up_unsent_asset_lock(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_give_up_unsent_asset_lock",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was sent; read the unfinished asset locks again.",
+        || {
+            check_ptr!(out_point);
+            let out_point = dashcore::OutPoint::from(unsafe { &*out_point });
+            unwrap_result_or_return!(ensure_not_on_runtime("giving up an unsent asset lock"));
+            let asset_locks = unwrap_option_or_return!(PLATFORM_WALLET_STORAGE
+                .with_item(wallet_handle, |wallet| Arc::clone(wallet.asset_locks())));
+            unwrap_result_or_return!(block_on_worker(async move {
+                asset_locks.give_up_unsent_lock(&out_point).await
+            }));
+            PlatformWalletFFIResult::ok()
+        },
+    )
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -477,6 +521,25 @@ pub(super) mod tests {
                 PlatformWalletFFIResultCode::NotFound
             );
         }
+        PLATFORM_WALLET_STORAGE.remove(handle);
+    }
+
+    #[test]
+    fn should_give_up_no_lock_the_wallet_does_not_leave_unsent() {
+        let (handle, _manager) = wallet_with_a_lock();
+        let sent = OutPointFFI::from(&out_point());
+        let unknown = OutPointFFI {
+            vout: sent.vout + 1,
+            ..sent
+        };
+        let give_up = |handle, lock: *const OutPointFFI| unsafe {
+            platform_wallet_give_up_unsent_asset_lock(handle, lock).code
+        };
+        use PlatformWalletFFIResultCode as Code;
+        assert_eq!(give_up(handle, &sent), Code::ErrorInvalidParameter);
+        assert_eq!(give_up(handle, &unknown), Code::ErrorAssetLockNotTracked);
+        assert_eq!(give_up(handle, ptr::null()), Code::ErrorNullPointer);
+        assert_eq!(give_up(Handle::MAX, &sent), Code::NotFound);
         PLATFORM_WALLET_STORAGE.remove(handle);
     }
 

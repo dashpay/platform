@@ -1,5 +1,8 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.documents.AgreedFeeMultiplier
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeAgreement
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeQuote
 import org.dashfoundation.dashsdk.documents.DocumentEraseNotSubmittedReason
 import org.dashfoundation.dashsdk.documents.DocumentEraseOutcome
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
@@ -129,6 +132,26 @@ class ContractsResultsTest {
             ),
         )
         assertNull(ContractsResults.violation(null))
+    }
+
+    @Test
+    fun `should give a fee quote's credits as decimals and its tolerance as a number`() {
+        val multiplier = AgreedFeeMultiplier(1500uL, 20u)
+        val quote = DocumentActionFeeQuote(1501uL, ULong.MAX_VALUE, DocumentActionFeeAgreement(1001uL, 2000uL, multiplier))
+        val agreement = mapOf(
+            "owner" to "1001",
+            "moderators" to "2000",
+            "feeMultiplier" to mapOf("knownPermille" to "1500", "increaseTolerancePercent" to 20),
+        )
+        val shown = mapOf("chargedOwner" to "1501", "chargedModerators" to "18446744073709551615", "agreement" to agreement)
+        assertEquals(shown, ContractsResults.actionFeeQuote(quote))
+
+        val fixed = quote.copy(agreement = quote.agreement.copy(feeMultiplier = null))
+        assertEquals(
+            shown + ("agreement" to agreement + ("feeMultiplier" to null)),
+            ContractsResults.actionFeeQuote(fixed),
+        )
+        assertNull(ContractsResults.actionFeeQuote(null))
     }
 
     @Test

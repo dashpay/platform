@@ -5,10 +5,17 @@ use crate::execution::validation::state_transition::authorization::TransitionFor
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::check_batch_anchors;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::{check, OMIT_POOL_READ_COST};
+use super::super::token_shielded_pool_tests::nullifier_is_spent;
+use super::super::pool_read_admission::{
+    assert_pool_reads_are_metered, assert_stale_anchor_is_refused_unpaid, pool_reads_fee,
+};
 use dpp::state_transition::batch_transition::{
     token_claim_to_pool_transition::v0::TokenClaimToPoolTransitionV0, TokenClaimToPoolTransition,
+    TokenShieldedTransferTransition,
 };
-use dpp::state_transition::split_form::split_bundle_sighashes;
+use dpp::state_transition::split_form::{
+    split_bundle_sighashes, DecodedStateTransition, SplitStateTransition,
+};
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
 use drive::drive::Drive;
@@ -384,6 +391,11 @@ async fn should_price_each_pool_read_once_and_refuse_a_stale_anchor_unpaid() {
             )
             .unwrap());
     }
+    let spent: Vec<[u8; 32]> = spend
+        .actions
+        .iter()
+        .map(|action| action.nullifier)
+        .collect();
     let nullifiers = operations.len();
     assert!(nullifiers > 0);
     assert!(platform
@@ -457,6 +469,115 @@ async fn should_price_each_pool_read_once_and_refuse_a_stale_anchor_unpaid() {
         assert!(data.fee_result.is_none());
         assert_eq!(data.gas_wanted, 0);
     }
+
+    // A block reads the anchor before the nullifiers, so a spend failing both is refused for
+    // the anchor, here too.
+    let ops = Drive::insert_token_pool_nullifiers(id.to_buffer(), &spent, &v).unwrap();
+    stale
+        .drive
+        .apply_batch_low_level_drive_operations(None, None, ops, &mut vec![], &v.drive)
+        .unwrap();
+    for nullifier in &spent {
+        assert!(nullifier_is_spent(stale, id, nullifier));
+    }
+    for level in [FirstTimeCheck, Recheck] {
+        let rejected = submit(stale, level);
+        assert!(
+            matches!(
+                rejected.errors.as_slice(),
+                [ConsensusError::StateError(StateError::InvalidAnchorError(error))]
+                    if error.anchor() == anchor.to_bytes()
+            ),
+            "{level:?}: {rejected:?}"
+        );
+    }
+}
+
+/// The split form of a batch of one item is admitted on the path of every other split
+/// transition, not the multi-item one above, and has to read the pool as that one does.
+#[tokio::test]
+async fn should_refuse_a_stale_anchor_unpaid_and_meter_the_pool_reads_of_a_split_form_batch_of_one_item(
+) {
+    let v = PlatformVersion::latest();
+    let (platforms, a, _, id, contract) = pool(false);
+    commit(&platforms, a.shield(id, contract, 10_000, 2).await, None);
+    let [platform, stale] = &platforms;
+    let (fvk, ask, _) = spend_keys();
+    let (note, anchor, path) = spendable_note(6_000, 11);
+    insert_token_pool_anchor(platform, id, &anchor);
+    let raw = build_split_token_shielded_transfer_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        vec![spendable(note, path)],
+        &wallet_address(),
+        2_000,
+        &wallet_address(),
+        &fvk,
+        &ask,
+        anchor,
+        [3; 36],
+        &a.key,
+        3,
+        0,
+        &a.signer,
+        &Prover,
+        v,
+    )
+    .await
+    .unwrap();
+    let DecodedStateTransition::Split(SplitStateTransition::V0(split)) =
+        raw.decode(None, v).unwrap()
+    else {
+        panic!("expected the split form")
+    };
+    let StateTransition::Batch(BatchTransition::V1(batch)) = &split.transition else {
+        panic!("expected a batch")
+    };
+    let [BatchedTransition::Token(TokenTransition::ShieldedTransfer(
+        TokenShieldedTransferTransition::V0(spend),
+    ))] = batch.transitions.as_slice()
+    else {
+        panic!("expected one shielded transfer")
+    };
+    assert_eq!(spend.anchor, anchor.to_bytes());
+    let nullifiers: Vec<[u8; 32]> = spend
+        .actions
+        .iter()
+        .map(|action| action.nullifier)
+        .collect();
+    let witness = raw.witness.as_deref().unwrap();
+
+    // The pool of this node does not hold the anchor the spend was built on.
+    let code = assert_stale_anchor_is_refused_unpaid(
+        stale,
+        &raw.transaction,
+        witness,
+        anchor.to_bytes(),
+        v,
+    );
+    let (_, _, _, charged) = apply(
+        stale,
+        &split,
+        &SplitStateTransitionAuthorization::new(&split, v),
+        false,
+        v,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            charged.as_slice(),
+            [ConsensusError::StateError(StateError::InvalidAnchorError(error))]
+                if error.anchor() == anchor.to_bytes()
+        ),
+        "{charged:?}"
+    );
+    assert_eq!(charged[0].code(), code);
+
+    // The pool of this one does: the same batch is admitted and pays for the reads.
+    let reads = pool_reads_fee(platform, id, &anchor.to_bytes(), &nullifiers, v);
+    assert_pool_reads_are_metered(platform, a.id, &raw.transaction, witness, &reads, v);
 }
 
 async fn check_signed_bad_proof(

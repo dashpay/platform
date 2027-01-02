@@ -1309,7 +1309,6 @@ mod tests {
     ) {
         let config = DriveConfig {
             batching_consistency_verification: true,
-            has_raw_enabled: true,
             default_genesis_time: Some(0),
             ..Default::default()
         };
@@ -1637,7 +1636,6 @@ mod tests {
     ) {
         let config = DriveConfig {
             batching_consistency_verification: true,
-            has_raw_enabled: true,
             default_genesis_time: Some(0),
             ..Default::default()
         };
@@ -1873,7 +1871,6 @@ mod tests {
     ) {
         let config = DriveConfig {
             batching_consistency_verification: true,
-            has_raw_enabled: true,
             default_genesis_time: Some(0),
             ..Default::default()
         };
@@ -2214,14 +2211,9 @@ mod tests {
             .expect("expected to remove person")
     }
 
-    fn test_update_complex_person(
-        using_history: bool,
-        using_transaction: bool,
-        using_has_raw: bool,
-    ) {
+    fn test_update_complex_person(using_history: bool, using_transaction: bool) {
         let config = DriveConfig {
             batching_consistency_verification: true,
-            has_raw_enabled: using_has_raw,
             default_genesis_time: Some(0),
             ..Default::default()
         };
@@ -2336,43 +2328,23 @@ mod tests {
     }
 
     #[test]
-    fn test_update_complex_person_with_history_no_transaction_and_has_raw() {
-        test_update_complex_person(true, false, true)
+    fn test_update_complex_person_with_history_no_transaction() {
+        test_update_complex_person(true, false)
     }
 
     #[test]
-    fn test_update_complex_person_with_history_no_transaction_and_get_raw() {
-        test_update_complex_person(true, false, false)
+    fn test_update_complex_person_with_history_with_transaction() {
+        test_update_complex_person(true, true)
     }
 
     #[test]
-    fn test_update_complex_person_with_history_with_transaction_and_has_raw() {
-        test_update_complex_person(true, true, true)
+    fn test_update_complex_person_no_history_no_transaction() {
+        test_update_complex_person(false, false)
     }
 
     #[test]
-    fn test_update_complex_person_with_history_with_transaction_and_get_raw() {
-        test_update_complex_person(true, true, false)
-    }
-
-    #[test]
-    fn test_update_complex_person_no_history_no_transaction_and_has_raw() {
-        test_update_complex_person(false, false, true)
-    }
-
-    #[test]
-    fn test_update_complex_person_no_history_no_transaction_and_get_raw() {
-        test_update_complex_person(false, false, false)
-    }
-
-    #[test]
-    fn test_update_complex_person_no_history_with_transaction_and_has_raw() {
-        test_update_complex_person(false, true, true)
-    }
-
-    #[test]
-    fn test_update_complex_person_no_history_with_transaction_and_get_raw() {
-        test_update_complex_person(false, true, false)
+    fn test_update_complex_person_no_history_with_transaction() {
+        test_update_complex_person(false, true)
     }
 
     #[test]

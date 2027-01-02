@@ -195,6 +195,18 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             ContractsResults.violation(violation)?.let { map(it) }
         }
 
+    /** `Sdk.contracts.documentActionFeeQuote(serializedContract, documentType, action, feeMultiplier)`. */
+    override fun documentActionFeeQuote(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val given = ContractArgs.of(args, "args")
+            val contract = given.bytes("serializedContract")
+            val type = given.string("documentType")
+            val action = ContractArgs.feeAction(given.string("action"), given.name("action"))
+            val multiplier = BatchMarshal.feeMultiplier(given.obj("feeMultiplier").batchArgs())
+            val quote = entry(managerId).sdk.contracts.documentActionFeeQuote(contract, type, action, multiplier)
+            ContractsResults.actionFeeQuote(quote)?.let { map(it) }
+        }
+
     /** `DataContractUpdateSource.split(text)`. */
     override fun splitDataContractUpdateSource(text: String?, promise: Promise) = calls.run(promise) {
         map(ContractsResults.updateSource(DataContractUpdateSource.split(Marshal.present(text, "text"))))
@@ -482,6 +494,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val type = given.string("documentType")
         val properties = given.string("propertiesJson")
         val maxContestFund = given.optDecimal("maxContestFund")
+        val fee = BatchMarshal.actionFeeAgreement(given.batchArgs())
         val entry = entry(managerId)
         val documents = entry.manager.documentTransactions
         if (!wantWaitResult) {
@@ -493,6 +506,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
                 propertiesJson = properties,
                 signerHandle = entry.manager.signerHandle,
                 maxContestFund = maxContestFund,
+                actionFeeAgreement = fee,
             )
         }
         val written = documents.createWithWaitResult(
@@ -503,6 +517,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             propertiesJson = properties,
             signerHandle = entry.manager.signerHandle,
             maxContestFund = maxContestFund,
+            actionFeeAgreement = fee,
         )
         return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }
@@ -530,16 +545,19 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val ref = DocumentRef(given)
         val owner = given.id("ownerIdentityId")
         val properties = given.string("propertiesJson")
+        val fee = BatchMarshal.actionFeeAgreement(given.batchArgs())
         val entry = entry(managerId)
         val documents = entry.manager.documentTransactions
         val walletHandle = entry.wallet(walletBytes).handle
         if (!wantWaitResult) {
             return documents.replace(
                 walletHandle, owner, ref.contract, ref.type, ref.document, properties, entry.manager.signerHandle,
+                fee,
             )
         }
         val written = documents.replaceWithWaitResult(
             walletHandle, owner, ref.contract, ref.type, ref.document, properties, entry.manager.signerHandle,
+            fee,
         )
         return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }
@@ -569,6 +587,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val given = ContractArgs.of(args, "args")
         val ref = DocumentRef(given)
         val owner = given.id("ownerIdentityId")
+        val fee = BatchMarshal.actionFeeAgreement(given.batchArgs())
         val entry = entry(managerId)
         val documents = entry.manager.documentTransactions
         val walletHandle = entry.wallet(walletBytes).handle
@@ -576,11 +595,13 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             return Marshal.hex(
                 documents.delete(
                     walletHandle, owner, ref.contract, ref.type, ref.document, entry.manager.signerHandle,
+                    fee,
                 ),
             )
         }
         val written = documents.deleteWithWaitResult(
             walletHandle, owner, ref.contract, ref.type, ref.document, entry.manager.signerHandle,
+            fee,
         )
         return map(BatchMarshal.walletWriteResult(Marshal.hex(written.value), written.evidence))
     }
@@ -593,11 +614,12 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             val ref = DocumentRef(given)
             val owner = given.id("ownerIdentityId")
             val properties = given.string("propertiesJson")
+            val fee = BatchMarshal.actionFeeAgreement(given.batchArgs())
             val entry = entry(managerId)
             Marshal.hex(
                 entry.manager.documentTransactions.deleteByValues(
                     entry.wallet(walletBytes).handle, owner, ref.contract, ref.type, ref.document, properties,
-                    entry.manager.signerHandle,
+                    entry.manager.signerHandle, fee,
                 ),
             )
         }
@@ -665,16 +687,19 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val ref = DocumentRef(given)
         val owner = given.id("ownerIdentityId")
         val recipient = given.id("recipientId")
+        val fee = BatchMarshal.actionFeeAgreement(given.batchArgs())
         val entry = entry(managerId)
         val documents = entry.manager.documentTransactions
         val walletHandle = entry.wallet(walletBytes).handle
         if (!wantWaitResult) {
             return documents.transfer(
                 walletHandle, owner, ref.contract, ref.type, ref.document, recipient, entry.manager.signerHandle,
+                fee,
             )
         }
         val written = documents.transferWithWaitResult(
             walletHandle, owner, ref.contract, ref.type, ref.document, recipient, entry.manager.signerHandle,
+            fee,
         )
         return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }
@@ -702,16 +727,19 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val ref = DocumentRef(given)
         val owner = given.id("ownerIdentityId")
         val price = given.decimal("price")
+        val fee = BatchMarshal.actionFeeAgreement(given.batchArgs())
         val entry = entry(managerId)
         val documents = entry.manager.documentTransactions
         val walletHandle = entry.wallet(walletBytes).handle
         if (!wantWaitResult) {
             return documents.setPrice(
                 walletHandle, owner, ref.contract, ref.type, ref.document, price, entry.manager.signerHandle,
+                fee,
             )
         }
         val written = documents.setPriceWithWaitResult(
             walletHandle, owner, ref.contract, ref.type, ref.document, price, entry.manager.signerHandle,
+            fee,
         )
         return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }
@@ -739,16 +767,19 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val ref = DocumentRef(given)
         val purchaser = given.id("purchaserId")
         val price = given.decimal("price")
+        val fee = BatchMarshal.actionFeeAgreement(given.batchArgs())
         val entry = entry(managerId)
         val documents = entry.manager.documentTransactions
         val walletHandle = entry.wallet(walletBytes).handle
         if (!wantWaitResult) {
             return documents.purchase(
                 walletHandle, purchaser, ref.contract, ref.type, ref.document, price, entry.manager.signerHandle,
+                fee,
             )
         }
         val written = documents.purchaseWithWaitResult(
             walletHandle, purchaser, ref.contract, ref.type, ref.document, price, entry.manager.signerHandle,
+            fee,
         )
         return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }

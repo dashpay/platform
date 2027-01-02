@@ -98,6 +98,9 @@ struct WalletsContentView: View {
         .navigationDestination(for: PendingOperationsRoute.self) { route in
             PendingOperationsView(walletId: route.walletId)
         }
+        .navigationDestination(for: CoinLocksRoute.self) { route in
+            CoinLocksView(walletId: route.walletId)
+        }
         .navigationTitle("Wallets")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {

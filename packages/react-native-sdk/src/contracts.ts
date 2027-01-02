@@ -378,8 +378,84 @@ export interface DocumentRef {
   documentId: Hex;
 }
 
+/** The fee multiplier a signer knew, and how far above it they accept to pay. */
+export interface AgreedFeeMultiplier {
+  /**
+   * The multiplier the fee shown was priced with, in permille (`"1000"` is
+   * 1x). The current epoch's is the `fee_multiplier_permille` of
+   * `getCurrentEpoch`.
+   */
+  knownPermille: UInt64String;
+  /**
+   * How far above it the multiplier of the epoch the write executes in may
+   * be, in percent of it: 20 accepts up to 1.2 times. A lower one is always
+   * accepted.
+   */
+  increaseTolerancePercent: number;
+}
+
+/**
+ * What the signer of a document write agrees to pay in action fees (a
+ * document type's `actionFees`, protocol version 14).
+ *
+ * Platform reads the contract when the write executes, not when it was
+ * signed, so a write its document type charges for names the fee its signer
+ * saw. Without an agreement Platform refuses it (40132), with one that is not
+ * what the type declares too (40133), and when the executing epoch's fee
+ * multiplier is above what the agreement tolerates (40134). An agreement on a
+ * write that is not charged is ignored.
+ *
+ * Take it from {@link documentActionFeeQuote} over the contract the user was
+ * shown. The writes never build one from the contract they fetch, so a fee
+ * changed since is refused instead of paid.
+ */
+export interface DocumentActionFeeAgreement {
+  /** The owner part the document type declares, before any multiplier. */
+  owner: Credits;
+  /** The moderators part the document type declares, before any multiplier. */
+  moderators: Credits;
+  /** The terms of a fee priced by the fee multiplier; `null` agrees to a fixed fee. */
+  feeMultiplier: AgreedFeeMultiplier | null;
+}
+
+/** A document action a type may charge a fee for, as its `actionFees` keyword names it. */
+export type DocumentFeeAction = 'create' | 'replace' | 'delete' | 'transfer' | 'update_price' | 'purchase';
+
+/** Arguments of {@link documentActionFeeQuote}. */
+export interface DocumentActionFeeQuoteArgs {
+  /** The platform serialization of the contract the user was shown, as hex. */
+  serializedContract: Hex;
+  documentType: string;
+  action: DocumentFeeAction;
+  /** The multiplier the fee shown is priced with; a fixed fee ignores it. */
+  feeMultiplier: AgreedFeeMultiplier;
+}
+
+/** The action fee a document type charges for an action, to show before the user agrees to it. */
+export interface DocumentActionFeeQuote {
+  /**
+   * What goes to the contract's owner pot at the known multiplier. The
+   * contract owner does not pay this part of its own contract unless the
+   * contract declares fee shares.
+   */
+  chargedOwner: Credits;
+  /** What goes to the contract's moderators pot at the known multiplier. */
+  chargedModerators: Credits;
+  /** What to pass to the write once the user agrees. */
+  agreement: DocumentActionFeeAgreement;
+}
+
+/** What every document write but the erase takes beside its own arguments. */
+interface ActionFeeArgs {
+  /**
+   * What the signer agrees to pay in action fees. Left out or `null`, nothing,
+   * and Platform then refuses the write where the document type charges for it.
+   */
+  actionFeeAgreement?: DocumentActionFeeAgreement | null;
+}
+
 /** Arguments of {@link createDocument}. */
-export interface CreateDocumentArgs {
+export interface CreateDocumentArgs extends ActionFeeArgs {
   ownerIdentityId: IdentityId;
   contractId: Hex;
   documentType: string;
@@ -396,14 +472,14 @@ export interface CreateDocumentArgs {
 }
 
 /** Arguments of {@link replaceDocument}. */
-export interface ReplaceDocumentArgs extends DocumentRef {
+export interface ReplaceDocumentArgs extends DocumentRef, ActionFeeArgs {
   ownerIdentityId: IdentityId;
   /** The new properties, as for {@link CreateDocumentArgs.propertiesJson}. */
   propertiesJson: string;
 }
 
 /** Arguments of {@link deleteDocument}. */
-export interface DeleteDocumentArgs extends DocumentRef {
+export interface DeleteDocumentArgs extends DocumentRef, ActionFeeArgs {
   ownerIdentityId: IdentityId;
 }
 
@@ -419,13 +495,13 @@ export interface EraseDocumentArgs extends DocumentRef {
 }
 
 /** Arguments of {@link transferDocument}. */
-export interface TransferDocumentArgs extends DocumentRef {
+export interface TransferDocumentArgs extends DocumentRef, ActionFeeArgs {
   ownerIdentityId: IdentityId;
   recipientId: IdentityId;
 }
 
 /** Arguments of {@link setDocumentPrice}. */
-export interface SetDocumentPriceArgs extends DocumentRef {
+export interface SetDocumentPriceArgs extends DocumentRef, ActionFeeArgs {
   ownerIdentityId: IdentityId;
   /**
    * `"0"` does not take the document off sale: from protocol version 16 anyone
@@ -436,7 +512,7 @@ export interface SetDocumentPriceArgs extends DocumentRef {
 }
 
 /** Arguments of {@link purchaseDocument}. */
-export interface PurchaseDocumentArgs extends DocumentRef {
+export interface PurchaseDocumentArgs extends DocumentRef, ActionFeeArgs {
   purchaserId: IdentityId;
   /**
    * The document's own price. `"0"` buys one priced at 0, for the fees alone,
@@ -1295,6 +1371,27 @@ export function checkDocumentPropertyConstraints(
   args: CheckDocumentPropertyConstraintsArgs,
 ): Promise<PropertyConstraintViolation | null> {
   return call(() => NativeDashSdkContracts.checkDocumentPropertyConstraints(managerId, args));
+}
+
+/**
+ * What a document type charges for an action in action fees (protocol version
+ * 14), to show before the user agrees to it, or `null` when it charges
+ * nothing. `agreement` is what the write then takes as `actionFeeAgreement`,
+ * and a batch's document item likewise. Computed from the contract's
+ * serialization; no network call.
+ *
+ * Pass the contract the user was shown, never one fetched behind their back
+ * when they sign, and the multiplier the fee shown is priced with: a fee
+ * changed since is then refused instead of paid.
+ *
+ * iOS: `SDK.documentActionFeeQuote(serializedContract:documentType:action:feeMultiplier:)`.
+ * Android: `Sdk.contracts.documentActionFeeQuote(serializedContract, documentType, action, feeMultiplier)`.
+ */
+export function documentActionFeeQuote(
+  managerId: ManagerId,
+  args: DocumentActionFeeQuoteArgs,
+): Promise<DocumentActionFeeQuote | null> {
+  return call(() => NativeDashSdkContracts.documentActionFeeQuote(managerId, args));
 }
 
 /**

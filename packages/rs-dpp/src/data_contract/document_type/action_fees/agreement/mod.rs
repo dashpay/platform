@@ -26,6 +26,8 @@ use crate::serialization::ValueConvertible;
 use crate::serialization::JsonSafeFields;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionType;
+#[cfg(feature = "state-transitions")]
+use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
 #[cfg(feature = "serde-conversion")]
@@ -80,6 +82,18 @@ pub enum DocumentActionFeeAgreement {
     V0(DocumentActionFeeAgreementV0),
 }
 
+/// What a document type charges for an action, as a client shows it before its user agrees to
+/// pay it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocumentActionFeeQuote {
+    /// The credits a payer is charged at the known fee multiplier. An epoch with another
+    /// multiplier charges another amount, and a contract owner who pays is not charged the owner
+    /// part unless the contract declares fee shares.
+    pub charged: DocumentActionFee,
+    /// The agreement the transition carries once the user agrees.
+    pub agreement: DocumentActionFeeAgreement,
+}
+
 #[cfg(feature = "json-conversion")]
 impl JsonSafeFields for DocumentActionFeeAgreement {}
 
@@ -122,6 +136,24 @@ impl DocumentActionFeeAgreement {
         let fees = document_type.action_fees()?;
         let fee = fees.action_fee(action)?;
         Some(Self::for_declared_fee(fees.pricing(), fee, fee_multiplier))
+    }
+
+    /// [`Self::for_document_type_action`] with what the action is charged at the multiplier
+    /// `fee_multiplier` knows, `None` when the document type charges nothing for it.
+    #[cfg(feature = "state-transitions")]
+    pub fn quote_for_document_type_action(
+        document_type: DocumentTypeRef,
+        action: DocumentTransitionActionType,
+        fee_multiplier: AgreedFeeMultiplier,
+    ) -> Result<Option<DocumentActionFeeQuote>, ProtocolError> {
+        Self::for_document_type_action(document_type, action, fee_multiplier)
+            .map(|agreement| {
+                let charged = agreement
+                    .fee()
+                    .charged(agreement.pricing(), fee_multiplier.known_permille)?;
+                Ok(DocumentActionFeeQuote { charged, agreement })
+            })
+            .transpose()
     }
 
     /// The owner part the signer saw declared, in credits
@@ -186,6 +218,16 @@ impl DocumentActionFeeAgreement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "state-transitions", feature = "factories"))]
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    #[cfg(all(feature = "state-transitions", feature = "factories"))]
+    use crate::data_contract::factory::DataContractFactory;
+    #[cfg(all(feature = "state-transitions", feature = "factories"))]
+    use crate::data_contract::DataContract;
+    #[cfg(all(feature = "state-transitions", feature = "factories"))]
+    use platform_value::{platform_value, Identifier};
+    #[cfg(all(feature = "state-transitions", feature = "factories"))]
+    use platform_version::version::PlatformVersion;
 
     const KNOWN: AgreedFeeMultiplier = AgreedFeeMultiplier {
         known_permille: 1000,
@@ -296,6 +338,70 @@ mod tests {
                 ..FEE
             }
         ));
+    }
+
+    /// A type charging `action_fees` for its actions.
+    #[cfg(all(feature = "state-transitions", feature = "factories"))]
+    fn contract_charging(action_fees: platform_value::Value) -> DataContract {
+        DataContractFactory::new(PlatformVersion::latest().protocol_version)
+            .expect("factory for the latest protocol version")
+            .create_with_value_config(
+                Identifier::new([1; 32]),
+                1,
+                platform_value!({
+                    "post": {
+                        "type": "object",
+                        "actionFees": action_fees,
+                        "properties": {
+                            "text": { "type": "string", "maxLength": 64, "position": 0 }
+                        },
+                        "additionalProperties": false
+                    }
+                }),
+                None,
+                None,
+            )
+            .expect("contract charging action fees")
+            .data_contract_owned()
+    }
+
+    #[cfg(all(feature = "state-transitions", feature = "factories"))]
+    #[test]
+    fn should_quote_what_is_charged_beside_the_declared_amounts() {
+        let known = AgreedFeeMultiplier {
+            known_permille: 1500,
+            increase_tolerance_percent: 20,
+        };
+        let quote = |contract: &DataContract, action| {
+            DocumentActionFeeAgreement::quote_for_document_type_action(
+                contract
+                    .document_type_for_name("post")
+                    .expect("the post type"),
+                action,
+                known,
+            )
+            .expect("a quote")
+        };
+        let declared = DocumentActionFee {
+            owner: 1001,
+            moderators: 0,
+        };
+
+        let scaled = contract_charging(platform_value!({ "create": { "owner": 1001 } }));
+        let create = quote(&scaled, DocumentTransitionActionType::Create).expect("charged");
+        // 1501.5, rounded down to the credit as consensus charges it
+        assert_eq!(create.charged.owner, 1501);
+        assert_eq!(create.charged.moderators, 0);
+        assert_eq!(create.agreement.fee(), declared);
+        assert_eq!(create.agreement.fee_multiplier(), Some(known));
+        assert_eq!(quote(&scaled, DocumentTransitionActionType::Delete), None);
+
+        let fixed =
+            contract_charging(platform_value!({ "pricing": "fixed", "delete": { "owner": 1001 } }));
+        let delete = quote(&fixed, DocumentTransitionActionType::Delete).expect("charged");
+        assert_eq!(delete.charged, declared);
+        assert_eq!(delete.agreement.fee(), declared);
+        assert_eq!(delete.agreement.fee_multiplier(), None);
     }
 
     #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]

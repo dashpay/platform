@@ -1,7 +1,7 @@
 //! What the wallet keeps of a batch it signed until proofs establish what became of it.
 //!
 //! A sent batch is unresolved until a proof says otherwise: a proved inclusion of one of its
-//! attempts (a receipt with its result code), or proof that its first nonce was consumed,
+//! attempts (a receipt with its result code), or proof that its first nonce on one of its contracts was consumed,
 //! after which no block can include it. A node's answer of any kind, a proved
 //! nonce that is still unused and a note of the batch's bundle spent by another transaction
 //! resolve nothing. While a batch is unresolved its record keeps every attempt it signed, the
@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use dash_sdk::platform::transition::batch::{
-    BatchAttempt, BatchIntent, VerifiedTransactionReceipt,
+    BatchAttempt, BatchIntent, PersistedBatchNonces, VerifiedTransactionReceipt,
 };
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -22,7 +22,9 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransitionRef, TokenTransition,
 };
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
-use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
+use dpp::state_transition::split_form::{
+    RawStateTransition, StateTransitionForm, StateTransitionInForm,
+};
 use dpp::state_transition::StateTransition;
 
 use crate::error::{
@@ -117,7 +119,8 @@ pub enum PendingBatchState {
         /// The proved inclusion and result code.
         receipt: VerifiedTransactionReceipt,
     },
-    /// The batch's first nonce is proved consumed, so no attempt of the batch can be
+    /// The batch's first nonce on at least one of its contracts is proved consumed, which one
+    /// is not said, so no attempt of the batch can be
     /// included any more. Which transition consumed it, this batch or another one of the
     /// signer, is not proved.
     FirstNonceConsumed,
@@ -138,8 +141,8 @@ pub struct PendingBatch {
     /// `WitnessesForbidden` refusal of a split-form attempt, its one legacy-form fallback.
     /// They share every nonce, so at most one of them is ever included.
     pub attempts: Vec<PendingBatchAttempt>,
-    /// The contract of the batch's first item, whose first nonce any inclusion consumes and
-    /// whose proved window decides the first-nonce barrier.
+    /// The contract of the batch's first item, whose first nonce any inclusion consumes. A
+    /// first nonce proved consumed on any of the batch's contracts ends the batch.
     pub first_contract: Identifier,
     /// The nonces the batch reserved, per contract, the first item's contract first.
     pub nonces: Vec<ReservedNonces>,
@@ -147,6 +150,12 @@ pub struct PendingBatch {
     /// notes only: it rules out the batch's success, not a paid refusal, so it resolves
     /// nothing and releases no nonce.
     pub notes_spent_elsewhere: Vec<[u8; 32]>,
+    /// What the SDK said last of the batch's sends ([`BatchIntent::refused_on_arrival`]):
+    /// every one of them ended in a node's refusal on arrival, so no node admitted the batch.
+    /// Kept so that the SDK knows it after a restart, and never decided here. `false` from
+    /// before a send starts until it ends that way, and in a record kept before this was.
+    /// The batch may still execute all the same: only a proof ends it.
+    pub refused_on_arrival: bool,
     /// What proofs established about the batch.
     pub state: PendingBatchState,
 }
@@ -211,7 +220,7 @@ impl PendingBatch {
         let first = attempts.first().ok_or_else(|| {
             PlatformWalletError::InvalidParameter("a signed batch has no attempt".to_string())
         })?;
-        let StateTransition::Batch(batch) = first.transition() else {
+        let StateTransition::Batch(batch) = first.transition().transition() else {
             return Err(PlatformWalletError::InvalidParameter(
                 "a signed batch is not a batch transition".to_string(),
             ));
@@ -248,6 +257,7 @@ impl PendingBatch {
             first_contract,
             nonces,
             notes_spent_elsewhere: Vec::new(),
+            refused_on_arrival: false,
             state: PendingBatchState::Unresolved,
         };
         record.link_attempts(attempts)?;
@@ -297,7 +307,7 @@ impl PendingBatch {
         };
     }
 
-    /// Record proof that the batch's first nonce was consumed. Ignored once the batch is
+    /// Record proof that the batch's first nonce on one of its contracts was consumed. Ignored once the batch is
     /// resolved.
     pub fn record_first_nonce_consumed(&mut self) {
         if !self.is_resolved() {
@@ -311,6 +321,17 @@ impl PendingBatch {
             .iter()
             .map(|range| (range.contract_id, range.first..=range.last))
             .collect()
+    }
+
+    /// The batch as the SDK holds it: its reserved nonces, and what the SDK said last of its
+    /// sends.
+    pub fn persisted_nonces(&self) -> PersistedBatchNonces {
+        PersistedBatchNonces {
+            intent_id: self.intent_id,
+            identity_id: self.identity_id,
+            ranges: self.nonce_ranges(),
+            refused_on_arrival: self.refused_on_arrival,
+        }
     }
 
     /// Whether proofs established what became of the batch.
@@ -379,6 +400,15 @@ pub trait PendingBatchStore: Send + Sync {
     /// batch is removed instead: nothing about it is left to wait for.
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError>;
 
+    /// Set [`PendingBatch::refused_on_arrival`] of the kept batch `intent_id` and nothing else
+    /// of it, and say whether the store still keeps that batch. A batch settled and removed
+    /// meanwhile is not kept again.
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError>;
+
     /// The unresolved batches `identity_id` of `wallet_id` signed, oldest first.
     async fn pending_batches(
         &self,
@@ -394,7 +424,7 @@ pub trait PendingBatchStore: Send + Sync {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError>;
 }
 
@@ -455,15 +485,30 @@ impl PendingBatchStore for InMemoryPendingBatchStore {
         Ok(())
     }
 
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        let mut batches = self.lock();
+        let kept = batches.get_mut(&intent_id);
+        Ok(kept
+            .map(|(_, batch)| batch.refused_on_arrival = refused_on_arrival)
+            .is_some())
+    }
+
     /// Memory holds no token pools: a deposit is recorded only where the pool's notes are
     /// kept, the shielded store. A batch carrying one is refused rather than kept without its
     /// deposit.
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
-        if transitions.iter().any(|t| carries_pool_deposit(t)) {
+        if transitions
+            .iter()
+            .any(|signed| carries_pool_deposit(signed.transition()))
+        {
             return Err(PlatformWalletError::InvalidParameter(
                 "a batch with a shielded pool deposit is kept only by the shielded store, \
                  which records the deposit under its nonce"

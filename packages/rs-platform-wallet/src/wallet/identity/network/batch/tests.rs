@@ -77,7 +77,9 @@ use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTra
 use dpp::state_transition::batch_transition::token_transfer_transition::TokenTransferTransitionV0;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
-use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
+use dpp::state_transition::split_form::{
+    RawStateTransition, StateTransitionForm, StateTransitionInForm,
+};
 use dpp::tokens::calculate_token_id;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::version::PlatformVersion;
@@ -89,6 +91,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "shielded")]
 mod configured_store;
+mod refused_on_arrival;
 
 const OWNER: Identifier = Identifier::new([2; 32]);
 const CONTRACT: Identifier = Identifier::new([3; 32]);
@@ -1320,6 +1323,19 @@ impl PendingBatchStore for ProbeStore {
         self.inner.store_pending_batch(batch).await
     }
 
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        if self.refuse_updates.load(Ordering::SeqCst) {
+            return Err(PlatformWalletError::ShieldedStoreError("refused".into()));
+        }
+        self.inner
+            .set_refused_on_arrival(intent_id, refused_on_arrival)
+            .await
+    }
+
     async fn pending_batches(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
@@ -1331,7 +1347,7 @@ impl PendingBatchStore for ProbeStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         let writes = self.signed_writes.fetch_add(1, Ordering::SeqCst);
         let watched = self.watched.lock().unwrap().clone();
@@ -1647,6 +1663,16 @@ impl PendingBatchStore for DurableStore {
         self.held.store_pending_batch(batch).await
     }
 
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        self.held
+            .set_refused_on_arrival(intent_id, refused_on_arrival)
+            .await
+    }
+
     async fn pending_batches(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
@@ -1663,7 +1689,7 @@ impl PendingBatchStore for DurableStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         self.held.store_signed_batch(batch, transitions).await
     }

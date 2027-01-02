@@ -1,13 +1,14 @@
 use super::builder::SigningPlan;
-use super::bundle::confirming;
-use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
-use crate::internal_cache::NonceRange;
+use super::bundle::{confirming, operation};
+use super::{BatchBundleSigner, BatchError, BatchNonceResolution, VerifiedTransactionReceipt};
+use crate::internal_cache::{first_contract_first, NonceRange};
 use crate::platform::transition::broadcast::{
     batch_broadcast_error, finish_broadcast, handle_broadcast_error, track_admission,
     transition_protocol_requirement, StateTransitionWaitResult, WaitPolicy,
 };
 use crate::platform::transition::broadcast_request::{
-    checked_raw_broadcast_request, BroadcastRequestForStateTransition, TransitionSubmission,
+    checked_raw_broadcast_request, decode_submission, BroadcastRequestForStateTransition,
+    TransitionSubmission,
 };
 use crate::platform::transition::node_status::NodeTransitionStatus;
 use crate::platform::transition::put_settings::PutSettings;
@@ -15,7 +16,10 @@ use crate::{Error, Sdk};
 use async_trait::async_trait;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
-use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
+use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::split_form::{
+    RawStateTransition, StateTransitionForm, StateTransitionInForm,
+};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use rs_dapi_client::transport::TransportError;
@@ -118,15 +122,14 @@ impl Sdk {
 
 #[derive(Debug)]
 pub struct BatchAttempt {
-    pub(super) transition: StateTransition,
+    pub(super) transition: StateTransitionInForm,
     pub(super) raw: RawStateTransition,
 }
 
 impl BatchAttempt {
-    /// The signed batch, joined with its signature in either form. Its own
-    /// [`transaction_id`](StateTransition::transaction_id) is the id only in the legacy form:
-    /// use [`Self::id`].
-    pub fn transition(&self) -> &StateTransition {
+    /// The signed batch, joined with its signature, and the form it was signed for. To send it or
+    /// wait for it use [`Self::raw`], and for its id [`Self::id`]: both are right in either form.
+    pub fn transition(&self) -> &StateTransitionInForm {
         &self.transition
     }
     pub fn raw(&self) -> &RawStateTransition {
@@ -146,7 +149,14 @@ enum Resolution {
 
 /// Keep this handle across a timeout, node refusal or lost connection. It owns
 /// both signed attempts and the shared nonce ranges. Dropping a signed intent
-/// never returns its nonces to the cache.
+/// never returns its nonces to the cache: the batch keeps them until a proof
+/// ends it. Drop an intent whose batch nodes refused and that will not be sent
+/// again: once it is dropped, and no node admitted the batch
+/// ([`Self::refused_on_arrival`], or it was never sent and no caller keeps a
+/// record of it), the SDK lends its first nonce on each contract to the
+/// identity's next transition there. While the intent is held, nothing of it
+/// is lent. At most one of the two executes: once
+/// either used the nonce they share, the other can no longer be included.
 #[must_use]
 pub struct BatchIntent<'a> {
     sdk: &'a Sdk,
@@ -160,7 +170,17 @@ pub struct BatchIntent<'a> {
     fallback_persisted: bool,
     possibly_admitted: bool,
     legacy_possibly_admitted: bool,
+    /// A submit counted its send ([`NonceRange::send_started`]) and did not close it: it is
+    /// under way, or was cancelled.
+    sending: bool,
     resolution: Option<Resolution>,
+}
+
+impl Drop for BatchIntent<'_> {
+    fn drop(&mut self) {
+        // Before the ranges go, which lend what no node may hold.
+        self.close_send();
+    }
 }
 
 impl<'a> BatchIntent<'a> {
@@ -184,6 +204,7 @@ impl<'a> BatchIntent<'a> {
             fallback_persisted: false,
             possibly_admitted: false,
             legacy_possibly_admitted: false,
+            sending: false,
             resolution: None,
         }
     }
@@ -222,6 +243,61 @@ impl<'a> BatchIntent<'a> {
     /// executed: read [`Self::resolution`].
     pub fn may_still_execute(&self) -> bool {
         !self.is_resolved()
+    }
+
+    /// Whether no node admitted the batch, as far as this SDK can know: a send of it was
+    /// tried, and every send of every attempt, through this handle or any other, ended in a
+    /// node's definite refusal on arrival, or before anything left the client. `false` before
+    /// the first send, while one is under way, for good once a send may have been admitted,
+    /// and once the batch is settled.
+    ///
+    /// When it holds as the intent is dropped, the SDK lends the batch's first nonce on each
+    /// contract to the identity's next transition there, so that a client is not left without
+    /// nonces by the batches nodes refused. The batch [may still execute](Self::may_still_execute) all the
+    /// same: a node saw its bytes. At most one of the two executes: once either used the
+    /// nonce they share, the other can no longer be included.
+    pub fn refused_on_arrival(&self) -> bool {
+        !self.is_resolved() && self.ranges.values().all(NonceRange::refused_on_arrival)
+    }
+
+    /// Take over `earlier`, the attempts an earlier intent of this batch signed and its caller
+    /// kept: the same items signed again over the same nonces can be the same bytes, and so
+    /// the same batch. Waits and lookups then know every attempt, and a legacy fallback among
+    /// them is the one sent next, in place of a second one. Attempts held already are skipped.
+    /// Refused, changing nothing, for bytes that do anything else than this batch does, also
+    /// over the same nonces: another recipient, amount, fee or signing key.
+    pub fn adopt_attempts(&mut self, earlier: &[RawStateTransition]) -> Result<(), BatchError> {
+        let operation_of = |signed: &StateTransitionInForm| match signed.transition() {
+            StateTransition::Batch(BatchTransition::V1(batch)) => operation(batch).map(Some),
+            _ => Ok(None),
+        };
+        let own = operation_of(&Self::current_attempt(&self.attempts)?.transition)?;
+        let mut adopted = Vec::new();
+        for raw in earlier {
+            if self.attempts.iter().any(|held| held.id() == raw.id()) {
+                continue;
+            }
+            let transition = decode_submission(raw, self.plan.platform_version)?;
+            if own.is_none() || operation_of(&transition)? != own {
+                return Err(Error::InvalidRequest(
+                    "the earlier attempt is not one of this batch".into(),
+                )
+                .into());
+            }
+            adopted.push(BatchAttempt {
+                transition,
+                raw: raw.clone(),
+            });
+        }
+        if adopted
+            .iter()
+            .any(|attempt| attempt.raw.form() == StateTransitionForm::Legacy)
+        {
+            self.fallback_signed = true;
+            self.fallback_persisted = true;
+        }
+        self.attempts.extend(adopted);
+        Ok(())
     }
 
     fn fallback_needs_persistence(&self) -> bool {
@@ -275,10 +351,51 @@ impl<'a> BatchIntent<'a> {
         // A refusal here sent nothing, so it is not an admission.
         self.sdk
             .ensure_network_serves(
-                transition_protocol_requirement(&attempt.transition),
+                transition_protocol_requirement(attempt.transition.transition()),
                 Some(self.settings.request_settings),
             )
             .await?;
+        // One cancelled before.
+        self.close_send();
+        // From here on a node may hold the batch, also when this call is cancelled.
+        self.sending = true;
+        for range in self.ranges.values() {
+            range.send_started();
+        }
+        let sent = self
+            .send_latest_attempt(signer, bundle, relay, before_fallback_send)
+            .await;
+        self.close_send();
+        sent
+    }
+
+    /// Close the send a submit counted, if it did not itself: one that ended, or one cancelled
+    /// since. It stays counted once a dispatch of either attempt may have been admitted, which
+    /// a cancelled dispatch may have been ([`track_admission`]). Otherwise every dispatch ended
+    /// in a definite refusal on arrival, or there was none, as when the submit was cancelled
+    /// while the fallback was signed or kept.
+    fn close_send(&mut self) {
+        let counted = std::mem::take(&mut self.sending);
+        if counted && !self.possibly_admitted && !self.legacy_possibly_admitted {
+            for range in self.ranges.values() {
+                range.send_refused();
+            }
+        }
+    }
+
+    async fn send_latest_attempt<S, F, Fut>(
+        &mut self,
+        signer: &S,
+        bundle: Option<&dyn BatchBundleSigner>,
+        relay: Option<&dyn SplitBatchTransport>,
+        before_fallback_send: F,
+    ) -> Result<(), BatchError>
+    where
+        S: Signer<IdentityPublicKey>,
+        F: FnOnce(&BatchAttempt) -> Fut,
+        Fut: Future<Output = Result<(), BatchError>>,
+    {
+        let attempt = Self::current_attempt(&self.attempts)?;
         if attempt.raw.form() == StateTransitionForm::Split {
             let mut settings = self.settings;
             // A custom relay owns one dispatch. The SDK's DAPI client handles
@@ -331,7 +448,7 @@ impl<'a> BatchIntent<'a> {
         let request = attempt.raw.broadcast_request_for_state_transition()?;
         let dispatch = async {
             let (_, result) = TransitionSubmission::submit_request(
-                &attempt.transition,
+                attempt.transition.transition(),
                 request,
                 self.sdk,
                 Some(self.settings),
@@ -355,7 +472,7 @@ impl<'a> BatchIntent<'a> {
             .get(index)
             .ok_or_else(|| Error::InvalidRequest("unknown batch attempt".into()))?;
         let submission = TransitionSubmission::from_request(
-            &attempt.transition,
+            attempt.transition.transition(),
             attempt.raw.broadcast_request_for_state_transition()?,
         );
         let wait = submission
@@ -417,31 +534,49 @@ impl<'a> BatchIntent<'a> {
     }
 
     /// Release proved usable holes after a paid refusal or proof that the
-    /// first nonce can no longer be used by either attempt. A nonce barrier
+    /// batch's first nonce on one of its contracts can no longer be used by
+    /// either attempt: a node checks the nonce of every item. A nonce barrier
     /// says nothing about which transaction consumed the nonce.
-    pub async fn reconcile_nonces(&mut self) -> Result<(), BatchError> {
-        let height = match self.resolution {
-            Some(Resolution::Included(_, receipt)) if receipt.code == 0 => return Ok(()),
-            Some(Resolution::Included(_, receipt)) => receipt.block_height,
-            Some(Resolution::ExecutedOrSuperseded { height }) => height,
+    ///
+    /// Returns what is now proved. [`BatchNonceResolution::StillPending`] returned
+    /// nothing: no proof ends the batch, which keeps every nonce, whatever a node
+    /// answered. When no node admitted it, drop the intent to have its first nonce
+    /// lent ([`Self::refused_on_arrival`]).
+    pub async fn reconcile_nonces(&mut self) -> Result<BatchNonceResolution, BatchError> {
+        let (height, resolution) = match self.resolution {
+            Some(Resolution::Included(_, receipt)) if receipt.code == 0 => {
+                for range in self.ranges.values_mut() {
+                    range.used();
+                }
+                return Ok(BatchNonceResolution::Included);
+            }
+            Some(Resolution::Included(_, receipt)) => {
+                (receipt.block_height, BatchNonceResolution::Included)
+            }
+            Some(Resolution::ExecutedOrSuperseded { height }) => {
+                (height, BatchNonceResolution::FirstNonceConsumed)
+            }
             None => {
-                let first = self
-                    .ranges
-                    .get_mut(&self.first_contract)
-                    .ok_or_else(|| Error::InvalidRequest("missing first nonce range".into()))?;
-                let Some(height) = first.reconcile_barrier(self.sdk).await? else {
-                    return Ok(());
+                let mut barrier = None;
+                for (_, range) in first_contract_first(&mut self.ranges, self.first_contract) {
+                    barrier = range.reconcile_barrier(self.sdk).await?;
+                    if barrier.is_some() {
+                        break;
+                    }
+                }
+                let Some(height) = barrier else {
+                    return Ok(BatchNonceResolution::StillPending);
                 };
                 self.resolution = Some(Resolution::ExecutedOrSuperseded { height });
-                height
+                (height, BatchNonceResolution::FirstNonceConsumed)
             }
         };
+        let refused_in_a_block = resolution == BatchNonceResolution::Included;
         for (contract, range) in &mut self.ranges {
-            range
-                .reconcile_paid_refusal(self.sdk, height, *contract == self.first_contract)
-                .await?;
+            let first_used = refused_in_a_block && *contract == self.first_contract;
+            range.reconcile_after(self.sdk, height, first_used).await?;
         }
-        Ok(())
+        Ok(resolution)
     }
 }
 

@@ -25,6 +25,8 @@ export interface DashSdkErrorJson {
   delivery: unknown;
   /** Only when the error names a held asset lock (`delivery` `lockHeld`). */
   heldAssetLock?: unknown;
+  /** Only when a new payment was refused beside unfinished asset locks (`code` 132). */
+  unfinishedAssetLocks?: unknown;
   retryable: unknown;
   /**
    * Whether the package says to show the rejection as Platform's refusal
@@ -71,6 +73,9 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
       ...(error.heldAssetLock === null
         ? {}
         : { heldAssetLock: error.heldAssetLock }),
+      ...(error.unfinishedAssetLocks === null
+        ? {}
+        : { unfinishedAssetLocks: error.unfinishedAssetLocks }),
       retryable: error.retryable,
       platformRefusal: error.platformRefusal,
       ...(error.batchIntent === null ? {} : { batchIntent: error.batchIntent }),

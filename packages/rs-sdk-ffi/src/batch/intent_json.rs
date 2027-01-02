@@ -27,7 +27,9 @@ pub enum BatchIntentState {
         attempt_id: [u8; 32],
         receipt: VerifiedTransactionReceipt,
     },
-    /// The batch's first nonce is proved consumed, so no attempt can be included any more.
+    /// The batch's first nonce on at least one of its contracts is proved consumed, so no
+    /// attempt can be included any more. Which contract, by which transition, and whether the
+    /// batch itself executed before is not said.
     FirstNonceConsumed,
 }
 

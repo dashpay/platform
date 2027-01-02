@@ -19,7 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -35,12 +34,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.flowOf
-import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.tokens.GroupAction
 import org.dashfoundation.dashsdk.tokens.TokenConfigChange
-import org.dashfoundation.dashsdk.tokens.TokenConfigUpdateOutcome
 import org.dashfoundation.dashsdk.tokens.TokenDistributionType
+import org.dashfoundation.dashsdk.tokens.setPriceTiers
+import org.dashfoundation.dashsdk.wallet.shieldedTokenMintToPoolFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenPurchaseToPoolFromIdentity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.TokenAction
@@ -52,7 +52,6 @@ import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
 import org.dashfoundation.example.services.tokens.TokenAmounts
 import org.dashfoundation.example.services.tokens.TokenDirectPurchasePricing
-import org.dashfoundation.dashsdk.persistence.storeDataContract
 import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
@@ -65,7 +64,7 @@ import org.dashfoundation.example.util.toHex
 import java.math.BigInteger
 
 /**
- * The 12 token-action forms — thin composables over [TokenActionScaffold],
+ * The token-action forms — thin composables over [TokenActionScaffold],
  * each a port of the matching `TokenActions/Token<Action>ActionView.swift`.
  * Every form declares its sections + builds the `Tokens.<action>` call;
  * the shared submit/progress/error/banner machinery lives in the scaffold.
@@ -100,33 +99,48 @@ fun TokenActionScreen(route: TokenAction, navController: NavHostController) {
         TokenActionKind.DIRECT_PURCHASE -> PurchaseForm(context, viewModel, navController)
         TokenActionKind.SET_DIRECT_PURCHASE_PRICE -> SetPriceForm(context, viewModel, navController)
         TokenActionKind.UPDATE_MAX_SUPPLY -> UpdateMaxSupplyForm(context, viewModel, navController)
-        // Conventions / distribution editors are deferred on iOS too
-        // (TokenActionPermissionsView.swift `deferredToFutureRelease`).
-        TokenActionKind.SET_CONVENTIONS, TokenActionKind.CHANGE_DISTRIBUTION, null ->
+        TokenActionKind.SHIELD -> ShieldForm(context, viewModel, navController)
+        TokenActionKind.SET_CONVENTIONS -> UpdateConventionsForm(context, viewModel, navController)
+        TokenActionKind.UPDATE_TRADE_MODE -> UpdateTradeModeForm(context, viewModel, navController)
+        TokenActionKind.UPDATE_NEW_TOKENS_DESTINATION ->
+            UpdateMintDestinationForm(context, viewModel, navController)
+        TokenActionKind.UPDATE_MINTING_DESTINATION_CHOICE ->
+            UpdateMintRecipientChoiceForm(context, viewModel, navController)
+        TokenActionKind.UPDATE_MAIN_CONTROL_GROUP ->
+            UpdateMainControlGroupForm(context, viewModel, navController)
+        TokenActionKind.UPDATE_PERMISSIONS -> UpdatePermissionsForm(context, viewModel, navController)
+        // No distribution editor, as on iOS: Platform refuses a change of the
+        // perpetual distribution as an unsupported feature, and there is no
+        // configuration item for the pre-programmed one.
+        TokenActionKind.CHANGE_DISTRIBUTION, null ->
             DeferredActionScreen(route.actionId, navController)
     }
 }
 
 // ── Shared bits ────────────────────────────────────────────────────────
 
-/** The identity's held balance of this token (matched on the token relationship key). */
+/** The identity's stored balance of this token (matched on the token relationship key); null when none is stored. */
 @Composable
-private fun rememberHeldBalance(context: TokenActionContext): ULong {
+internal fun rememberStoredBalance(context: TokenActionContext): ULong? {
     val container = LocalAppContainer.current
     val flow = remember(context.token.id, context.identity.identityId) {
         container.database.tokenDao().observeBalancesByIdentity(context.identity.identityId)
     }
     val balances by flow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val row = balances.firstOrNull { it.tokenRef?.contentEquals(context.token.id) == true }
-    return row?.balance?.value ?: 0uL
+    return balances.firstOrNull { it.tokenRef?.contentEquals(context.token.id) == true }?.balance?.value
 }
 
+/** The identity's held balance of this token: zero when none is stored. */
 @Composable
-private fun AmountSection(
+private fun rememberHeldBalance(context: TokenActionContext): ULong = rememberStoredBalance(context) ?: 0uL
+
+@Composable
+internal fun AmountSection(
     value: String,
     onValueChange: (String) -> Unit,
     errorText: String?,
     label: String = "Amount",
+    testTag: String = "tokenAction.amountField",
 ) {
     FormSection(title = label) {
         OutlinedTextField(
@@ -140,7 +154,7 @@ private fun AmountSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 8.dp)
-                .testTag("tokenAction.amountField"),
+                .testTag(testTag),
         )
     }
 }
@@ -252,22 +266,33 @@ private fun MintForm(
     val banner = GroupActionRuleEvaluator.bannerState(
         token.manualMintingRules, token.mainControlGroupPosition,
     )
+    // The shielded pool is a second destination, offered on Rust's answer that
+    // the token has one. A choice made stays until the user changes it: while
+    // the answer is asked again (a rotation) the mint waits, and never goes to
+    // the other destination by itself.
+    var destination by rememberSaveable { mutableStateOf(MintDestination.IdentityBalance) }
+    val pool = rememberPoolAvailability(context.manager, token)
+    val poolUnavailable = mintPoolUnavailableNote(pool.state, token.mintingAllowChoosingDestination)
+    val toPool = destination == MintDestination.ShieldedPool
     val amountRaw = TokenAmounts.parse(amountText, token.decimals)
     val maxSupply = bigOrNull(token.maxSupply)
     val exceedsMaxSupply = amountRaw != null && maxSupply != null &&
         BigInteger(amountRaw.toString()) > maxSupply
     val canSubmit = amountRaw != null && amountRaw > 0u && !exceedsMaxSupply &&
-        (mintToSelf || recipient != null)
+        canMintTo(destination, poolUnavailable, context.identity.walletId != null, mintToSelf || recipient != null)
 
     TokenActionScaffold(
         title = "Mint",
         context = context,
-        banner = banner,
+        // A mint into the pool is this identity's alone: no group action.
+        banner = if (toPool) BannerState.None else banner,
         bannerActionLabel = "mint",
         submitLabel = "Mint",
         canSubmit = canSubmit,
         viewModel = viewModel,
         navController = navController,
+        // A mint into the pool proves for a while and its answer is this entry's.
+        backBlocked = viewModel.isSubmitting,
         tokenSummaryRows = {
             token.maxSupply?.let {
                 LabeledContent("Max supply", TokenAmounts.format(it, token.decimals))
@@ -277,6 +302,26 @@ private fun MintForm(
             val wallet = context.wallet ?: return@TokenActionScaffold
             val signer = context.signerHandle ?: return@TokenActionScaffold
             val amount = amountRaw ?: return@TokenActionScaffold
+            val noteOrNull = note.toPublicNoteOrNull()
+            if (toPool) {
+                val manager = context.manager ?: return@TokenActionScaffold
+                val walletId = context.identity.walletId ?: return@TokenActionScaffold
+                viewModel.submit {
+                    val notice = poolDepositNotice(PoolDeposit.MINT) {
+                        manager.shieldedTokenMintToPoolFromIdentity(
+                            walletId = walletId,
+                            identityId = context.identity.identityId,
+                            contractId = token.contractId,
+                            tokenPosition = token.position,
+                            amount = amount,
+                            publicNote = noteOrNull,
+                            shieldedAccount = POOL_DEPOSIT_ACCOUNT,
+                        )
+                    }
+                    viewModel.showNoticeUntilDismissed(notice)
+                }
+                return@TokenActionScaffold
+            }
             // Destination resolution — TokenMintActionView.swift:221-243:
             // self + choosable → explicit own id; self + not choosable →
             // null (defer to the configured destination); else the picked
@@ -287,7 +332,6 @@ private fun MintForm(
                 recipient?.identityIdHex?.hexToBytes() ?: return@TokenActionScaffold
             }
             val groupAction = banner.toGroupAction()
-            val noteOrNull = note.toPublicNoteOrNull()
             viewModel.submit {
                 val balances = wallet.tokens.mint(
                     identityId = context.identity.identityId,
@@ -318,33 +362,44 @@ private fun MintForm(
                 )
             }
         }
-        FormSection(title = "Recipient") {
-            androidx.compose.foundation.layout.Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (token.mintingAllowChoosingDestination) {
-                        "Mint to self"
-                    } else {
-                        "Use configured destination"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = mintToSelf,
-                    onCheckedChange = { mintToSelf = it },
-                    enabled = token.mintingAllowChoosingDestination,
-                    modifier = Modifier.testTag("tokenAction.mintToSelfToggle"),
-                )
-            }
-            if (!mintToSelf) {
-                RecipientPicker(
-                    selection = recipient,
-                    onSelectionChange = { recipient = it },
-                    networkRaw = context.identity.networkRaw,
-                )
+        MintDestinationSection(
+            unavailable = poolUnavailable,
+            selected = destination,
+            // Switching mid-proof would only relabel a mint under way.
+            enabled = !viewModel.isSubmitting,
+            namesGroup = banner is BannerState.Propose,
+            onSelect = { destination = it },
+            onRetry = pool.retry,
+        )
+        if (!toPool) {
+            FormSection(title = "Recipient") {
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (token.mintingAllowChoosingDestination) {
+                            "Mint to self"
+                        } else {
+                            "Use configured destination"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = mintToSelf,
+                        onCheckedChange = { mintToSelf = it },
+                        enabled = token.mintingAllowChoosingDestination,
+                        modifier = Modifier.testTag("tokenAction.mintToSelfToggle"),
+                    )
+                }
+                if (!mintToSelf) {
+                    RecipientPicker(
+                        selection = recipient,
+                        onSelectionChange = { recipient = it },
+                        networkRaw = context.identity.networkRaw,
+                    )
+                }
             }
         }
         AmountSection(
@@ -357,6 +412,7 @@ private fun MintForm(
             },
         )
         PublicNoteField(note) { note = it }
+        if (toPool && viewModel.isSubmitting && viewModel.notice == null) PoolProvingNote()
     }
 }
 
@@ -744,40 +800,15 @@ private fun PurchaseForm(
     // Rust's answer that this token can be bought that way; identity credits
     // stay available either way.
     // Saved as the enum value itself (by name), so a restored form cannot
-    // pick a different source if the entries are ever reordered.
-    var savedFundingSource by rememberSaveable { mutableStateOf(PurchaseFundingSource.IdentityCredits) }
-    var availabilityAttempt by remember { mutableIntStateOf(0) }
-    var shieldedAvailability by remember {
-        mutableStateOf<ShieldedPurchaseAvailabilityState>(ShieldedPurchaseAvailabilityState.Loading)
-    }
+    // pick a different source if the entries are ever reordered. A choice made
+    // stays until the user changes it: while Rust's answer is asked again (a
+    // rotation) the purchase waits, and is never paid another way by itself.
+    var fundingSource by rememberSaveable { mutableStateOf(PurchaseFundingSource.IdentityCredits) }
     val manager = context.manager
-    LaunchedEffect(manager, token.id.toHex(), availabilityAttempt) {
-        shieldedAvailability = ShieldedPurchaseAvailabilityState.Loading
-        shieldedAvailability = if (!container.shieldedService.isAvailable) {
-            ShieldedPurchaseAvailabilityState.Unsupported
-        } else if (manager == null) {
-            ShieldedPurchaseAvailabilityState.Failed
-        } else {
-            try {
-                ShieldedPurchaseAvailabilityState.Loaded(
-                    manager.shieldedTokenPurchaseAvailability(token.contractId, token.position),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ShieldedPurchaseAvailabilityState.Failed
-            }
-        }
-        // A funding choice the answer no longer allows falls back to
-        // identity credits.
-        if (!shieldedAvailability.offersShieldedPayment) {
-            savedFundingSource = PurchaseFundingSource.IdentityCredits
-        }
-    }
-    val fundingSource = savedFundingSource
-        .takeIf { it == PurchaseFundingSource.IdentityCredits || shieldedAvailability.offersShieldedPayment }
-        ?: PurchaseFundingSource.IdentityCredits
+    val pool = rememberPoolAvailability(manager, token)
+    val shieldedAvailability = pool.state
     val isShielded = fundingSource == PurchaseFundingSource.ShieldedPool
+    val isCreditsToPool = fundingSource == PurchaseFundingSource.IdentityCreditsToPool
 
     // The shielded purchase spends from account 0 of the identity's wallet.
     // Its spendable credits come from Rust; null while not known.
@@ -829,7 +860,7 @@ private fun PurchaseForm(
     // amount isn't purchasable (below the minimum or outside u64).
     val expectedTotalCost = amountRaw?.let { pricing?.costFor(it) }
     val canSubmit = amountRaw != null && amountRaw > 0u && expectedTotalCost != null &&
-        (!isShielded || canSubmitShieldedPurchase(shieldedAvailability, walletId != null, shieldedBalance))
+        canPayWith(fundingSource, shieldedAvailability, walletId != null, shieldedBalance)
 
     TokenActionScaffold(
         title = "Direct Purchase",
@@ -875,6 +906,27 @@ private fun PurchaseForm(
                 }
                 return@TokenActionScaffold
             }
+            if (isCreditsToPool) {
+                // The identity pays the same agreed total in credits; the
+                // tokens become a note in the token's shielded pool.
+                val poolManager = manager ?: return@TokenActionScaffold
+                val buyerWalletId = walletId ?: return@TokenActionScaffold
+                viewModel.submit {
+                    val notice = poolDepositNotice(PoolDeposit.PURCHASE) {
+                        poolManager.shieldedTokenPurchaseToPoolFromIdentity(
+                            walletId = buyerWalletId,
+                            identityId = context.identity.identityId,
+                            contractId = token.contractId,
+                            tokenPosition = token.position,
+                            tokenCount = amount,
+                            totalAgreedPrice = totalCost,
+                            shieldedAccount = POOL_DEPOSIT_ACCOUNT,
+                        )
+                    }
+                    viewModel.showNoticeUntilDismissed(notice)
+                }
+                return@TokenActionScaffold
+            }
             val signer = context.signerHandle ?: return@TokenActionScaffold
             viewModel.submit {
                 // A purchase spends credits: say what happened before the
@@ -900,8 +952,8 @@ private fun PurchaseForm(
             selected = fundingSource,
             // Switching mid-proof would only relabel a purchase under way.
             enabled = !viewModel.isSubmitting,
-            onSelect = { savedFundingSource = it },
-            onRetry = { availabilityAttempt++ },
+            onSelect = { fundingSource = it },
+            onRetry = pool.retry,
         )
         AmountSection(
             value = amountText,
@@ -945,6 +997,17 @@ private fun PurchaseForm(
                     }
                 }
             }
+        }
+        if (isCreditsToPool) {
+            FormSection(title = "Shielded pool") {
+                Text(
+                    PURCHASED_TO_POOL_NOTE,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("tokenPurchase.toPoolNote"),
+                )
+            }
+            if (viewModel.isSubmitting && viewModel.notice == null) PoolProvingNote()
         }
         if (isShielded) {
             ShieldedPoolSection(shieldedBalance, shieldedFeeEstimate, expectedTotalCost)
@@ -1027,7 +1090,11 @@ private fun SetPriceForm(
     navController: NavHostController,
 ) {
     val token = context.token
+    var mode by rememberSaveable { mutableStateOf(TokenPricingMode.FLAT) }
     var priceText by rememberSaveable { mutableStateOf("") }
+    var tierRows by rememberSaveable(stateSaver = TokenPriceTierInputsSaver) {
+        mutableStateOf(listOf(TokenPriceTierInput()))
+    }
     var note by rememberSaveable { mutableStateOf("") }
 
     val pricingRule = TokenDistributionChangeRules
@@ -1038,23 +1105,47 @@ private fun SetPriceForm(
     )
     // Flat credits-per-token price; 0 disables direct purchase.
     val price = priceText.trim().toULongOrNull()
-    val canSubmit = price != null
+    val tiers = priceTiers(tierRows)
+    // A tiered price on a group-gated token would be a paid proposal nobody
+    // could co-sign in this app: the pending proposals query reports it without
+    // its tiers. Tiers are only ever sent as a single-signer change.
+    val tiersBlockedByGroup = mode == TokenPricingMode.TIERS && banner is BannerState.Propose
+    val canSubmit = when (mode) {
+        TokenPricingMode.FLAT -> price != null
+        TokenPricingMode.TIERS -> tiers != null && !tiersBlockedByGroup
+    }
 
     TokenActionScaffold(
         title = "Set Price",
         context = context,
-        banner = banner,
+        banner = if (tiersBlockedByGroup) BannerState.None else banner,
         bannerActionLabel = "price change",
         submitLabel = "Set Price",
         canSubmit = canSubmit,
         viewModel = viewModel,
         navController = navController,
+        // Leaving would drop the outcome, and with it the hold after one that is not known.
+        backBlocked = viewModel.isSubmitting,
         onSubmit = {
             val wallet = context.wallet ?: return@TokenActionScaffold
             val signer = context.signerHandle ?: return@TokenActionScaffold
+            val noteOrNull = note.toPublicNoteOrNull()
+            if (mode == TokenPricingMode.TIERS) {
+                val submittedTiers = tiers?.takeIf { !tiersBlockedByGroup } ?: return@TokenActionScaffold
+                viewModel.submit {
+                    wallet.tokens.setPriceTiers(
+                        identityId = context.identity.identityId,
+                        tokenContractId = token.contractId,
+                        tokenPosition = token.position,
+                        tiers = submittedTiers,
+                        publicNote = noteOrNull,
+                        signerHandle = signer,
+                    )
+                }
+                return@TokenActionScaffold
+            }
             val pricePerToken = price ?: return@TokenActionScaffold
             val groupAction = banner.toGroupAction()
-            val noteOrNull = note.toPublicNoteOrNull()
             viewModel.submit {
                 wallet.tokens.setPrice(
                     identityId = context.identity.identityId,
@@ -1071,30 +1162,58 @@ private fun SetPriceForm(
     ) {
         FormSection {
             Text(
-                "Set the per-token price for direct purchase. Buyers pay credits at this " +
-                    "price; enter 0 to disable direct purchase.",
+                // "Enter 0 to disable" holds only for the flat price: a tier
+                // priced 0 is a schedule entry, not a cleared schedule.
+                when (mode) {
+                    TokenPricingMode.FLAT ->
+                        "Set the per-token price for direct purchase. Buyers pay credits at this " +
+                            "price; enter 0 to disable direct purchase."
+                    TokenPricingMode.TIERS ->
+                        "Set the per-token price for direct purchase by purchase size. To disable " +
+                            "direct purchase, switch to Flat price and enter 0."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-        FormSection(title = "Price per token (credits)") {
-            OutlinedTextField(
-                value = priceText,
-                onValueChange = { priceText = it },
-                label = { Text("Credits") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                isError = priceText.isNotBlank() && price == null,
-                supportingText = {
-                    if (priceText.isNotBlank() && price == null) {
-                        Text("Enter a whole, non-negative number of credits.")
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp)
-                    .testTag("tokenAction.priceField"),
+            SegmentedChoice(
+                options = TokenPricingMode.entries,
+                selected = mode,
+                label = { it.title },
+                testTag = "tokenSetPrice.modePicker",
+                onSelect = { mode = it },
             )
+            if (tiersBlockedByGroup) {
+                Text(
+                    "This price change requires a group action. A tiered price can't be proposed for this " +
+                        "token from this app yet: the proposal is paid for when it is submitted, and other " +
+                        "members could not co-sign it here. Use Flat price.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("tokenSetPrice.tiersGroupNotice"),
+                )
+            }
+        }
+        when (mode) {
+            TokenPricingMode.TIERS -> PriceTiersSection(tierRows) { tierRows = it }
+            TokenPricingMode.FLAT -> FormSection(title = "Price per token (credits)") {
+                OutlinedTextField(
+                    value = priceText,
+                    onValueChange = { priceText = it },
+                    label = { Text("Credits") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = priceText.isNotBlank() && price == null,
+                    supportingText = {
+                        if (priceText.isNotBlank() && price == null) {
+                            Text("Enter a whole, non-negative number of credits.")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("tokenAction.priceField"),
+                )
+            }
         }
         PublicNoteField(note) { note = it }
     }
@@ -1158,34 +1277,13 @@ private fun UpdateMaxSupplyForm(
                     signingKeyId = TokenActionContext.SIGNING_KEY_ID,
                     signerHandle = signer,
                 )
-                // Rust says whether the update took effect and hands back the
-                // contract it produced; store that, so the token list and
-                // details show the new cap. A pending group action changes
-                // nothing yet.
-                val notice = when (outcome) {
-                    TokenConfigUpdateOutcome.Pending -> null
-                    is TokenConfigUpdateOutcome.Applied -> try {
-                        container.database.storeDataContract(
-                            token.contractId, outcome.contract,
-                            Network.fromFfiValue(context.identity.networkRaw),
-                        )
-                        null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        e.message ?: e.toString()
-                    }
-                    is TokenConfigUpdateOutcome.AppliedNotRefreshed -> outcome.reason
-                } ?: return@submit
-                viewModel.showNoticeUntilDismissed(
-                    TokenActionNotice(
-                        "Max supply updated",
-                        "The update was confirmed, but the updated contract could not be " +
-                            "saved on this device ($notice). It keeps showing the old max " +
-                            "supply until the contract is downloaded again.",
-                        "tokenAction.configRefreshNotice",
-                    ),
-                )
+                storeConfigUpdateOutcome(
+                    outcome, container.database, token.contractId, context.identity.networkRaw,
+                )?.let {
+                    viewModel.showNoticeUntilDismissed(
+                        configNotStoredNotice("Max supply updated", "max supply", it),
+                    )
+                }
             }
         },
     ) {
