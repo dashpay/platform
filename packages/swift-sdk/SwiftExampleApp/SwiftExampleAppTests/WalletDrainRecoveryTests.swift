@@ -851,9 +851,12 @@ final class WalletDrainRecoveryTests: XCTestCase {
         XCTAssertFalse(offered(status: 0, operationId: bytes(id), marked: [id]))
     }
 
-    func testShouldHideAnOrdinaryBuiltShieldedLock() {
-        XCTAssertFalse(offered(status: 0, operationId: nil))
-        XCTAssertFalse(offered(status: 0, operationId: Data(repeating: 0x01, count: 15)))
+    /// The lock of a fixed amount, which the list of Max transfers does not
+    /// show: closed right after the lock was stored or sent, the app has no
+    /// other place to resume it.
+    func testShouldOfferAnOrdinaryBuiltShieldedLock() {
+        XCTAssertTrue(offered(status: 0, operationId: nil))
+        XCTAssertTrue(offered(status: 0, operationId: nil, marked: [UUID()]))
     }
 
     func testShouldOfferABuiltAddressTopUpEvenWithAnOperationId() {
