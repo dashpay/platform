@@ -451,3 +451,106 @@ async fn should_leave_the_row_of_a_running_send_to_it() {
     assert_eq!(process.network.handed(), [txid]);
     process.end().await;
 }
+
+/// The wallet is not loaded: it was removed, or its load failed. Its rows are still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_send_a_payment_from_before_the_wallet_was_imported_again() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let earlier = payment(&phone, &phone.coins(), 8_000_000);
+    phone.left_unfinished(&[(&earlier, now_ms())]);
+    let process = phone.process([]);
+
+    process
+        .manager
+        .register_wallet(phone.imported(), Some(0))
+        .await
+        .unwrap();
+
+    assert!(process.rows().is_empty(), "the import left the row");
+    process.end().await;
+    let next = phone.launch([]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(next.network.handed().is_empty());
+    next.end().await;
+}
+
+/// A later load never sends such a payment, so its row may stay beside the coin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_hold_the_store_back_for_a_payment_that_is_too_old() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let old = payment(&phone, &[phone.coins()[0], outside(9)], 8_000_000);
+    phone.left_unfinished(&[(&old, now_ms() - LIMIT - MINUTE)]);
+    let process = phone.process([]);
+    process
+        .persister()
+        .refuse_stores(Some(PersistenceErrorKind::Fatal));
+    process.manager.load_from_persistor().await.unwrap();
+    process.persister().refuse_stores(None);
+    let before = process.core_changes().len();
+
+    let wallet = process.wallet().await;
+    let height = PlatformWalletChangeSet {
+        core: Some(CoreChangeSet {
+            synced_height: Some(7),
+            ..CoreChangeSet::default()
+        }),
+        ..PlatformWalletChangeSet::default()
+    };
+    wallet.persister().store(height).unwrap();
+
+    assert_eq!(process.core_changes().len(), before + 1);
+    assert_eq!(process.rows(), [old.txid()], "only its deletion was lost");
+    // Not clean: a change was lost.
+    let _ = process.manager.shutdown().await;
+}
+
+/// Nothing of the new payment was offered to the store, so it is not sent and holds no coin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_say_why_nothing_is_sent_while_the_row_of_an_earlier_payment_is_left() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let lost = payment(&phone, &[phone.coins()[0], outside(9)], 8_000_000);
+    phone.left_unfinished(&[(&lost, now_ms())]);
+    let process = phone.process([]);
+    process
+        .persister()
+        .refuse_stores(Some(PersistenceErrorKind::Fatal));
+    process.manager.load_from_persistor().await.unwrap();
+
+    let signed = process.sign(PAYMENT).await.unwrap();
+    let error = process.send(&signed).await.unwrap_err();
+    assert_matches!(
+        error,
+        PlatformWalletError::TransactionBroadcast(reason)
+            if reason.contains("the stored copy of an earlier payment could not be deleted")
+    );
+    assert!(process.network.handed().is_empty());
+
+    process.persister().refuse_stores(None);
+    let again = process.sign(PAYMENT).await.unwrap();
+    process.send(&again).await.unwrap();
+    assert_eq!(process.network.handed(), [again.transaction().txid()]);
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_import_a_wallet_whose_earlier_payments_cannot_be_deleted() {
+    let phone = Phone::with_coins(&[COIN]).await;
+    let earlier = payment(&phone, &phone.coins(), 8_000_000);
+    phone.left_unfinished(&[(&earlier, now_ms())]);
+    let process = phone.process([]);
+    let import = async || {
+        let wallet = phone.imported();
+        process.manager.register_wallet(wallet, Some(0)).await
+    };
+
+    process
+        .persister()
+        .fail_next_store(PersistenceErrorKind::Fatal);
+    assert!(import().await.is_err());
+    assert!(process.manager.list_wallet_ids_blocking().is_empty());
+    assert_eq!(process.rows(), [earlier.txid()]);
+
+    import().await.unwrap();
+    assert!(process.rows().is_empty());
+    process.end().await;
+}

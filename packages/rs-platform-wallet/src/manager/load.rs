@@ -48,7 +48,7 @@ use super::accessors::is_watch_only_contact;
 use super::pending_resends::{PendingResends, Resend};
 use super::{run_blocking_load, PlatformWalletManager};
 
-mod stored_sends;
+pub(super) mod stored_sends;
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Load the full [`ClientStartState`] from the configured persister

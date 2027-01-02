@@ -114,8 +114,9 @@ impl CommitQueue {
     ///
     /// For as long as the backend refuses `first`, every other write of the wallet fails as
     /// [`PersistenceErrorKind::Transient`], which is what it is for that write, and the ones that
-    /// can be owed are. A wallet that is removed meanwhile forgets it, so whoever registers the
-    /// wallet next has to find it again.
+    /// can be owed are. Nothing bounds those, as nothing does while a backend answers every write
+    /// that way: they are dropped with the process or the wallet. A wallet that is removed
+    /// meanwhile forgets `first` too, so whoever registers the wallet next has to find it again.
     pub(crate) fn register_owing(
         &self,
         wallet_id: WalletId,
@@ -483,9 +484,8 @@ impl WalletCommits {
                     return Err(PersistenceError::backend_with_kind(
                         PersistenceErrorKind::Transient,
                         format!(
-                            "the store refuses what wallet {} has to store before anything else: \
-                             {error}",
-                            hex::encode(self.wallet_id)
+                            "the stored copy of an earlier payment could not be deleted, and the \
+                             wallet stores nothing new before that: {error}"
                         ),
                     ));
                 }

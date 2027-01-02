@@ -13,6 +13,10 @@
 //! user sees such a payment as gone and may pay again, and the coin can still come: with the coin
 //! in the store and the row still there, a later load would send the first payment too.
 //!
+//! A wallet that is registered without a load, by an import of its phrase, starts with no coins and
+//! no history, so it sends nothing of an earlier registration and deletes its rows in the same way.
+//! The chain brings back what the network has.
+//!
 //! The store is not asked whether it has a record of the transaction. The record would have taken
 //! the row with it, and a host keeps one record for all its wallets: the one it has can be that of
 //! another wallet, which the payment went to. The coins tell: a payment this wallet has recorded
@@ -174,16 +178,39 @@ impl FoundRows {
     /// What the wallet has to store before anything else: the deletion of every row whose payment
     /// misses a coin.
     pub(super) fn to_store_first(&self) -> PlatformWalletChangeSet {
-        if self.skipped.is_empty() {
-            return PlatformWalletChangeSet::default();
-        }
-        PlatformWalletChangeSet {
-            core: Some(CoreChangeSet {
-                pending_broadcasts: self.skipped.iter().map(|txid| (*txid, None)).collect(),
-                ..CoreChangeSet::default()
-            }),
-            ..PlatformWalletChangeSet::default()
-        }
+        deletion_of(&self.skipped)
+    }
+}
+
+/// What a wallet that is registered without a load has to store before anything else: the deletion
+/// of every row an earlier registration of it left.
+pub(in crate::manager) async fn forget_stored_sends<P: PlatformWalletPersistence + 'static>(
+    persister: &Arc<P>,
+    wallet_id: WalletId,
+) -> Result<PlatformWalletChangeSet, PersistenceError> {
+    let rows = StoredSends::read(persister, wallet_id).await?.rows.all;
+    if !rows.is_empty() {
+        tracing::warn!(
+            wallet_id = %hex::encode(wallet_id),
+            ?rows,
+            "registration: payments stored before the wallet was registered anew are not sent; \
+             their rows are deleted"
+        );
+    }
+    Ok(deletion_of(&rows))
+}
+
+/// Empty for no rows.
+fn deletion_of(rows: &BTreeSet<Txid>) -> PlatformWalletChangeSet {
+    if rows.is_empty() {
+        return PlatformWalletChangeSet::default();
+    }
+    PlatformWalletChangeSet {
+        core: Some(CoreChangeSet {
+            pending_broadcasts: rows.iter().map(|txid| (*txid, None)).collect(),
+            ..CoreChangeSet::default()
+        }),
+        ..PlatformWalletChangeSet::default()
     }
 }
 

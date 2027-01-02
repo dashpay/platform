@@ -140,6 +140,11 @@ impl Phone {
         self
     }
 
+    /// Its wallet, as an import from the phrase gives it.
+    pub(crate) fn imported(&self) -> Wallet {
+        self.wallet.clone()
+    }
+
     pub(crate) fn wallet_id(&self) -> WalletId {
         self.wallet.compute_wallet_id()
     }
