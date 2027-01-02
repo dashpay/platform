@@ -55,10 +55,10 @@ struct ExternalAddressPayment: Equatable {
     }
 }
 
-/// The unfinished payments of a wallet to an address. Rust refuses a second
-/// top-up of an identity beside an unfinished one, but not a second payment to a
-/// Platform address, and the slot of a running payment ends with the app. So the
-/// form asks the wallet whom each unfinished lock pays before it starts another.
+/// The unfinished payments of a wallet to an address. Rust refuses another
+/// payment beside one. The slot of a running payment ends with the app, so the
+/// form asks the wallet whom each unfinished lock pays and warns before it starts
+/// another.
 enum UnfinishedExternalPayments {
     /// The outpoints among `locks` that pay `recipient`, or whose payees `read`
     /// cannot give: such a lock may pay the same address. The remainder, which has
@@ -70,6 +70,35 @@ enum UnfinishedExternalPayments {
         locks.filter { lock in
             guard let payees = (try? read(lock)) ?? nil else { return true }
             return payees.contains { $0.credits != nil && $0.destination.storageBytes == recipient }
+        }
+    }
+
+    /// Runs `pay` for a user who agreed to pay beside the locks in `shown`.
+    ///
+    /// Rust takes that word only for a lock it has refused a payment for, so the
+    /// first try may be refused: then each lock it names is acknowledged, and the
+    /// payment runs again. A refusal that names any other lock is thrown with
+    /// nothing acknowledged, because the user has not seen that one. So is the
+    /// refusal when a lock cannot be acknowledged, for example because it was used
+    /// meanwhile: nothing was sent, and the user decides again.
+    @MainActor
+    static func pay(
+        beside shown: [String],
+        acknowledge: @MainActor (AssetLockBuiltOutPoint) async throws -> Void,
+        pay: () async throws -> Void
+    ) async throws {
+        do {
+            try await pay()
+        } catch let refusal as PlatformWalletError {
+            guard case .unfinishedAssetLocks(let locks, _) = refusal, Set(locks).isSubset(of: shown) else {
+                throw refusal
+            }
+            do {
+                try await UnfinishedLockRefusal.acknowledge(locks, shownAsFinished: [], with: acknowledge)
+            } catch {
+                throw refusal
+            }
+            try await pay()
         }
     }
 }

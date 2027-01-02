@@ -95,6 +95,24 @@ impl PlatformAddressRecipients {
         &self.0
     }
 
+    /// Whether both pay an amount to the same address. The remainder is the sender's own change,
+    /// so it is no payee.
+    pub(crate) fn shares_a_payee_with(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .filter(|(_, amount)| amount.is_some())
+            .any(|(address, _)| matches!(other.0.get(address), Some(Some(_))))
+    }
+
+    /// The remainder, and of the addresses that get an amount those that `keep` accepts.
+    pub(crate) fn with_payees_only(&self, keep: impl Fn(&PlatformAddress) -> bool) -> Self {
+        let kept = self
+            .0
+            .iter()
+            .filter(|(address, amount)| amount.is_none() || keep(address));
+        Self(kept.map(|(address, amount)| (*address, *amount)).collect())
+    }
+
     /// The single remainder recipient: the sender's own change address.
     pub fn remainder(&self) -> Option<&PlatformAddress> {
         self.0

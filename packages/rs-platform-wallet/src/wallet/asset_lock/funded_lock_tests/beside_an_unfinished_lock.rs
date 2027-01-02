@@ -21,6 +21,8 @@ use AssetLockFundingType::{
 };
 use AssetLockStatus::{Built, ChainLocked, RecoveredFromChain};
 
+mod payments_to_others;
+
 const AMOUNT_DUFFS: u64 = 5_000_000;
 /// The slot of the unfinished registrations, which no payment here asks for.
 const EARLIER_SLOT: u32 = 7;

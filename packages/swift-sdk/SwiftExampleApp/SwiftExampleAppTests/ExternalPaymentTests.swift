@@ -92,6 +92,73 @@ final class ExternalPaymentTests: XCTestCase {
         XCTAssertEqual(found([]), [])
     }
 
+    /// What `UnfinishedExternalPayments.pay` did for a user who was shown `shown`,
+    /// with a wallet that refuses a payment beside each of `standing` until it is
+    /// acknowledged, and only then.
+    private func payASecondTime(
+        shown: [AssetLockBuiltOutPoint], standing: [AssetLockBuiltOutPoint],
+        acknowledging: PlatformWalletError? = nil
+    ) async -> (tries: Int, acknowledged: [AssetLockBuiltOutPoint], refusedBeside: [String]?) {
+        var tries = 0
+        var acknowledged: [AssetLockBuiltOutPoint] = []
+        do {
+            try await UnfinishedExternalPayments.pay(beside: shown.map(\.outPointHex)) { lock in
+                if let acknowledging { throw acknowledging }
+                acknowledged.append(lock)
+            } pay: {
+                tries += 1
+                let left = standing.filter { !acknowledged.contains($0) }.map(\.outPointHex)
+                if !left.isEmpty {
+                    throw PlatformWalletError.unfinishedAssetLocks(outPoints: left, payment: self.notSent)
+                }
+            }
+            return (tries, acknowledged, nil)
+        } catch PlatformWalletError.unfinishedAssetLocks(let locks, let payment) {
+            XCTAssertEqual(payment, notSent)
+            return (tries, acknowledged, locks)
+        } catch {
+            XCTFail("unexpected \(error)")
+            return (tries, acknowledged, nil)
+        }
+    }
+
+    /// Rust takes the user's word only for a lock it has refused a payment for.
+    func testShouldPayASecondTimeBesideTheLocksTheUserWasShown() async {
+        let other = AssetLockBuiltOutPoint(rawBytes: Data(repeating: 0xCD, count: 32) + Data(count: 4))!
+        let both = await payASecondTime(shown: [lock, other], standing: [lock, other])
+        XCTAssertEqual(both.tries, 2)
+        XCTAssertEqual(both.acknowledged, [lock, other])
+        XCTAssertNil(both.refusedBeside)
+
+        let one = await payASecondTime(shown: [lock, other], standing: [other])
+        XCTAssertEqual(one.acknowledged, [other], "nothing stands beside the other one")
+        XCTAssertNil(one.refusedBeside)
+
+        let none = await payASecondTime(shown: [lock], standing: [])
+        XCTAssertEqual(none.tries, 1)
+        XCTAssertEqual(none.acknowledged, [])
+    }
+
+    func testShouldWarnAgainAboutALockTheUserWasNotShown() async {
+        let other = AssetLockBuiltOutPoint(rawBytes: Data(repeating: 0xCD, count: 32) + Data(count: 4))!
+        for shown in [[], [lock]] {
+            let refused = await payASecondTime(shown: shown, standing: [lock, other])
+            XCTAssertEqual(refused.tries, 1)
+            XCTAssertEqual(refused.acknowledged, [], "not even the lock the user was shown")
+            XCTAssertEqual(refused.refusedBeside, [lock, other].map(\.outPointHex))
+        }
+    }
+
+    /// The payment before may have gone through by now, so the user decides
+    /// again, and the refusal still says that nothing was sent.
+    func testShouldWarnAgainWhenAShownLockCannotBeAcknowledged() async {
+        for error in [PlatformWalletError.assetLockAlreadyConsumed("used"), .invalidParameter("x")] {
+            let refused = await payASecondTime(shown: [lock], standing: [lock], acknowledging: error)
+            XCTAssertEqual(refused.tries, 1)
+            XCTAssertEqual(refused.refusedBeside, [lock.outPointHex])
+        }
+    }
+
     func testShouldListANewPaymentAsOneToSomeoneElse() {
         let controller = AddressFundFromAssetLockController(
             walletId: walletId, destination: .someoneElse(address: storageBytes))

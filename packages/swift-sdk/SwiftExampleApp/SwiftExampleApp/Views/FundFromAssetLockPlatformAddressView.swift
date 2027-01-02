@@ -137,7 +137,9 @@ struct FundFromAssetLockPlatformAddressView: View {
             if let controller = activeController {
                 // The progress view observes the controller, which this
                 // view's `@State` does not.
-                AddressFundFromAssetLockProgressView(controller: controller) {
+                AddressFundFromAssetLockProgressView(
+                    controller: controller, onRefusedBeside: { warnAgain(controller, beside: $0) }
+                ) {
                     // On successful funding, stamp the recipient hash
                     // onto the matching consumed asset-lock row so the
                     // storage explorer can show which address received
@@ -1153,9 +1155,21 @@ struct FundFromAssetLockPlatformAddressView: View {
                 paymentBesideEarlier = (payment, earlier)
                 return
             }
-            paymentBesideEarlier = nil
-            startPayment(payment)
+            // Kept while it runs: Rust may still name another lock (`warnAgain`).
+            paymentBesideEarlier = shown.isEmpty ? nil : (payment, shown)
+            startPayment(payment, besideEarlier: shown)
         }
+    }
+
+    /// Back to the form and its warning after Rust refused the payment beside
+    /// `locks`: the user was not shown one of them, or agreed to one that could
+    /// not be acknowledged. Nothing was sent.
+    private func warnAgain(_ controller: AddressFundFromAssetLockController, beside locks: [String]) {
+        guard controller.destination.isSomeoneElse, let payment = otherPayment else { return }
+        let shown = paymentBesideEarlier?.locks ?? []
+        paymentBesideEarlier = (payment, shown + locks.filter { !shown.contains($0) })
+        walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)
+        activeController = nil
     }
 
     /// The wallet's unfinished locks that pay `recipient`, from the stored rows,
@@ -1180,7 +1194,7 @@ struct FundFromAssetLockPlatformAddressView: View {
         }.value
     }
 
-    private func startPayment(_ payment: ExternalAddressPayment) {
+    private func startPayment(_ payment: ExternalAddressPayment, besideEarlier shown: [String]) {
         if let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk) {
             submitError = SubmitError(message: refusal)
             return
@@ -1198,6 +1212,10 @@ struct FundFromAssetLockPlatformAddressView: View {
             submitError = SubmitError(message: "Couldn't acquire platform-address wallet: \(error.localizedDescription)")
             return
         }
+        guard let managed = walletManager.wallet(for: wallet.walletId) else {
+            submitError = SubmitError(message: "The wallet is not loaded.")
+            return
+        }
         let signer = KeychainSigner(modelContainer: modelContext.container, network: payingNetwork)
         let destinations = payment.destinations(change: change.destination)
         let builtLock = BuiltOutPointRecorder()
@@ -1206,13 +1224,17 @@ struct FundFromAssetLockPlatformAddressView: View {
             destination: .someoneElse(address: payment.recipient),
             builtLock: builtLock
         ) {
-            try await addressWallet.fundFromAssetLockExternal(
-                amountDuffs: payment.lockDuffs,
-                fundingAccountIndex: fundingAccountIndex,
-                platformAccountIndex: platformAccountIndex,
-                destinations: destinations,
-                signer: signer,
-                onAssetLockBuilt: { builtLock.record($0.outPointHex) })
+            try await UnfinishedExternalPayments.pay(
+                beside: shown, acknowledge: managed.acknowledgeUnfinishedAssetLock(outPoint:)
+            ) {
+                _ = try await addressWallet.fundFromAssetLockExternal(
+                    amountDuffs: payment.lockDuffs,
+                    fundingAccountIndex: fundingAccountIndex,
+                    platformAccountIndex: platformAccountIndex,
+                    destinations: destinations,
+                    signer: signer,
+                    onAssetLockBuilt: { builtLock.record($0.outPointHex) })
+            }
             // The result lists this wallet's change, not what the recipient got.
             return nil
         }

@@ -721,6 +721,17 @@ pub(super) unsafe fn decode_funding_addresses(
 /// rejected before anything is broadcast, whereas here it is a valid
 /// (and irreversible) payment to a stranger.
 ///
+/// Refused with `ErrorUnfinishedAssetLocks` (132), `NotSent`, while an
+/// unfinished asset lock of this wallet was built to pay one of the same
+/// explicit recipients, whatever the amounts. An address of the wallet itself
+/// does not count. Resume that lock, or warn the user, acknowledge every lock
+/// named
+/// ([`crate::platform_wallet_acknowledge_unfinished_asset_lock`]) and call
+/// again: a new payment. Refused once with `ErrorAssetLockAlreadyConsumed`
+/// (24, `NotSent`) when that check finds the earlier lock used: that payment
+/// has most likely gone through. Show the message; the same call made again
+/// is a new payment, which that lock no longer refuses.
+///
 /// ## `fee_strategy` / `fee_strategy_count` are IGNORED
 ///
 /// Retained for ABI compatibility only; pass `NULL` / `0`. The fee

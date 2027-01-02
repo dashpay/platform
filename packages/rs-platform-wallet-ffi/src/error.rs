@@ -285,13 +285,16 @@ pub enum PlatformWalletFFIResultCode {
     /// identity. The message names it and suggests a rescan. An already-used
     /// lock alone leaves completion unconfirmed (`MaybeSent`).
     ///
-    /// A new identity registration or top-up returns it with `NotSent`, once,
-    /// when the check for unfinished locks (132) finds that Platform has used
-    /// an earlier lock for the same purpose: that payment has most likely gone
-    /// through, and the user may be repeating it. The message names the locks.
-    /// The identity or the balance it changed is in the wallet by then, unless
-    /// it could not be read. Show the message; the same call made again is a
-    /// new payment and goes ahead.
+    /// A new identity registration or top-up, or a payment from Core to someone
+    /// else's Platform address, returns it with `NotSent`, once, when the check
+    /// for unfinished locks (132) finds that Platform has used an earlier lock
+    /// for the same purpose: that payment has most likely gone through, and the
+    /// user may be repeating it. The message names the locks. Show it.
+    /// For a registration or top-up the identity or its balance is in the
+    /// wallet by then, unless it could not be read. For a payment to an address
+    /// the wallet has nothing else to show.
+    /// The same call made again is a new payment: these locks no longer refuse
+    /// it, another unfinished one still can (132).
     ErrorAssetLockAlreadyConsumed = 24,
     /// Existing-lock recovery attempted to use a lock for the wrong funding
     /// family or bound identity index. A registration lock resumed for
@@ -1524,33 +1527,46 @@ pub enum PlatformWalletFFIResultCode {
     /// Swift mirror: `PlatformWalletError.publicContactRequestAlreadyDelivered`.
     ErrorPublicContactRequestAlreadyDelivered = 131,
 
-    /// Maps `PlatformWalletError::UnfinishedAssetLocks`: a new identity
-    /// registration or top-up was refused because earlier asset locks of the
-    /// wallet for the same purpose are unfinished: any registration lock for a
-    /// registration, the locks that pay the same identity for a top-up. A new
-    /// lock beside one that may still execute can pay twice. Refused before
-    /// anything was built, signed or sent; not retryable as it is.
+    /// Maps `PlatformWalletError::UnfinishedAssetLocks`: a new payment from
+    /// Core was refused because earlier asset locks of the wallet for the same
+    /// purpose are unfinished: any registration lock for the registration of an
+    /// identity, the locks that pay the same identity for a top-up, and for a
+    /// payment to someone else's Platform addresses the locks built to pay one
+    /// of them. A new lock beside one that may still execute
+    /// can pay twice. Refused before anything was built, signed or sent; not
+    /// retryable as it is.
     ///
-    /// For a registration the class is always `NotSent`, and the slot the call
+    /// For a payment to an address the class is always `NotSent`. So it is for
+    /// a registration, and the slot the call
     /// named is free again: a new attempt provisions a slot first and uses the
     /// index it gets, which can be the same number. For a top-up it is
     /// `LockHeld`, with the first lock a resume pays the same identity with in
     /// `held_asset_lock`, or `NotSent` when none of them is known to be
     /// resumable.
     ///
-    /// `platform_wallet_unfinished_asset_locks` lists every lock named here,
-    /// with what takes it further. The host shows them and lets the user
-    /// resume one, or pay with a new lock after a warning that both may be
-    /// paid: it then passes each lock to
+    /// `platform_wallet_unfinished_asset_locks` lists every lock of an identity
+    /// named here, with what takes it further. A lock that pays an address is
+    /// found by its outpoint among the tracked locks, with who it pays. The
+    /// host shows them and lets the user resume one, or pay with a new lock
+    /// after a warning that both may be paid: it then passes each lock to
     /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again,
     /// unless a lock turns out to be used (24): see there. That call is a new
     /// payment. It is refused again for a lock that became unfinished
     /// meanwhile. An earlier lock the check finds used refuses the call once
     /// with [`Self::ErrorAssetLockAlreadyConsumed`] (24) instead.
     ///
+    /// Below protocol version 16 no check can find out whether a lock was used.
+    /// There a lock that pays someone else's address or identity refuses a new
+    /// payment until it is resumed, and no longer once a resume returned 24 and
+    /// the wallet kept that answer. It keeps it only when the ChainLock of the
+    /// lock's transaction arrives within minutes, and only until the wallet is
+    /// loaded again. Otherwise the lock refuses after a 24 as well: resume it
+    /// again, or acknowledge it.
+    ///
     /// Returned by `platform_wallet_register_identity_with_funding_signer`,
-    /// `platform_wallet_top_up_identity_with_funding_signer` and
-    /// `platform_wallet_top_up_external_identity_with_funding_signer`. A
+    /// `platform_wallet_top_up_identity_with_funding_signer`,
+    /// `platform_wallet_top_up_external_identity_with_funding_signer` and the
+    /// `platform_address_wallet_fund_from_asset_lock_external_signer` family. A
     /// resume never returns it.
     ///
     /// Message: a STABLE JSON detail object,

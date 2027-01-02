@@ -6,8 +6,10 @@ use crate::wallet::asset_lock::orchestration::{
     credits_a_deprecated_address, out_point_from_proof, verified_network_version, AssetLockFunding,
     ExistingLockAuthority, FundingResolution, ResolvedFunding,
 };
+use crate::wallet::asset_lock::unfinished::NewLockPayment;
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::{PlatformAddressWallet, PlatformWallet};
 use crate::write_evidence::{split_typed_wait, WaitResult, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
@@ -135,6 +137,11 @@ impl PlatformAddressWallet {
     /// The same signing, submission, unbounded ChainLock wait and cancellation rules apply. Both
     /// methods derive the fee strategy from the remainder; this one takes no legacy strategy
     /// argument.
+    ///
+    /// A new lock is refused, with nothing built, while an unfinished lock of this wallet was built
+    /// to pay one of the same external recipients, whatever the amounts: the earlier payment may
+    /// still execute ([`PlatformWalletError::UnfinishedAssetLocks`], and once
+    /// [`PlatformWalletError::EarlierAssetLocksUsed`] when this look finds that lock used).
     ///
     /// # Recovery
     ///
@@ -452,31 +459,37 @@ impl PlatformAddressWallet {
         out_point: &OutPoint,
         recipients: &PlatformAddressRecipients,
     ) -> WalletResult<u32> {
-        let not_held = || {
-            PlatformWalletError::AddressNotFound(format!(
-                "the remainder address asset lock {out_point} recorded is in no platform \
-                 payment account of this wallet"
-            ))
-        };
-        match recipients.remainder() {
-            Some(PlatformAddress::P2pkh(hash)) => {
-                let remainder = PlatformP2PKHAddress::new(*hash);
-                let info = self.ledger.read().await?;
+        let info = self.ledger.read().await?;
+        recipients
+            .remainder()
+            .and_then(|remainder| self.account_holding(&info, remainder))
+            .ok_or_else(|| {
+                PlatformWalletError::AddressNotFound(format!(
+                    "the remainder address asset lock {out_point} recorded is in no platform \
+                     payment account of this wallet"
+                ))
+            })
+    }
+
+    /// The index of the platform payment account holding `address`, `None` for an address that is
+    /// not the wallet's.
+    fn account_holding(&self, info: &PlatformWalletInfo, address: &PlatformAddress) -> Option<u32> {
+        match address {
+            PlatformAddress::P2pkh(hash) => {
+                let address = PlatformP2PKHAddress::new(*hash);
                 info.core_wallet
                     .accounts
                     .platform_payment_accounts
                     .iter()
                     .filter(|(key, _)| key.key_class == ChildIndex::ZERO)
-                    .find(|(_, account)| account.contains_platform_address(&remainder))
+                    .find(|(_, account)| account.contains_platform_address(&address))
                     .map(|(key, _)| key.account.get())
-                    .ok_or_else(not_held)
             }
-            Some(PlatformAddress::P2pqkh(hash)) => self
+            PlatformAddress::P2pqkh(hash) => self
                 .p2pqkh_book()
                 .slot_of(hash)
-                .map(|slot| slot.branch.account_index)
-                .ok_or_else(not_held),
-            Some(PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_)) | None => Err(not_held()),
+                .map(|slot| slot.branch.account_index),
+            PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_) => None,
         }
     }
 
@@ -648,6 +661,33 @@ impl PlatformAddressWallet {
                 })?,
             ),
         };
+        // Last of the checks: a host warns its user about this refusal, so the payment has to be
+        // one that can go through. An owned funding pays nobody twice, nor does an amount for an
+        // address of the wallet itself, and a resume or a refund pays with the lock it names.
+        let new_payment = match &requested {
+            Some(recipients) if funding.funds_a_new_lock() => {
+                let info = self
+                    .ledger
+                    .read()
+                    .await
+                    .map_err(|error| error.before_dispatch())?;
+                let to_others = recipients
+                    .with_payees_only(|payee| self.account_holding(&info, payee).is_none());
+                Some((self.owner()?, to_others))
+            }
+            _ => None,
+        };
+        let admission = match &new_payment {
+            Some((owner, recipients)) => Some(
+                Box::pin(owner.identity().refuse_beside_an_unfinished_lock(
+                    NewLockPayment::ToPlatformAddresses { recipients },
+                    None,
+                ))
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?,
+            ),
+            None => None,
+        };
         let recipient = requested.clone().map(AssetLockRecipient::PlatformAddresses);
         // The ChainLock fallback checks the row again. A lock this call builds for an external
         // funding records its payees, so its row must still do so there, as one resumed to its
@@ -679,7 +719,7 @@ impl PlatformAddressWallet {
                 /* destination_index */ 0,
                 recipient,
                 authority,
-                None,
+                admission.as_ref(),
                 asset_lock_signer,
                 Some(&observe_built),
                 |_| {},

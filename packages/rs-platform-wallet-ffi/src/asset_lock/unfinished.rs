@@ -244,11 +244,12 @@ pub unsafe extern "C" fn platform_wallet_refresh_unfinished_asset_locks(
 }
 
 /// Record that the user agreed to pay with a new lock although the one at
-/// `out_point` is unfinished: a new registration or top-up is then no longer
-/// refused for this lock (`ErrorUnfinishedAssetLocks`, 132). When the lock
-/// executes after all, both pay, so call this only after a warning that names
-/// it. The lock stays in the list, with `acknowledged` set, and can still be
-/// resumed.
+/// `out_point` is unfinished: a new payment is then no longer refused for this
+/// lock (`ErrorUnfinishedAssetLocks`, 132). When the lock executes after all,
+/// both pay, so call this only after a warning that names it. The lock can
+/// still be resumed. One of an identity stays in the list, with
+/// `acknowledged` set; one that pays someone else's Platform address was never
+/// in it.
 ///
 /// Holds for this lock only, until the wallet is loaded again; nothing is
 /// stored or sent.
@@ -264,8 +265,8 @@ pub unsafe extern "C" fn platform_wallet_refresh_unfinished_asset_locks(
 ///   meanwhile, so its payment may have gone through, and the wallet no longer
 ///   refuses a new one beside it. Tell the user, and pay only when they
 ///   confirm again. The lock keeps returning 24, so pass over it then.
-/// - `ErrorInvalidParameter` (2): the lock funds no registration or top-up of
-///   an identity.
+/// - `ErrorInvalidParameter` (2): no new payment is refused for this lock. It
+///   is an invitation, a wallet drain, or pays an address it does not record.
 ///
 /// # Safety
 /// `out_point`, when not null, must be valid and readable.

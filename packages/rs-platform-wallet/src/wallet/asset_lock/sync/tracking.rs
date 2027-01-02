@@ -4,7 +4,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
 use dashcore::OutPoint;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
@@ -459,7 +459,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.refunds_awaiting_storage().contains(out_point)
     }
 
-    fn refunds_awaiting_storage(&self) -> std::sync::MutexGuard<'_, BTreeSet<OutPoint>> {
+    fn refunds_awaiting_storage(&self) -> MutexGuard<'_, BTreeSet<OutPoint>> {
         self.operations
             .refunds_awaiting_storage
             .lock()
@@ -531,8 +531,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             return Err(PlatformWalletError::Persistence(error.to_string()));
         }
+        // Not before: a caller whose store failed is told of that and not of the report, which then
+        // must not let a new payment pass beside this lock. Nor when a proof contradicted the
+        // report during the store: the row is no longer recovered then.
+        if let Ok(info) = self.core.read_info().await {
+            let is_as_reported = info
+                .tracked_asset_locks
+                .get(out_point)
+                .is_some_and(|lock| lock.status == AssetLockStatus::RecoveredFromChain);
+            if is_as_reported {
+                self.told_used().insert(*out_point);
+            }
+        }
 
         Ok(cs)
+    }
+
+    /// The locks this wallet told the user are used, on the word of a node.
+    pub(in crate::wallet::asset_lock) fn told_used(&self) -> MutexGuard<'_, BTreeSet<OutPoint>> {
+        self.operations
+            .told_used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Overwrite the status whatever the row holds. Tests use it to put a row in a state; no flow
