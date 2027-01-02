@@ -149,7 +149,8 @@ pub struct LeftOut {
 /// transaction which can never confirm created. The store keeps its rows.
 ///
 /// The funding transactions of the wallet's asset locks leave the list to replay, whatever the
-/// status of the lock: the load applies their spends from the locks, and a replayed send is also
+/// status of the lock. The load applies their spends from the locks, except for a registration lock
+/// that may never be sent, whose coins it only keeps out of coin selection. A replayed send is also
 /// sent again, which is the asset-lock resume's decision. They are still read as evidence.
 ///
 /// A send that can never confirm leaves the list because replaying it would hold its other coins

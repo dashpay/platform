@@ -28,6 +28,7 @@ use crate::test_support::{NoopTestEventHandler, RecordingPersister, WalletSigner
 use crate::wallet::asset_lock::restored_record::held_output_details;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::core_transaction_builder;
+use crate::wallet::core::stored_send::leave_out_transactions_that_cannot_confirm;
 
 const COIN: u64 = 1_000_000;
 /// Enough for a new identity at every protocol version, so a load applies a lock's spend.
@@ -240,14 +241,19 @@ impl Host {
             .map(|lock| (lock.out_point, lock.clone()))
             .collect();
         let wallet_id = wallet.compute_wallet_id();
-        let state = move || ClientWalletStartState {
-            wallet: wallet.clone(),
-            wallet_info: wallet_info.clone(),
-            identity_manager: IdentityManagerStartState::default(),
-            unused_asset_locks: BTreeMap::from([(0, locks.clone())]),
-            unconfirmed_outgoing_txs: sends.clone(),
-            dashpay_backfill: Default::default(),
-            funding_issuance_floors: Default::default(),
+        let state = move || {
+            let mut state = ClientWalletStartState {
+                wallet: wallet.clone(),
+                wallet_info: wallet_info.clone(),
+                identity_manager: IdentityManagerStartState::default(),
+                unused_asset_locks: BTreeMap::from([(0, locks.clone())]),
+                unconfirmed_outgoing_txs: sends.clone(),
+                dashpay_backfill: Default::default(),
+                funding_issuance_floors: Default::default(),
+            };
+            // No coin rows, so only the lock transactions leave the list.
+            leave_out_transactions_that_cannot_confirm(&mut state, &[], &[], &BTreeMap::new(), 0);
+            state
         };
         (wallet_id, state)
     }
@@ -1550,6 +1556,32 @@ async fn should_apply_a_small_lock_that_left_a_trace_of_being_sent() {
 
         assert_eq!(loaded.outpoints().await, vec![held], "{trace}");
         assert!(loaded.record(&lock.txid()).await.is_some(), "{trace}");
+    }
+}
+
+/// A host lists the transaction among its unconfirmed sends when it has a row of it. Replayed there,
+/// it would go out before anyone asked the network whether the lock is large enough.
+#[tokio::test]
+async fn should_not_send_a_small_lock_that_the_host_lists_as_a_send() {
+    for has_record in [true, false] {
+        let (mut host, coins) = Host::holding(1).await;
+        let lock = host.lock_spending(&coins, COIN, 0);
+        host.locks = vec![small_row(&lock, AssetLockStatus::Built)];
+        host.sends = vec![lock.clone()];
+        if has_record {
+            host.store_bare_record(&lock, TransactionContext::Mempool);
+        }
+
+        let loaded = host.load().await;
+
+        assert_eq!(loaded.manager.pending_resends_manager.waiting(), 0);
+        assert_eq!(loaded.record(&lock.txid()).await.is_some(), has_record);
+        if has_record {
+            assert_eq!(loaded.outpoints().await, vec![change_of(&lock)]);
+        } else {
+            assert_eq!(loaded.outpoints().await, coins);
+            assert!(loaded.coins().await[&coins[0]].is_locked);
+        }
     }
 }
 
