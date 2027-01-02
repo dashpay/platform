@@ -2092,6 +2092,12 @@ fn catch_plan_panic(
 ///   build and the resume entry point. A host that was handed the lock's
 ///   outpoint by `on_asset_lock_built` tells from these whether the lock is
 ///   gone (definite rejection) or kept and resumable.
+/// - `PendingOperationInProgress` -> `ErrorPendingOperationInProgress` (101):
+///   a shield this lock paid for was sent and its outcome is not known yet.
+///   `EarlierOperationUnattributed` -> 134, once, when that one is closed with
+///   nothing to show whether it executed; `EarlierOperationExecuted` -> 102
+///   and `PendingOperationStore` -> 103, as the other recorded calls report
+///   them.
 ///
 /// Each arm reads the error's
 /// [`dispatched_source`](PlatformWalletError::dispatched_source): a typed
@@ -2131,6 +2137,12 @@ pub(crate) fn map_asset_lock_funding_result(
         // Refused while a shielded transfer of unknown outcome pays the same
         // recipient: code 133, as the transfer calls report it.
         PlatformWalletError::ShieldedTransferUnresolved => e.into(),
+        // The shield is a pending operation: codes 101, 102, 103 and 134, as
+        // every other call that records one reports them.
+        PlatformWalletError::PendingOperationInProgress { .. }
+        | PlatformWalletError::EarlierOperationExecuted { .. }
+        | PlatformWalletError::PendingOperationStore(_)
+        | PlatformWalletError::EarlierOperationUnattributed { .. } => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
         // pre-dispatch failure never sent anything (`NotSent`).
@@ -5760,7 +5772,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_asset_lock(
 /// plain form's behaviour.
 ///
 /// The write is one state transition (`shield_from_asset_lock`), and its step carries what its
-/// wait established: the state the transition affects (the lock, consumed).
+/// wait established: the state the transition affects (the lock, consumed). When it succeeded
+/// with no wait of this call, the step carries the reason instead, as [`crate::wait_result`]
+/// says for a shield from an asset lock.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -5981,7 +5995,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_asset_lock_c
 /// plain form's behaviour.
 ///
 /// The write is one state transition (`shield_from_asset_lock`), and its step carries what its
-/// wait established: the state the transition affects (the lock, consumed).
+/// wait established: the state the transition affects (the lock, consumed). When it succeeded
+/// with no wait of this call, the step carries the reason instead, as [`crate::wait_result`]
+/// says for a shield from an asset lock.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -6187,15 +6203,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_resume_fund_from_asset
 /// plain form's behaviour.
 ///
 /// The write is one state transition (`shield_from_asset_lock`), and its step carries what its
-/// wait established. A wallet drain can complete with no wait of this call, and the step then
-/// carries the reason and no wait:
-///
-/// - `earlier_result_adopted`: before anything was priced, proved or sent, Platform proved the
-///   drain's lock consumed by an earlier attempt. This call sent nothing.
-/// - `effect_proved_by_later_read`: this call submitted the transition, a node refused it as
-///   spending a lock that is already consumed, and a proved read made afterwards showed the
-///   lock consumed. That read proves the effect, the lock consumed. It does not say which
-///   submission consumed it, this call's or an earlier attempt's.
+/// wait established: the state the transition affects (the lock, consumed). When it succeeded
+/// with no wait of this call, the step carries the reason instead, as [`crate::wait_result`]
+/// says for a shield from an asset lock.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -10091,6 +10101,48 @@ mod tests {
             detail,
             serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
+
+        // A shield is a pending operation. While the one the lock paid for may
+        // still execute, the host keeps the lock and waits; the other answers of
+        // a recorded operation keep their codes as well.
+        let operation = || "0123".to_string();
+        for (source, code) in [
+            (
+                PlatformWalletError::PendingOperationInProgress {
+                    operation: operation(),
+                },
+                PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+            ),
+            (
+                PlatformWalletError::EarlierOperationExecuted {
+                    operation: operation(),
+                },
+                PlatformWalletFFIResultCode::ErrorEarlierOperationExecuted,
+            ),
+            (
+                PlatformWalletError::PendingOperationStore("disk full".to_string()),
+                PlatformWalletFFIResultCode::ErrorPendingOperationStore,
+            ),
+            (
+                PlatformWalletError::EarlierOperationUnattributed {
+                    operation: operation(),
+                },
+                PlatformWalletFFIResultCode::ErrorEarlierOperationUnattributed,
+            ),
+        ] {
+            let held = map_asset_lock_funding_result(
+                Err(PlatformWalletError::PaymentAlreadyDispatched {
+                    held_lock: Some(out_point),
+                    source: Box::new(source),
+                }),
+                "shielded resume fund-from-asset-lock",
+            );
+            assert_eq!(held.code, code, "{}", message_of(&held));
+            assert_eq!(
+                held.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::LockHeld
+            );
+        }
 
         // A lock removed before send keeps its own code, not the generic
         // wallet-operation fold, as the CoinJoin drain export reports it.

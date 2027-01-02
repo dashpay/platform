@@ -609,7 +609,7 @@ impl PlatformWallet {
     }
 
     /// Refuses a coordinator other than the one this wallet is bound on.
-    pub(super) fn ensure_not_bound_elsewhere(
+    pub(crate) fn ensure_not_bound_elsewhere(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<()> {

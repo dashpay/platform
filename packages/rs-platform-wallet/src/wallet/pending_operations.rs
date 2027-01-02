@@ -227,7 +227,7 @@ impl PlatformWallet {
 
     /// The operations of this wallet that the asset lock at `out_point` pays for, open or closed,
     /// oldest first, each with its kind.
-    fn operations_of_lock(
+    pub(crate) fn operations_of_lock(
         &self,
         out_point: &OutPoint,
     ) -> Result<Vec<(OperationKind, OperationSummary)>, PlatformWalletError> {
@@ -238,8 +238,10 @@ impl PlatformWallet {
         Ok(listed
             .into_iter()
             .filter_map(|summary| {
-                let kind = summary.kind.clone()?;
-                (kind.asset_lock_out_point() == Some(*out_point)).then_some((kind, summary))
+                if summary.kind.as_ref()?.asset_lock_out_point() != Some(*out_point) {
+                    return None;
+                }
+                Some((summary.kind.clone()?, summary))
             })
             .collect())
     }

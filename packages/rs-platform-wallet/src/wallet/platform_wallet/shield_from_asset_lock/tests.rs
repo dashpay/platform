@@ -1,7 +1,9 @@
 //! A shield paid by an asset lock, recorded as a pending operation and resolved against a mock
 //! SDK, with bundles made without a proof.
 
+use std::pin::pin;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::query_types::ShieldedNullifierStatuses;
@@ -21,7 +23,7 @@ use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{
     CannotLandReason, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId,
 };
-use crate::outbox::resolve::{Resolution, ATTRIBUTION_WINDOW};
+use crate::outbox::resolve::{OutcomeSource, Resolution, ATTRIBUTION_WINDOW};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
 use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
 use crate::test_support::outbox::ScriptedReads;
@@ -666,6 +668,39 @@ async fn should_stay_open_while_the_lock_can_still_pay_or_cannot_be_read() {
     }
 }
 
+/// `CannotLand` and `Unattributed` store the lock as used without a read of their own, so neither
+/// may come of anything but a lock proved used up: the SDK gives no answer of its own for a shield a
+/// lock pays for, and no wait, however long, closes one whose lock may still hold value.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_never_close_a_shield_as_not_executed_or_unknown_while_its_lock_may_hold_value() {
+    for lock in [
+        Some(StoredAssetLockInfo::NotPresent),
+        Some(partly_used()),
+        None,
+    ] {
+        let mut sent = Sent::plain().await;
+        if let Some(lock) = lock {
+            sent = sent.proving_lock(lock).await;
+        }
+        assert_matches!(
+            sent.sdk
+                .outcome(&sent.attempt(0).transition().unwrap())
+                .await,
+            Err(dash_sdk::Error::InvalidRequest(_))
+        );
+        sent.operation = sent
+            .wallet
+            .recorded_ago(sent.record(), ATTRIBUTION_WINDOW.as_secs() + 1);
+        sent.wallet.pass_the_recheck_gap(sent.operation);
+
+        assert_matches!(sent.resolve().await, Resolution::StillPossible);
+
+        assert_eq!(sent.record().state, OperationState::Dispatched);
+        assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
+        assert_eq!(sent.row_statuses().await, [Pending]);
+    }
+}
+
 /// The proof of the result wait shows the lock used up, not by which transition.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_take_a_used_lock_for_its_own_execution() {
@@ -743,6 +778,88 @@ async fn should_show_a_shield_the_user_gave_up_on_as_unknown() {
     assert!(!sent.record().is_open());
     assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
     assert_eq!(sent.row_statuses().await, [Unknown, Unknown]);
+}
+
+/// A resume proved the shield again and records that attempt while the user stops the retries. The
+/// record keeps both attempts, and neither leaves a row that stays pending.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_settle_the_row_of_an_attempt_recorded_while_the_user_gives_up() {
+    let mut sent = Sent::plain().await;
+    let again = unproved_actions(SHIELDED_ACCOUNT, None, AMOUNT);
+    sent.bundles.push(again);
+    let row = sent.stage_row(SHIELDED_ACCOUNT, 1).await;
+    let outbox = sent.wallet.outbox();
+    // Giving up has read the record once it waits for the rows.
+    let rows = sent.coordinator.store().read().await;
+    let mut giving_up = pin!(outbox.give_up(&sent.wallet, sent.operation));
+    assert!(futures::poll!(giving_up.as_mut()).is_pending());
+
+    outbox
+        .send_further_attempt(
+            &sent.sdk,
+            &sent.wallet,
+            sent.operation,
+            &sent.signed(1, 1),
+            None,
+            || row.hand_to_host(sent.wallet.persister()),
+            sent.sdk.version(),
+        )
+        .await
+        .unwrap();
+    drop(rows);
+    giving_up.await.unwrap();
+
+    assert_eq!(sent.record().state, OperationState::Abandoned);
+    assert_eq!(sent.record().attempts.len(), 2);
+    assert_eq!(sent.row_statuses().await, [Unknown, Unknown]);
+    // The row of the first attempt is written by both turns of giving up.
+    assert_eq!(
+        sent.statuses_on_disk(),
+        [Pending, Pending, Unknown, Unknown, Unknown]
+    );
+}
+
+/// The user stops the retries when the attempt of a resume is recorded and the host does not have
+/// its row yet. The host gets that row before what giving up writes for it, not after.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_settle_the_row_of_an_attempt_the_host_is_told_of_while_the_user_gives_up() {
+    let mut sent = Sent::plain().await;
+    let again = unproved_actions(SHIELDED_ACCOUNT, None, AMOUNT);
+    sent.bundles.push(again);
+    let row = sent.stage_row(SHIELDED_ACCOUNT, 1).await;
+    let mut giving_up = None;
+
+    sent.wallet
+        .outbox()
+        .send_further_attempt(
+            &sent.sdk,
+            &sent.wallet,
+            sent.operation,
+            &sent.signed(1, 1),
+            None,
+            || {
+                let (wallet, id) = (Arc::clone(&sent.wallet), sent.operation);
+                giving_up = Some(tokio::spawn(async move {
+                    wallet.outbox().give_up(&wallet, id).await
+                }));
+                // Long enough for it to write, were it not to wait for this hook.
+                let until = Instant::now() + Duration::from_millis(300);
+                while Instant::now() < until && !sent.statuses_on_disk().contains(&Unknown) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                row.hand_to_host(sent.wallet.persister());
+            },
+            sent.sdk.version(),
+        )
+        .await
+        .unwrap();
+    giving_up.unwrap().await.unwrap().unwrap();
+
+    assert_eq!(sent.record().state, OperationState::Abandoned);
+    assert_eq!(
+        sent.statuses_on_disk(),
+        [Pending, Pending, Unknown, Unknown]
+    );
 }
 
 /// Nothing of the shield was sent: its row, which the host was given as the dispatch was claimed,

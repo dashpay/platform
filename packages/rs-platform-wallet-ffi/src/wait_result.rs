@@ -80,24 +80,30 @@
 //! (`execution_proved`). That is separate from what the wallet does with the write: it
 //! succeeds as submitted and stays pending until a shielded sync confirms it, either way.
 //!
-//! A shield from an asset lock is one `shield_from_asset_lock` step. A wallet drain
-//! (`platform_wallet_manager_shielded_fund_from_wallet_drain_v2`, or a resume of its lock) can
-//! complete with no wait of this call: with `earlier_result_adopted` when Platform proved its
-//! lock consumed before anything was sent, and with `effect_proved_by_later_read` when this
-//! call's submission was refused as spending a lock that is already consumed and a proved read
-//! then showed the lock consumed. That read proves the lock is consumed; it does not say
-//! which submission consumed it.
+//! A shield from an asset lock, a wallet drain or a CoinJoin drain included, is one
+//! `shield_from_asset_lock` step. It can succeed with no wait of this call, and the step then
+//! carries the reason:
+//!
+//! - `earlier_result_adopted`: this call sent nothing. A shield the wallet sent before with this
+//!   lock is proved executed, or Platform proved the lock of a wallet drain consumed. Only a call
+//!   that resumes a lock, or a drain, ends so.
+//! - `proved_by_later_read`: this call sent the transition, its wait returned no verified
+//!   result, and a proved block holds the transition: it executed.
+//! - `effect_proved_by_later_read`: this call sent the transition, and only its effect is
+//!   proved: the nullifiers of the shield are recorded, or the block holds an attempt that an
+//!   earlier call may have sent. For a wallet drain it can also be that its lock is proved
+//!   consumed, which does not say what consumed it.
 //!
 //! The writes the wallet sends as a pending operation (an identity's credit transfers to an
 //! identity and to Platform addresses, its withdrawal and its shield, a transfer, a withdrawal
-//! and a shield from Platform addresses, a registration paid by an asset lock) name the reason
-//! by what their record keeps of the landing: `proved_by_later_read` where a proved block
-//! holds the write's own transition, and `effect_proved_by_later_read` where only its effect
-//! was recognised in proved state. The two credit transfers, and a transfer and a withdrawal
-//! from Platform addresses, are shown executed by their block alone, so they carry only the
-//! first. A shield, from an identity or from Platform addresses, is also recognised by the
-//! nullifiers of its bundle, a withdrawal by its withdrawal document and a registration by the
-//! identity at its lock's id, so these can carry either.
+//! and a shield from Platform addresses, a registration and a shield paid by an asset lock)
+//! name the reason by what their record keeps of the landing: `proved_by_later_read` where a
+//! proved block holds the write's own transition, and `effect_proved_by_later_read` where only
+//! its effect was recognised in proved state. The two credit transfers, and a transfer and a
+//! withdrawal from Platform addresses, are shown executed by their block alone, so they carry
+//! only the first. A shield, whatever pays for it, is also recognised by the nullifiers of its
+//! bundle, a withdrawal by its withdrawal document and a registration by the identity at its
+//! lock's id, so these can carry either.
 //!
 //! A seed pool run (`platform_wallet_manager_shielded_seed_pool_notes`) sends one transition
 //! per batch: its evidence has one `shield_from_asset_lock` step per batch, in the order they

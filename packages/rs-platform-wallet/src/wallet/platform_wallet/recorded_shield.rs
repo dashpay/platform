@@ -48,7 +48,7 @@ pub(super) enum ExecutedBundle {
 
 impl PlatformWallet {
     /// The viewing keys of the bound shielded account `account`.
-    pub(super) async fn bound_account_keys(
+    pub(in crate::wallet) async fn bound_account_keys(
         &self,
         account: u32,
     ) -> WalletResult<AccountViewingKeys> {

@@ -31,20 +31,9 @@ impl<'a, S> LockSignatures<'a, S> {
         }
     }
 
-    /// Whether the signer returned a signature that was not thrown away again, in any attempt.
+    /// Whether the signer returned a signature, in any attempt.
     pub(crate) fn may_have_been_sent(&self) -> bool {
         self.in_use.load(Ordering::Relaxed) > 0
-    }
-
-    /// The transition the last signature completed was thrown away without being sent. The
-    /// signatures of earlier attempts still count.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn last_was_thrown_away(&self) {
-        let _ = self
-            .in_use
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                count.checked_sub(1)
-            });
     }
 }
 

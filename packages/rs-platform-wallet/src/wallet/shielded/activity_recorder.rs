@@ -1,7 +1,5 @@
 //! Live activity recording for the six shielded operation paths.
 
-use std::collections::BTreeMap;
-
 use dash_sdk::platform::shielded::{try_decrypt_note, try_recover_outgoing_note};
 use dash_sdk::query_types::ShieldedEncryptedNote;
 use grovedb_commitment_tree::{ExtractedNoteCommitment, PaymentAddress};
@@ -115,58 +113,46 @@ pub(super) fn visible_outputs(
     outputs
 }
 
-/// How the wallet records a shield it paid for from outside the pool, and on which account
+/// How an account records a shield the wallet paid for from outside the pool
 /// ([`classify_paid_shield`]).
-pub(super) struct PaidShieldRecord<'a> {
-    pub(super) account: u32,
-    pub(super) keys: &'a AccountViewingKeys,
+pub(super) struct PaidShieldRecord {
     pub(super) kind: ShieldedActivityKind,
     pub(super) direction: ShieldedDirection,
     pub(super) counterparty: Option<Vec<u8>>,
 }
 
-/// Classify a shield the wallet paid for from outside the shielded pool, such as a funding from a
-/// Core asset lock.
+/// Classify, for the account of `keys`, a shield the wallet paid for from outside the shielded
+/// pool, such as a funding from a Core asset lock.
 ///
-/// An output one of `accounts` decrypts with its incoming viewing key is the wallet's own funding:
-/// that account records it as `own_kind` coming in. Otherwise the output pays another party's
-/// address, which only the wallet's outgoing viewing key recovers: the account whose key does
-/// records a [`ShieldedActivityKind::Sent`] going out to that address. Its pool balance never
-/// holds the note, so recording it as coming in would show money the account does not have. The
-/// same rule records a shield from Platform addresses or from an identity to another party
+/// An output the account decrypts with its incoming viewing key is its own funding, recorded as
+/// `own_kind` coming in. Otherwise the output pays another party's address, which only the
+/// account's outgoing viewing key recovers, and is recorded as a [`ShieldedActivityKind::Sent`]
+/// going out to that address. The account's pool balance never holds the note, so recording it as
+/// coming in would show money the account does not have. The same rule records a shield from
+/// Platform addresses or from an identity to another party
 /// ([`super::operations::ShieldOutput`]), and a restore's scan derives the same row from the
-/// recovered output. `None` when no account sees any output.
-pub(super) fn classify_paid_shield<'a>(
-    accounts: &'a BTreeMap<u32, AccountViewingKeys>,
+/// recovered output. `None` when the account sees no output.
+pub(super) fn classify_paid_shield(
+    keys: &AccountViewingKeys,
     actions: &[SerializedAction],
     own_kind: ShieldedActivityKind,
-) -> Option<PaidShieldRecord<'a>> {
-    let mut paid_to_other = None;
-    for (&account, keys) in accounts {
-        let outputs = visible_outputs(actions, keys);
-        if outputs.iter().any(|output| output.sent_to.is_none()) {
-            return Some(PaidShieldRecord {
-                account,
-                keys,
-                kind: own_kind,
-                direction: ShieldedDirection::In,
-                counterparty: None,
-            });
-        }
-        if paid_to_other.is_none() {
-            paid_to_other = outputs
-                .iter()
-                .find_map(|output| output.sent_to.as_ref())
-                .map(|recipient| PaidShieldRecord {
-                    account,
-                    keys,
-                    kind: ShieldedActivityKind::Sent,
-                    direction: ShieldedDirection::Out,
-                    counterparty: Some(recipient.to_raw_address_bytes().to_vec()),
-                });
-        }
+) -> Option<PaidShieldRecord> {
+    let outputs = visible_outputs(actions, keys);
+    if outputs.iter().any(|output| output.sent_to.is_none()) {
+        return Some(PaidShieldRecord {
+            kind: own_kind,
+            direction: ShieldedDirection::In,
+            counterparty: None,
+        });
     }
-    paid_to_other
+    outputs
+        .iter()
+        .find_map(|output| output.sent_to.as_ref())
+        .map(|recipient| PaidShieldRecord {
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            counterparty: Some(recipient.to_raw_address_bytes().to_vec()),
+        })
 }
 
 /// Inputs the recorder needs that aren't carried by the kind itself.

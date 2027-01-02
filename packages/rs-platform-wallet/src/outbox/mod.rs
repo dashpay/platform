@@ -426,7 +426,14 @@ pub(crate) struct Outbox {
     turns: Turns,
     /// Held while a record is read and then changed on what was read, so
     /// of two callers that close the same operation one finds it closed and
-    /// tells nobody, and of two that find its bytes due one sends them.
+    /// tells nobody, and of two that find its bytes due one sends them. An
+    /// attempt is claimed or recorded, and the host told of it, under it too,
+    /// so that giving up, which reads the record under it, either finds both
+    /// or comes first.
+    ///
+    /// Taken after an operation's resolving lock and the generation payment
+    /// guard, and never held while one of them is taken
+    /// ([`Self::send_further_attempt`]).
     changing: Mutex<()>,
     /// Withdrawals the store failed, tried again before the engine next
     /// reserves, lists or checks gates.
@@ -527,12 +534,16 @@ impl Outbox {
     /// read here refused, and close the operation with nobody told.
     ///
     /// What giving up leaves in the wallet's state is written before
-    /// ([`Self::give_up`]).
-    pub(crate) fn abandon(
+    /// ([`Self::give_up`]), for the `written` attempts the record had then.
+    /// With more of them by now the operation stays as it is, and the answer
+    /// is `false`: nothing is written for the others yet. `None` is for a
+    /// record nothing could be written for.
+    fn abandon_written(
         &self,
         wallet_id: WalletId,
         id: OperationId,
-    ) -> Result<(), OutboxStoreError> {
+        written: Option<usize>,
+    ) -> Result<bool, OutboxStoreError> {
         let at = now();
         // What the record becomes, worked out before the store is asked, so
         // that telling the observer needs no read after the change. A record
@@ -545,6 +556,10 @@ impl Outbox {
                     record
                         .abandon(at)
                         .map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
+                    // A record only ever gains attempts.
+                    if written.is_some_and(|written| written != record.attempts.len()) {
+                        return Ok(false);
+                    }
                     Some(OperationSummary::of(&record))
                 }
                 // None, or another wallet's: the store answers for both.
@@ -569,7 +584,17 @@ impl Outbox {
         if let (Some(summary), Some(observer)) = (closed, &self.observer) {
             observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Close the operation `id` as given up on, with nothing written for it.
+    #[cfg(test)]
+    pub(crate) fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+    ) -> Result<(), OutboxStoreError> {
+        self.abandon_written(wallet_id, id, None).map(drop)
     }
 
     /// Close an operation whose outcome is durably in the wallet's state,
@@ -996,10 +1021,15 @@ impl Outbox {
                 if !*unclaimed {
                     return Ok(());
                 }
-                self.store.claim_dispatch(id, now())?;
-                *unclaimed = false;
-                if let Some(tell) = on_claimed.take() {
-                    tell();
+                {
+                    // One step with what the host is told, as for a further
+                    // attempt: giving up reads the record under this lock.
+                    let _changing = self.changing();
+                    self.store.claim_dispatch(id, now())?;
+                    *unclaimed = false;
+                    if let Some(tell) = on_claimed.take() {
+                        tell();
+                    }
                 }
                 self.reached(Stage::DispatchClaimed);
                 Ok::<(), OutboxStoreError>(())
@@ -1138,8 +1168,14 @@ impl Outbox {
     /// told. For the same reason nothing that can fail comes before it: an
     /// attempt whose dispatch is then not noted is sent later. It is not run
     /// for an attempt that is not recorded. It runs under the
-    /// record's resolving lock and the generation payment guard, so it must
-    /// wait for neither, and must not call the outbox.
+    /// record's resolving lock, the generation payment guard and the lock the
+    /// engine changes its records under, so it must wait for none of them, and
+    /// must not call the outbox.
+    ///
+    /// The attempt and what the host is told of it are one step beside
+    /// [`Self::give_up`]: that writes what it leaves for both, or closes the
+    /// operation first, and then the attempt is refused and the host told
+    /// nothing.
     ///
     /// It takes the wallet's generation payment guard itself, as
     /// [`Self::send_recorded`] does. The caller must not hold it.
@@ -1188,16 +1224,21 @@ impl Outbox {
             // A rebroadcast reads the latest attempt and counts its send as
             // one step under this lock; the attempt list must not grow in
             // between, or the send of one attempt is counted on another.
+            //
+            // Lock order: the resolving lock, the generation guard, then this
+            // one, and under it those of the store and of the host's storage,
+            // which the hook takes. Nothing that holds one of the last two
+            // calls the engine.
             let _changing = self.changing();
             self.store
                 .record_attempt(id, submission.attempt(version))
                 .map_err(FurtherAttemptError::Store)?;
+            self.reached(Stage::BytesStored);
+            once_recorded();
             // `None` while another further attempt is still being sent: its
             // own hold keeps rebroadcasts away for as long.
             self.sending_further.of(id).try_lock_owned().ok()
         };
-        self.reached(Stage::BytesStored);
-        once_recorded();
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of
         // the attempt.

@@ -17,6 +17,7 @@ use dpp::consensus::basic::identity::{
     IdentityAssetLockTransactionOutPointNotEnoughBalanceError,
     InvalidAssetLockProofCoreChainHeightError, InvalidInstantAssetLockProofSignatureError,
 };
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::identity::duplicated_identity_public_key_state_error::DuplicatedIdentityPublicKeyStateError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
@@ -40,13 +41,14 @@ use tokio::time::timeout;
 
 use super::super::lock_paid_attempts::CORE_HEIGHT_CHECK_INTERVAL;
 use super::*;
-use crate::broadcast_outcome::BroadcastDelivery;
+use crate::broadcast_outcome::{carries_consensus_rejection, BroadcastDelivery};
 use crate::error::PaymentDelivery;
 use crate::outbox::kind::{Attribution, DurablyApplied, IdentityCreateOrigin, Probe};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
     CannotLandReason, DispatchState, LandedBy, NewOperation, OperationId, PendingOperation,
+    PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::row::{host_outbox_store, MemoryRows};
 use crate::seed_for_mnemonic;
@@ -3216,12 +3218,27 @@ fn should_return_an_unproved_refusal_as_it_is_only_when_it_was_met_on_arrival() 
     }
 }
 
+fn failure_of_a_registration(
+    out_point: OutPoint,
+    code: u32,
+    answered: Option<dash_sdk::Error>,
+) -> PlatformWalletError {
+    paid_failure(
+        &out_point,
+        EXECUTED_AT,
+        code,
+        answered,
+        "registration",
+        "no identity was registered",
+    )
+}
+
 /// The attempt that failed is not always the last one, which a node refused for another reason.
 #[test]
 fn should_not_name_the_refusal_of_another_attempt_as_the_failure() {
     let out_point = OutPoint::new(Txid::from([9; 32]), 0);
 
-    let error = paid_failure(&out_point, EXECUTED_AT, 40210, Some(refusal_on_arrival()));
+    let error = failure_of_a_registration(out_point, 40210, Some(refusal_on_arrival()));
 
     assert_holds(&error, out_point);
     assert!(error.to_string().contains("error code 40210"), "{error}");
@@ -3233,7 +3250,7 @@ fn should_name_the_refusal_a_node_answered_once_the_failure_is_proved() {
 
     for answered in [refusal_on_arrival(), refusal_of_the_wait()] {
         let code = duplicate_key_refusal().code();
-        let error = paid_failure(&out_point, EXECUTED_AT, code, Some(answered));
+        let error = failure_of_a_registration(out_point, code, Some(answered));
         assert_holds(&error, out_point);
         assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(refusal)
             if carries_consensus_rejection(refusal), "{error:?}");
@@ -3247,7 +3264,7 @@ fn should_name_the_refusal_a_node_answered_once_the_failure_is_proved() {
         (Some(no_answer), 40207, "error code 40207"),
         (None, PAID_FAILURE_CODE_NOT_KNOWN, "an unknown error code"),
     ] {
-        let error = paid_failure(&out_point, EXECUTED_AT, code, answered);
+        let error = failure_of_a_registration(out_point, code, answered);
         assert_holds(&error, out_point);
         assert!(error.to_string().contains(worded), "{error}");
     }

@@ -580,6 +580,43 @@ async fn should_store_a_further_attempt_before_it_is_sent_and_keep_the_earlier_o
     );
 }
 
+/// What giving up writes for the operation comes after what the host is told of its first attempt.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_tell_the_host_of_the_first_attempt_in_one_step_with_its_claim() {
+    let (outbox, store) = engine();
+    let outbox = Arc::new(outbox);
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let mut reservation = reserve(&outbox, wallet.wallet_id()).expect("reserve");
+    let told = Arc::new(AtomicBool::new(false));
+    reservation.on_dispatch_claimed({
+        let (outbox, told) = (Arc::clone(&outbox), Arc::clone(&told));
+        move || {
+            assert_eq!(store.calls().last(), Some(&"claim_dispatch"));
+            assert!(outbox.changing.try_lock().is_err());
+            told.store(true, Ordering::SeqCst);
+        }
+    });
+
+    outbox
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
+        .await
+        .expect("sent");
+
+    assert!(told.load(Ordering::SeqCst));
+}
+
 /// Where an operation tells the host of what the attempt changed: the record outlives a stop by
 /// then, and nothing is sent yet.
 #[tokio::test]
@@ -605,6 +642,10 @@ async fn should_run_the_hook_of_a_further_attempt_between_its_record_and_its_dis
             None,
             || {
                 assert_eq!(store.calls()[before..], ["record_attempt"]);
+                assert!(
+                    outbox.changing.try_lock().is_err(),
+                    "one step with the record beside whoever closes the operation"
+                );
                 seen.lock().unwrap().push("the hook".to_string());
             },
             sdk.version(),

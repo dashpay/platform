@@ -244,15 +244,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
 /// plain form's behaviour.
 ///
 /// The write is one state transition (`shield_from_asset_lock`), and its step carries what its
-/// wait established. A wallet drain can complete with no wait of this call, and the step then
-/// carries the reason and no wait:
-///
-/// - `earlier_result_adopted`: before anything was priced, proved or sent, Platform proved the
-///   drain's lock consumed by an earlier attempt. This call sent nothing.
-/// - `effect_proved_by_later_read`: this call submitted the transition, a node refused it as
-///   spending a lock that is already consumed, and a proved read made afterwards showed the
-///   lock consumed. That read proves the effect, the lock consumed. It does not say which
-///   submission consumed it, this call's or an earlier attempt's.
+/// wait established: the state the transition affects (the lock, consumed). When it succeeded
+/// with no wait of this call, the step carries the reason instead, as [`crate::wait_result`]
+/// says for a shield from an asset lock.
 ///
 /// # Safety
 /// - As for the plain form.

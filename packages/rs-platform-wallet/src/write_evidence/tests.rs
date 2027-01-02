@@ -394,7 +394,8 @@ const WHERE_THE_GUARDED_NAMES_ARE_WRITTEN: &[(&str, &str, usize, &str)] = &[
         1,
         "the spends sent as a pending operation (an identity's credit transfers to an identity \
          and to Platform addresses, its withdrawal and its shield, a transfer, a withdrawal and a \
-         shield from Platform addresses): given what the record keeps of the landing",
+         shield from Platform addresses, a shield from an asset lock): given what the record keeps \
+         of the landing",
     ),
     (
         "wallet/platform_wallet/identity_registration.rs",
@@ -428,11 +429,11 @@ const WHERE_THE_GUARDED_NAMES_ARE_WRITTEN: &[(&str, &str, usize, &str)] = &[
          another device spending the same notes for the same keys would leave the same one",
     ),
     (
-        "wallet/shielded/fund_from_asset_lock.rs",
+        "wallet/platform_wallet/shield_from_asset_lock/send.rs",
         "EffectProvedByLaterRead",
         1,
-        "a wallet drain refused as spending a consumed lock: a proved read shows the lock \
-         consumed, by this submission or by an earlier attempt's",
+        "a wallet drain whose shield was sent and did not execute: a proved read shows its lock \
+         consumed, by something else than what this call sent",
     ),
 ];
 

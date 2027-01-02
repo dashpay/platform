@@ -1,6 +1,9 @@
 //! The registration of an identity paid by an asset lock, recorded as a pending operation and
 //! resolved against a mock SDK.
 
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::identity::accessors::IdentitySettersV0;
@@ -98,19 +101,23 @@ fn updated_identity() -> Identity {
     identity
 }
 
-/// The signed registration, paid by the lock at `out_point`, as the engine records it.
-fn attempt(out_point: OutPoint) -> Attempt {
+/// The registration paid by the lock at `out_point`, signed with its ChainLock proof at
+/// `core_height`.
+fn signed(out_point: OutPoint, core_height: u32) -> StateTransition {
     let signed = IdentityCreateTransitionV0::try_from_identity_v0(
         &signed_identity(),
         AssetLockProof::Chain(ChainAssetLockProof {
-            core_chain_locked_height: 42,
+            core_chain_locked_height: core_height,
             out_point,
         }),
     )
     .unwrap();
-    let bytes = StateTransition::from(IdentityCreateTransition::V0(signed))
-        .serialize_to_bytes()
-        .unwrap();
+    IdentityCreateTransition::V0(signed).into()
+}
+
+/// The signed registration, paid by the lock at `out_point`, as the engine records it.
+fn attempt(out_point: OutPoint) -> Attempt {
+    let bytes = signed(out_point, 42).serialize_to_bytes().unwrap();
     Attempt {
         hash: hash_single(&bytes),
         witness: None,
@@ -783,6 +790,46 @@ async fn should_keep_the_record_open_when_it_cannot_read_which_keys_were_signed(
         assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
         assert!(sent.committed().is_empty());
     }
+}
+
+/// A resume signs the registration again while the user stops its retries. Giving up closes the
+/// record with both attempts in it, and frees the lock.
+#[tokio::test]
+async fn should_give_up_on_a_registration_that_is_signed_again_meanwhile() {
+    let sent = Sent::registration().await;
+    let outbox = sent.wallet.outbox();
+    let signed_again = signed(out_point(1), 43);
+    let is_told = AtomicBool::new(false);
+    // Giving up has read the record with one attempt once both wait for the wallet.
+    let busy = sent.wallet.core().generation().teardown_guard().await;
+    let mut sending = pin!(outbox.send_further_attempt(
+        &sent.sdk,
+        &sent.wallet,
+        sent.operation,
+        &signed_again,
+        None,
+        || is_told.store(true, Ordering::SeqCst),
+        sent.sdk.version(),
+    ));
+    assert!(futures::poll!(sending.as_mut()).is_pending());
+    let mut giving_up = pin!(outbox.give_up(&sent.wallet, sent.operation));
+    assert!(futures::poll!(giving_up.as_mut()).is_pending());
+    drop(busy);
+
+    sending.await.unwrap();
+    giving_up.await.unwrap();
+
+    assert!(is_told.load(Ordering::SeqCst));
+    let record = sent.record();
+    assert_eq!(record.state, OperationState::Abandoned);
+    assert_eq!(record.attempts.len(), 2);
+    outbox
+        .ensure_gates_free(
+            sent.wallet.wallet_id(),
+            &[Gate::AssetLockOutPoint(out_point(1))],
+        )
+        .unwrap();
+    assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
 }
 
 #[tokio::test]

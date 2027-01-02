@@ -55,24 +55,7 @@ pub(super) fn store_activity_row(
     true
 }
 
-pub(in crate::wallet::shielded) async fn queue_shielded_activity<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    entry: ShieldedActivityEntry,
-) {
-    if let Err(e) = store.write().await.save_activity(id, &entry) {
-        warn!(
-            entry_id = %hex::encode(entry.id),
-            error = %e,
-            "live activity entry: in-memory save_activity failed; persister still queued"
-        );
-    }
-    queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, entry));
-}
-
-pub(in crate::wallet::shielded) fn shielded_actions(
+pub(in crate::wallet) fn shielded_actions(
     st: &StateTransition,
 ) -> &[dpp::shielded::SerializedAction] {
     use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;

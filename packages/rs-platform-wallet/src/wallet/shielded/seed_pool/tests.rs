@@ -137,6 +137,41 @@ async fn should_resume_a_batch_whose_timeout_holds_its_lock() {
         ] if *resumed == seed_out_point());
 }
 
+/// The shield of a batch may still execute when its lock is resumed: a new batch beside it would
+/// pay twice for the same notes, so the seeding ends, as one that sent something.
+#[tokio::test(start_paused = true)]
+async fn should_end_the_seeding_when_the_shield_of_a_resumed_batch_is_still_open() {
+    let still_open = || PlatformWalletError::PaymentAlreadyDispatched {
+        held_lock: Some(seed_out_point()),
+        source: Box::new(PlatformWalletError::PendingOperationInProgress {
+            operation: "0123".to_string(),
+        }),
+    };
+    let mut answers = vec![Err(still_open()), Err(timed_out(Some(seed_out_point())))];
+
+    let error = fund_seed_batch::<(), _, _>(
+        0,
+        AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+            max_fee_duffs: None,
+        },
+        |_| {
+            let answer = answers.pop().expect("two attempts");
+            async move { answer }
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(answers.is_empty());
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { .. }
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
 /// A batch hands back the success of the attempt that succeeded, unchanged: a batch that
 /// resumed its lock after a finality timeout returns what the resume returned, so the seed
 /// pool lists that attempt's step for it.

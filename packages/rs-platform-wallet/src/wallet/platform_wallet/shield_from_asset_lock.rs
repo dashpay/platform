@@ -1,5 +1,6 @@
 //! A shield into the shielded pool paid by an asset lock (`ShieldFromAssetLock`, type 18), as a
-//! pending operation: what tells the shield's own outcome, and the write of that outcome.
+//! pending operation: what tells the shield's own outcome, and the write of that outcome. Sending
+//! it is [`send`].
 //!
 //! The SDK gives no generic answer for a transition an asset lock pays for, so without a receipt
 //! only proved reads of the lock's outpoint and of the nullifiers of the shield's bundles decide.
@@ -19,6 +20,12 @@ use crate::outbox::record::{Attempt, OperationState, PendingOperation};
 use crate::wallet::asset_lock::unfinished::OutpointRead;
 use crate::wallet::shielded::ShieldedActivityStatus;
 use crate::WalletResult;
+
+mod send;
+pub(in crate::wallet) use send::{
+    EarlierLockShields, FundedLockShield, LockShieldBundles, LockShieldRecord, PricedAt,
+    SignedLockShield,
+};
 
 impl PlatformWallet {
     /// Whether `evidence` shows that the shield `record` holds executed.
@@ -224,18 +231,20 @@ fn signed_bundles(shield: &AssetLockShield, record: &PendingOperation) -> Signed
         };
         signed.absence_tells &= PlatformVersion::get(attempt.protocol_version)
             .is_ok_and(records_the_nullifiers_of_a_shield);
-        let nullifiers = |actions: &[SerializedAction]| -> Vec<[u8; 32]> {
-            actions.iter().map(|action| action.nullifier).collect()
-        };
         if !signed
             .bundles
             .iter()
-            .any(|bundle| nullifiers(bundle) == nullifiers(&actions))
+            .any(|bundle| nullifiers_of(bundle) == nullifiers_of(&actions))
         {
             signed.bundles.push(actions);
         }
     }
     signed
+}
+
+/// The nullifiers of `actions`, which name the bundle they are of.
+fn nullifiers_of(actions: &[SerializedAction]) -> Vec<[u8; 32]> {
+    actions.iter().map(|action| action.nullifier).collect()
 }
 
 /// The Orchard actions `attempt` of `shield` carries.
