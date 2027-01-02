@@ -170,8 +170,8 @@ pub unsafe extern "C" fn platform_wallet_manager_withdrawal_payout(
 ///   withdraws again.
 /// - `ErrorPendingOperationStore` (103): the operation could not be
 ///   recorded, so nothing was sent.
-/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
-///   message that says to check the balance: an earlier withdrawal of this
+/// - `ErrorEarlierOperationUnattributed` (134), with a message that says to
+///   check the balance: an earlier withdrawal of this
 ///   identity was closed by this call with nothing to show whether it
 ///   executed. Nothing was signed. The refusal is made once; calling again
 ///   withdraws.

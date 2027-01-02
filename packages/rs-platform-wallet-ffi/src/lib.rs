@@ -89,6 +89,7 @@ pub mod multiple_choice_proposal;
 pub mod new_identity_keys;
 pub mod outpoint_locks;
 pub mod parse_state_transition;
+pub mod pending_broadcast_persistence;
 pub mod pending_operation_store;
 pub mod pending_operations;
 pub mod persistence;
@@ -213,6 +214,7 @@ pub use mnemonic_words::*;
 pub use multiple_choice_proposal::*;
 pub use new_identity_keys::*;
 pub use outpoint_locks::*;
+pub use pending_broadcast_persistence::*;
 pub use pending_operation_store::{
     platform_wallet_pending_operation_store_check, PendingOperationBytesFFI,
     PendingOperationRowFFI, PendingOperationSinkFn, PendingOperationStoreCallbacksFFI,

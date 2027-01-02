@@ -12,7 +12,8 @@
 ///
 /// The first three are of the asset lock that pays for an operation, before
 /// the operation is recorded: an operation nothing locked for has none of
-/// them, and a resumed lock has only the last.
+/// them, and a resumed lock has only the last. The last two are of a Core
+/// payment, which is no pending operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     /// The row of a new asset lock is stored, and its transaction is not sent.
@@ -35,12 +36,17 @@ pub(crate) enum Stage {
     OutcomeKnown,
     /// The outcome is durably in the wallet's state and the record is open.
     Applied,
+    /// The signed transaction of a Core payment is stored, and it is not sent.
+    PaymentRowStored,
+    /// The transaction of a Core payment was handed to the Core network, and
+    /// nothing was done with the answer yet.
+    PaymentSent,
 }
 
 impl Stage {
-    /// Every stage, in the order an operation reaches them.
+    /// Every stage, those of an operation in the order it reaches them.
     #[cfg(any(test, debug_assertions))]
-    pub(crate) const ALL: [Stage; 9] = [
+    pub(crate) const ALL: [Stage; 11] = [
         Stage::LockRowStored,
         Stage::LockBroadcast,
         Stage::LockProved,
@@ -50,6 +56,8 @@ impl Stage {
         Stage::Dispatched,
         Stage::OutcomeKnown,
         Stage::Applied,
+        Stage::PaymentRowStored,
+        Stage::PaymentSent,
     ];
 
     /// The stages the engine itself takes an operation through, in order.
@@ -76,6 +84,8 @@ impl Stage {
             Stage::Dispatched => "after_dispatch",
             Stage::OutcomeKnown => "after_outcome_known",
             Stage::Applied => "after_applied",
+            Stage::PaymentRowStored => "after_payment_row_stored",
+            Stage::PaymentSent => "after_payment_sent",
         }
     }
 }

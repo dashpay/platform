@@ -12,6 +12,7 @@ use crate::wallet::asset_lock::unsent_locks::{
 use crate::wallet::asset_lock::AssetLockStuckReason;
 use dashcore::Txid;
 use dpp::asset_lock::StoredAssetLockInfo;
+use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
 use futures::stream::{FuturesUnordered, StreamExt};
 use futures::Future;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
@@ -628,8 +629,10 @@ async fn should_send_a_top_up_beside_a_recovered_one_the_network_cannot_settle()
     payer.assert_sent(&sent, 1);
 }
 
+/// The user may be repeating the registration that went through: nothing is paid until they have
+/// seen its identity and ask again.
 #[tokio::test]
-async fn should_take_in_the_identity_of_a_used_lock_before_registering_another() {
+async fn should_register_another_identity_only_once_the_user_was_told_of_a_used_lock() {
     let payer = Payer::new().await;
     let used = payer
         .left_unfinished(Payment::Registration { slot: 0 }, 0x71, ChainLocked)
@@ -647,17 +650,103 @@ async fn should_take_in_the_identity_of_a_used_lock_before_registering_another()
         .await
         .unwrap();
 
-    let sent = payer
-        .pay(Payment::Registration { slot: 0 }, exact_amount())
-        .await;
+    let payment = Payment::Registration { slot: 0 };
 
-    payer.assert_sent(&sent, 1);
-    let wallets = payer.wallet.wallet_manager().read().await;
+    let told = payer.pay(payment, exact_amount()).await;
+
+    assert_matches!(&told, PlatformWalletError::EarlierAssetLocksUsed { out_points }
+        if *out_points == [used]);
+    assert_eq!(told.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(payer.sends(), 0);
+    assert_eq!(payer.tracked().await.len(), 1);
     assert_eq!(
-        wallets
-            .info(&payer.wallet.wallet_id())
-            .identity_manager
-            .identity_id_at_index(&payer.wallet.wallet_id(), EARLIER_SLOT),
-        Some(earlier.id())
+        payer.relaying.identity().held_identity_slots(),
+        Vec::<u32>::new()
     );
+    {
+        let wallets = payer.wallet.wallet_manager().read().await;
+        assert_eq!(
+            wallets
+                .info(&payer.wallet.wallet_id())
+                .identity_manager
+                .identity_id_at_index(&payer.wallet.wallet_id(), EARLIER_SLOT),
+            Some(earlier.id())
+        );
+    }
+
+    let sent = payer.pay(payment, exact_amount()).await;
+    payer.assert_sent(&sent, 1);
+}
+
+#[tokio::test]
+async fn should_top_up_again_only_once_the_user_was_told_of_a_used_lock() {
+    for payment in [Payment::TopUpOfHeld, Payment::TopUpOfForeign] {
+        let payer = Payer::new().await;
+        let used = payer.left_unfinished(payment, 0x71, ChainLocked).await;
+        let mut sdk = payer.wallet.sdk().clone();
+        sdk.mock()
+            .expect_fetch(used, Some(StoredAssetLockInfo::FullyConsumed))
+            .await
+            .unwrap();
+
+        let told = payer.pay(payment, exact_amount()).await;
+
+        assert_matches!(&told, PlatformWalletError::EarlierAssetLocksUsed { out_points }
+            if *out_points == [used], "{payment:?}");
+        assert_eq!(payer.sends(), 0);
+
+        let sent = payer.pay(payment, exact_amount()).await;
+        payer.assert_sent(&sent, 1);
+    }
+}
+
+/// The report alone does not tell the user that the top-up went through, and it leaves the row
+/// with the status of a lock recovered from the chain.
+#[tokio::test]
+async fn should_tell_of_a_used_lock_that_a_node_only_reported_used_before() {
+    for payment in [Payment::TopUpOfHeld, Payment::TopUpOfForeign] {
+        let store = RecordingPersister::new().attesting(
+            PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP
+                .union(PersistenceCapabilities::ASSET_LOCK_RECONCILIATION),
+        );
+        let payer = Payer::storing_in(store, latest_sdk(), CountingSpvChannel::default()).await;
+        payer.answer_about_the_foreign_identity().await;
+        let submitted = payer.left_unfinished(payment, 0x71, ChainLocked).await;
+        let proof = payer.tracked().await.remove(0).proof.unwrap();
+        let reported = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
+            IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
+                submitted.txid,
+                submitted.vout as usize,
+            )
+            .into(),
+        )));
+
+        let unconfirmed = payer
+            .relaying
+            .identity()
+            .asset_locks
+            .reconcile_asset_lock_submit_result::<()>(Err(reported), &submitted, &proof, None)
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            unconfirmed,
+            PlatformWalletError::AssetLockAlreadyConsumed(_)
+        );
+        assert_eq!(payer.tracked().await[0].status, RecoveredFromChain);
+        let mut sdk = payer.wallet.sdk().clone();
+        sdk.mock()
+            .expect_fetch(submitted, Some(StoredAssetLockInfo::FullyConsumed))
+            .await
+            .unwrap();
+
+        let told = payer.pay(payment, exact_amount()).await;
+
+        assert_matches!(&told, PlatformWalletError::EarlierAssetLocksUsed { out_points }
+            if *out_points == [submitted], "{payment:?}");
+        assert_eq!(payer.sends(), 0);
+
+        let sent = payer.pay(payment, exact_amount()).await;
+        payer.assert_sent(&sent, 1);
+    }
 }

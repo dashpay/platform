@@ -22,6 +22,16 @@ The contracts are on the types they bind. These rules span more than one type:
   itself: a transaction that lost an input to an InstantSend-locked one ends as
   `TransactionSuperseded`, not as `MaybeSent`. A winner that is only in a block
   is no proof, because the block can be replaced, and nothing a node answers is.
+- **A Core payment is stored before it is sent.** A new way to pay sends with
+  `CoreWallet::send_stored`. The row goes with the record of its transaction, or
+  once the transaction was not sent or has lost; a load records and sends what
+  is left, but for a row older than a send is replayed for
+  (`is_past_replay_limit`). "Not sent" is answered only once the row is gone,
+  so that a payment the user makes again is not joined by the first one. A
+  payment that could not be stored is not sent. Without
+  `PersistenceCapabilities::DURABLE_SENDS` nothing is stored, and a process
+  killed during the send forgets the payment. An asset lock has its own row, and
+  the caller of a raw broadcast keeps its transaction itself.
 - **No new lock beside an unfinished one.** A registration is refused while any
   registration lock of the wallet is unfinished, a top-up while an unfinished
   lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may
@@ -30,8 +40,13 @@ The contracts are on the types they bind. These rules span more than one type:
   all; the host then passes each to `IdentityWallet::acknowledge_unfinished_lock`
   and starts a new payment. An agreement lasts until the wallet is loaded again.
   A refused registration has given its slot back, so the new one provisions a
-  slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
-  not refused.
+  slot first. When the check itself finds that an earlier lock was used, it
+  refuses the payment once (`EarlierAssetLocksUsed`), because the user may be
+  repeating a payment that went through; the next one passes. A used lock the
+  wallet knows only from the chain, as after a restore, refuses nothing. The
+  stored row of a bound top-up whose lock a node reported used without a proof
+  looks the same, so that one refuses nothing once the wallet is loaded again.
+  Resumes, invitations and the lock builds of `AssetLockManager` are not refused.
 - **A payment from Platform addresses counts from the first step of its call.**
   A transfer, a withdrawal to Core, a top-up of an identity and a shield from
   addresses are begun before anything is awaited for them, the host's recovery

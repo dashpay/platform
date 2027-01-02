@@ -187,6 +187,23 @@ final class PendingOperationsTests: XCTestCase {
         }
     }
 
+    /// Code 134 carries the sentence the user reads, not the JSON of 101 and
+    /// 102, so the case keeps it whole.
+    func testShouldKeepTheMessageOfAnEarlierOperationWithNoKnownOutcome() {
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let message = "an earlier request (00) for this operation may have executed"
+
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_EARLIER_OPERATION_UNATTRIBUTED)
+        XCTAssertEqual(code.rawValue, 134)
+        let error = PlatformWalletError(code: code, message: message, payment: notSent)
+        guard case .earlierOperationUnattributed(let kept, let payment) = error
+        else { return XCTFail("lost the typed refusal, got \(error)") }
+        XCTAssertEqual(kept, message)
+        XCTAssertEqual(payment, notSent)
+        XCTAssertEqual(error.errorDescription, message)
+    }
+
     func testShouldTypeTheStoreAndAbandonRefusals() {
         let store = PlatformWalletResultCode(
             ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_STORE)

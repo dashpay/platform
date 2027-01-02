@@ -5738,6 +5738,8 @@ extension ManagedPlatformWallet {
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier transfer of this
     /// sender turned out to have executed; calling again transfers again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again.
     /// After an error whose `payment` class is `.maybeSent`, a node's own
     /// refusal included, do not transfer again until the operation is
     /// resolved or the user gives up on it.
@@ -5830,6 +5832,8 @@ extension ManagedPlatformWallet {
     /// they are, throws `PlatformWalletError.pendingOperationInProgress` and
     /// nothing is signed. `.earlierOperationExecuted` means an earlier one
     /// turned out to have executed; calling again transfers again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again.
     /// After an error whose `payment` class is `.maybeSent`, a node's own
     /// refusal included, do not transfer again until the operation is
     /// resolved or the user gives up on it.
@@ -6039,7 +6043,9 @@ extension ManagedPlatformWallet {
     /// is not known, a second withdrawal of the same identity throws
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier withdrawal
-    /// turned out to have executed; calling again withdraws again. An error
+    /// turned out to have executed; calling again withdraws again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again. An error
     /// whose `payment` class is `.maybeSent`, a node's own refusal
     /// included, usually leaves the operation open: do not withdraw again
     /// until it is resolved or the user gives up on it. The class does not
@@ -8650,11 +8656,18 @@ extension ManagedPlatformWallet {
     /// call is refused after that too, with `.invalidParameter` and nothing
     /// built: call again once that one was sent or has ended.
     ///
+    /// Throws `PlatformWalletError.assetLockAlreadyConsumed` once, with nothing
+    /// built and the class `.notSent`, when that check finds that Platform has
+    /// used an earlier registration lock: the user may be repeating a
+    /// registration that went through. Its identity is in the wallet by then
+    /// where it could be read. Show the message; a new payment goes ahead.
+    ///
     /// A registration that was sent is a pending operation until its outcome is
     /// proved, after a restart too. Until then this throws
     /// `PlatformWalletError.pendingOperationInProgress` with nothing built or
     /// signed; `.earlierOperationExecuted` says once that an earlier one, paid by
-    /// another lock, turns out to have registered its identity.
+    /// another lock, turns out to have registered its identity, and
+    /// `.earlierOperationUnattributed` that nothing shows whether it did.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
@@ -9033,6 +9046,12 @@ extension ManagedPlatformWallet {
     /// that names the locks, acknowledge each
     /// (`acknowledgeUnfinishedAssetLock`) and call again: a new payment. Of two
     /// top-ups of one identity started at once, one is refused this way.
+    ///
+    /// Throws `PlatformWalletError.assetLockAlreadyConsumed` once, with nothing
+    /// built and the class `.notSent`, when that check finds that Platform has
+    /// used an earlier lock that paid this identity: the user may be repeating a
+    /// top-up that went through. The identity's balance is read again first.
+    /// Show the message; the same call made again goes ahead.
     public func topUpIdentityWithFunding(
         identityId: Data,
         amountDuffs: UInt64,
@@ -9268,7 +9287,9 @@ extension ManagedPlatformWallet {
     /// minimum (`invalidParameter`), an identity Platform does not know
     /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`), an
     /// unfinished lock of the wallet that pays the same identity
-    /// (`unfinishedAssetLocks`, see below), and a store that does not declare
+    /// (`unfinishedAssetLocks`, see below), such a lock found used by that check
+    /// (`assetLockAlreadyConsumed`, once, as in `topUpIdentityWithFunding`),
+    /// and a store that does not declare
     /// `PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients`
     /// with atomic changesets and asset-lock funding indices.
     ///

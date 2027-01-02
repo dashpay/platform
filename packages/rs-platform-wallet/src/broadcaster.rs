@@ -175,6 +175,12 @@ pub(crate) trait SpvChannel: Send + Sync {
     ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
         crate::wallet::asset_lock::sync::locate::HeaderLookup::NoSource
     }
+
+    /// The height of the newest masternode list, `None` when it is not known to be current. A
+    /// channel with no lists answers `None`.
+    async fn current_masternode_list_height(&self) -> Option<u32> {
+        None
+    }
 }
 
 #[async_trait]
@@ -204,6 +210,10 @@ impl SpvChannel for SpvRuntime {
     ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
         SpvRuntime::header_hash_at(self, height).await
     }
+
+    async fn current_masternode_list_height(&self) -> Option<u32> {
+        SpvRuntime::current_masternode_list_height(self).await
+    }
 }
 
 /// Broadcasts purely over the SPV P2P network — no DAPI involvement.
@@ -219,6 +229,11 @@ impl SpvBroadcaster {
     #[cfg(test)]
     pub(crate) fn from_channel(spv: Arc<dyn SpvChannel>) -> Self {
         Self { spv }
+    }
+
+    /// See [`SpvRuntime::current_masternode_list_height`].
+    pub(crate) async fn current_masternode_list_height(&self) -> Option<u32> {
+        self.spv.current_masternode_list_height().await
     }
 }
 

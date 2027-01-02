@@ -500,6 +500,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
             }
             let previous = entry.clone();
+            self.operations
+                .reported_used
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(*out_point);
             entry.status = AssetLockStatus::RecoveredFromChain;
             entry.proof = Some(chain_proof);
             let candidate = entry.clone();

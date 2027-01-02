@@ -2,7 +2,7 @@
 //! it commits, and one that holds another
 //! persister's writes at a gate.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{Network, Txid};
@@ -12,8 +12,8 @@ use key_wallet::managed_account::transaction_record::TransactionRecord;
 use crate::changeset::changeset::DpnsNameStateEntry;
 use crate::changeset::traits::{ListedCoreTxid, PersistenceError, PersistenceErrorKind};
 use crate::changeset::{
-    ChainTruncation, ClientStartState, PersistenceCapabilities, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+    ChainTruncation, ClientStartState, PendingBroadcast, PersistenceCapabilities,
+    PlatformWalletChangeSet, PlatformWalletPersistence, StoredPendingBroadcasts,
 };
 use crate::masternode::TrackedMasternode;
 use crate::wallet::platform_wallet::WalletId;
@@ -32,6 +32,7 @@ fn refused(kind: PersistenceErrorKind, what: &'static str) -> PersistenceError {
 #[derive(Default)]
 pub struct RecordingStore {
     committed: Mutex<BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>>,
+    damaged_pending_broadcasts: Mutex<BTreeSet<Txid>>,
 }
 
 impl RecordingStore {
@@ -42,6 +43,20 @@ impl RecordingStore {
             .get(wallet_id)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The transactions stored before they were sent whose row is still there.
+    pub fn pending_broadcasts(&self, wallet_id: &WalletId) -> Vec<PendingBroadcast> {
+        let mut rows = BTreeMap::new();
+        for changeset in self.committed(wallet_id) {
+            rows.extend(changeset.core.unwrap_or_default().pending_broadcasts);
+        }
+        rows.into_values().flatten().collect()
+    }
+
+    /// Make the row of `txid` one that a load cannot read.
+    pub fn damage_pending_broadcast(&self, txid: Txid) {
+        locked(&self.damaged_pending_broadcasts).insert(txid);
     }
 }
 
@@ -71,6 +86,7 @@ pub struct RecordingPersister {
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
     panics_next: Mutex<bool>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
+    next_pending_broadcasts_failure: Mutex<Option<PersistenceErrorKind>>,
 }
 
 impl Default for RecordingPersister {
@@ -100,6 +116,7 @@ impl RecordingPersister {
             store_refusal: Mutex::default(),
             panics_next: Mutex::default(),
             next_load_failure: Mutex::default(),
+            next_pending_broadcasts_failure: Mutex::default(),
         }
     }
 
@@ -210,6 +227,11 @@ impl RecordingPersister {
     pub fn fail_next_load(&self, kind: PersistenceErrorKind) {
         *locked(&self.next_load_failure) = Some(kind);
     }
+
+    /// Fail the next `load_pending_broadcasts` with `kind`.
+    pub fn fail_next_pending_broadcasts_load(&self, kind: PersistenceErrorKind) {
+        *locked(&self.next_pending_broadcasts_failure) = Some(kind);
+    }
 }
 
 impl PlatformWalletPersistence for RecordingPersister {
@@ -269,6 +291,28 @@ impl PlatformWalletPersistence for RecordingPersister {
             .as_ref()
             .map(|build| build())
             .unwrap_or_default())
+    }
+
+    fn load_pending_broadcasts(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<StoredPendingBroadcasts, PersistenceError> {
+        if let Some(kind) = locked(&self.next_pending_broadcasts_failure).take() {
+            return Err(refused(kind, "the load of the pending broadcasts failed"));
+        }
+        let damaged = locked(&self.store.damaged_pending_broadcasts);
+        let (unreadable, rows): (Vec<_>, Vec<_>) = self
+            .store
+            .pending_broadcasts(&wallet_id)
+            .into_iter()
+            .partition(|row| damaged.contains(&row.transaction.txid()));
+        Ok(StoredPendingBroadcasts {
+            rows,
+            unreadable: unreadable
+                .iter()
+                .map(|row| row.transaction.txid())
+                .collect(),
+        })
     }
 }
 
@@ -406,6 +450,13 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         self.inner.load()
+    }
+
+    fn load_pending_broadcasts(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<StoredPendingBroadcasts, PersistenceError> {
+        self.inner.load_pending_broadcasts(wallet_id)
     }
 
     fn get_core_tx_record(

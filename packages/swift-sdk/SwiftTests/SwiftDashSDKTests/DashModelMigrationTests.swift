@@ -655,8 +655,9 @@ final class DashModelMigrationTests: XCTestCase {
     }
 
     /// V7 adds one optional contact-request column, two optional asset-lock
-    /// columns, post-quantum addresses, wallet transaction accounting and
-    /// the two pending operation tables to the published V6, and makes a DPNS
+    /// columns, post-quantum addresses, wallet transaction accounting, the
+    /// transactions stored before they are sent and the two pending operation
+    /// tables to the published V6, and makes a DPNS
     /// name unique per identity, a Core address unique per account and a
     /// Platform address unique per wallet.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
@@ -664,7 +665,7 @@ final class DashModelMigrationTests: XCTestCase {
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
         XCTAssertEqual(
             Set(v7.entities.map(\.name)).symmetricDifference(v6.entities.map(\.name)),
-            ["PersistentPendingOperation", "PersistentPendingOperationGate",
+            ["PersistentPendingBroadcast", "PersistentPendingOperation", "PersistentPendingOperationGate",
              "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting"])
         let name = "PersistentDashpayContactRequest"
         let published = try XCTUnwrap(v6.entities.first { $0.name == name })
@@ -806,7 +807,7 @@ final class DashModelMigrationTests: XCTestCase {
     }
 
     /// V5 adds the payment-address, locked-outpoint and private-contact
-    /// entities, and V7 adds addresses and accounting. Payment addresses
+    /// entities, and V7 adds addresses, accounting and pending sends. Payment addresses
     /// live in their own table, preserving the published V4 profile columns.
     func testV5AddsPaymentAddressesAndPrivateContactEntitiesToPublishedV4() throws {
         let v4 = Schema(versionedSchema: DashSchemaV4.self)
@@ -814,7 +815,7 @@ final class DashModelMigrationTests: XCTestCase {
         XCTAssertEqual(
             Set(current.entities.map(\.name)).subtracting(v4.entities.map(\.name)),
             ["PersistentDashpayPaymentAddresses", "PersistentLockedOutpoint",
-             "PersistentPendingOperation", "PersistentPendingOperationGate",
+             "PersistentPendingBroadcast", "PersistentPendingOperation", "PersistentPendingOperationGate",
              "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting",
              "PersistentPrivateContactRequestsPosition", "PersistentPrivateShieldedAddress"])
         XCTAssertEqual(Set(v4.entities.map(\.name)).subtracting(current.entities.map(\.name)), [])

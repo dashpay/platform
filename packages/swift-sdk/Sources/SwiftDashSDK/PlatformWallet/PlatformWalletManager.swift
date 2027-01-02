@@ -169,6 +169,14 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// asset-lock persist callback, the wallet-list restore pair and the
     /// changeset begin/end pair are wired and `atomicChangesets` is declared.
     public static let assetLockPlatformAddressRecipients: UInt64 = 1 << 19
+    /// A signed Core transaction is stored before it is sent, and handed back
+    /// at the next load if the app did not survive the send, so a payment the
+    /// network may have is never forgotten. Mirrors
+    /// `PersistenceCapabilities::PENDING_BROADCASTS`; Rust only honours the
+    /// declaration when the extension carries the three pending-broadcast
+    /// slots, the changeset begin/end pair, the changeset callback and the
+    /// wallet-list restore pair are wired and `atomicChangesets` is declared.
+    public static let pendingBroadcasts: UInt64 = 1 << 20
 
     public let version: UInt32
     public let bits: UInt64

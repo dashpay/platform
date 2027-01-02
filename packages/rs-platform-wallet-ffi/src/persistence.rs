@@ -34,7 +34,7 @@ use platform_wallet::changeset::{
     ClientStartState, ClientWalletStartState, ContactChangeSet, ListedCoreTxid,
     PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
     PlatformWalletPersistence, PrivateContactRequestsPosition, ProviderKeyAccountEntry,
-    ProviderKeyExtendedPubKey, UnaccountedHistory, WalletAccounting,
+    ProviderKeyExtendedPubKey, StoredPendingBroadcasts, UnaccountedHistory, WalletAccounting,
     PERSISTENCE_CAPABILITIES_VERSION,
 };
 use platform_wallet::manager::{restore_account_address_pools, AddressPoolRestoreStats};
@@ -84,6 +84,10 @@ use crate::identity_persistence::{
     IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
 };
 use crate::invitation_persistence::{build_invitation_entries, InvitationEntryFFI};
+use crate::pending_broadcast_persistence::{
+    read_pending_broadcasts, FreeWalletPendingBroadcastsFn, LoadWalletPendingBroadcastsFn,
+    PendingBroadcastFFI, PendingBroadcastRows, PersistWalletChangesetPendingBroadcastsFn,
+};
 use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use crate::platform_address_types::AddressBalanceEntryFFI;
 use crate::token_persistence::{TokenBalanceRemovalFFI, TokenBalanceUpsertFFI};
@@ -296,6 +300,18 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_OUTPOINT_LOCKS: u64 = 1 << 16;
 /// host that does not declare it keeps the wallet as it was before these
 /// addresses existed.
 pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: u64 = 1 << 17;
+
+/// Signed transactions are stored before they are sent
+/// (`PersistenceCapabilities::PENDING_BROADCASTS`). Requires the extension
+/// trio `on_persist_wallet_changeset_pending_broadcasts_fn` +
+/// `on_load_wallet_pending_broadcasts_fn` +
+/// `on_load_wallet_pending_broadcasts_free_fn`,
+/// `on_persist_wallet_changeset_fn`, the wallet list load pair
+/// (`on_load_wallet_list_fn` + `on_load_wallet_list_free_fn`), the round pair
+/// (`on_changeset_begin_fn` + `on_changeset_end_fn`), and the host declaring
+/// the bit together with `ATOMIC_CHANGESETS` and `WALLET_RESTORE`. A payment of a
+/// host without them that is killed during the send is forgotten, as before.
+pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PENDING_BROADCASTS: u64 = 1 << 20;
 
 /// Version of [`PersistenceCallbacksExtension`]. The extension is deliberately
 /// separate from [`PersistenceCallbacks`]: existing hosts pass the latter by
@@ -1302,6 +1318,33 @@ pub struct PersistenceCallbacksExtension {
             txids_count: usize,
         ) -> i32,
     >,
+    /// The round's transactions stored before they are sent (see
+    /// [`PersistWalletChangesetPendingBroadcastsFn`]). Wired together with the
+    /// load + free pair below: the `PENDING_BROADCASTS` capability is attested
+    /// only when all three are present (and declared). Appended under the same
+    /// version as every slot above; a host whose `struct_size` stops before it
+    /// is never given such a row, and its wallet sends as before.
+    pub on_persist_wallet_changeset_pending_broadcasts_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            rows: *const PendingBroadcastFFI,
+            rows_count: usize,
+        ) -> i32,
+    >,
+    /// See [`LoadWalletPendingBroadcastsFn`].
+    pub on_load_wallet_pending_broadcasts_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            out_rows: *mut *const PendingBroadcastFFI,
+            out_count: *mut usize,
+        ) -> i32,
+    >,
+    /// See [`FreeWalletPendingBroadcastsFn`].
+    pub on_load_wallet_pending_broadcasts_free_fn: Option<
+        unsafe extern "C" fn(context: *mut c_void, rows: *const PendingBroadcastFFI, count: usize),
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -1347,6 +1390,9 @@ impl Default for PersistenceCallbacksExtension {
             on_load_asset_lock_platform_address_recipients_fn: None,
             on_persist_chain_truncation_fn: None,
             on_persist_wallet_changeset_instant_locks_fn: None,
+            on_persist_wallet_changeset_pending_broadcasts_fn: None,
+            on_load_wallet_pending_broadcasts_fn: None,
+            on_load_wallet_pending_broadcasts_free_fn: None,
         }
     }
 }
@@ -1395,6 +1441,9 @@ pub struct PersistenceExtensionCallbacks {
         Option<LoadAssetLockPlatformAddressRecipientsFn>,
     pub persist_chain_truncation: Option<PersistChainTruncationFn>,
     pub wallet_changeset_instant_locks: Option<PersistWalletChangesetInstantLocksFn>,
+    pub wallet_changeset_pending_broadcasts: Option<PersistWalletChangesetPendingBroadcastsFn>,
+    pub load_wallet_pending_broadcasts: Option<LoadWalletPendingBroadcastsFn>,
+    pub load_wallet_pending_broadcasts_free: Option<FreeWalletPendingBroadcastsFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
@@ -1615,7 +1664,9 @@ pub struct PersistenceCallbacks {
     >,
     /// Called with core wallet changeset (accounts, transactions, UTXOs,
     /// chain state, balance deltas). The pointer is valid only for the
-    /// duration of the callback.
+    /// duration of the callback. Not called for a round whose core part is
+    /// only the rows of
+    /// [`PersistenceCallbacksExtension::on_persist_wallet_changeset_pending_broadcasts_fn`].
     pub on_persist_wallet_changeset_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -2384,6 +2435,11 @@ pub struct FFIPersister {
     /// Extension-negotiated InstantSend lock slot. A host without it does not
     /// learn of the lock of a mined transaction.
     wallet_changeset_instant_locks_callback: Option<PersistWalletChangesetInstantLocksFn>,
+    /// Extension-negotiated trio (persist / load / free) of the transactions
+    /// stored before they are sent. A host without it is given none.
+    wallet_changeset_pending_broadcasts_callback: Option<PersistWalletChangesetPendingBroadcastsFn>,
+    load_wallet_pending_broadcasts_callback: Option<LoadWalletPendingBroadcastsFn>,
+    load_wallet_pending_broadcasts_free_callback: Option<FreeWalletPendingBroadcastsFn>,
     /// Semantic capability declaration supplied separately from the callback
     /// vtable by the additive manager-create API. Keeping this out of
     /// `PersistenceCallbacks` preserves that established C struct's size.
@@ -2527,6 +2583,11 @@ impl FFIPersister {
             persist_core_history_accounted_callback: extensions.persist_core_history_accounted,
             persist_chain_truncation_callback: extensions.persist_chain_truncation,
             wallet_changeset_instant_locks_callback: extensions.wallet_changeset_instant_locks,
+            wallet_changeset_pending_broadcasts_callback: extensions
+                .wallet_changeset_pending_broadcasts,
+            load_wallet_pending_broadcasts_callback: extensions.load_wallet_pending_broadcasts,
+            load_wallet_pending_broadcasts_free_callback: extensions
+                .load_wallet_pending_broadcasts_free,
             declared_capabilities,
             round_lock: Mutex::new(RoundGuardState::default()),
         }
@@ -2926,6 +2987,22 @@ impl FFIPersister {
         {
             capabilities = capabilities.union(PersistenceCapabilities::OUTPOINT_LOCKS);
         }
+        // A row goes in the round that brings the record of its transaction,
+        // in a callback of its own, so the round has to commit whole. And
+        // there is no restart to attest without the wallet list load.
+        if wallet_restore
+            && self.callbacks.on_persist_wallet_changeset_fn.is_some()
+            && self.callbacks.on_changeset_begin_fn.is_some()
+            && self.callbacks.on_changeset_end_fn.is_some()
+            && self
+                .declared_capabilities
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+            && self.wallet_changeset_pending_broadcasts_callback.is_some()
+            && self.load_wallet_pending_broadcasts_callback.is_some()
+            && self.load_wallet_pending_broadcasts_free_callback.is_some()
+        {
+            capabilities = capabilities.union(PersistenceCapabilities::PENDING_BROADCASTS);
+        }
         // The stored addresses come back while the wallet list is loaded, so
         // without that pair there is no restart to attest. A wallet derives
         // its first addresses when it is registered, and they are stored in
@@ -3283,6 +3360,45 @@ impl PlatformWalletPersistence for FFIPersister {
             ));
         }
         Ok(())
+    }
+
+    fn load_pending_broadcasts(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<StoredPendingBroadcasts, PersistenceError> {
+        let (Some(load), Some(free)) = (
+            self.load_wallet_pending_broadcasts_callback,
+            self.load_wallet_pending_broadcasts_free_callback,
+        ) else {
+            return Ok(StoredPendingBroadcasts::default());
+        };
+        let mut rows: *const PendingBroadcastFFI = std::ptr::null();
+        let mut count: usize = 0;
+        let rc = unsafe {
+            load(
+                self.callbacks.context,
+                wallet_id.as_ptr(),
+                &mut rows,
+                &mut count,
+            )
+        };
+        if rc != 0 {
+            return Err(persist_callback_error(
+                rc,
+                format!("on_load_wallet_pending_broadcasts_fn returned error code {rc}"),
+            ));
+        }
+        // A count with no array is not an empty answer: a transaction would
+        // be forgotten.
+        if rows.is_null() && count != 0 {
+            return Err(PersistenceError::backend(
+                "on_load_wallet_pending_broadcasts_fn returned a count with no buffer",
+            ));
+        }
+        // SAFETY: the host lends `count` entries and their bytes until `free`.
+        let stored = unsafe { read_pending_broadcasts(rows, count) };
+        unsafe { free(self.callbacks.context, rows, count) };
+        Ok(stored)
     }
 
     fn load_core_history_for_accounting(
@@ -4021,7 +4137,14 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
             }
 
-            if let Some(cb) = self.callbacks.on_persist_wallet_changeset_fn {
+            // A round with nothing but payments stored before they are sent is none of this
+            // callback's. A host may fail on the way to doing nothing, and that answer would hide
+            // the one about the payments: whether any of them was kept.
+            let changeset_callback = self
+                .callbacks
+                .on_persist_wallet_changeset_fn
+                .filter(|_| !core_cs.has_only_pending_broadcasts());
+            if let Some(cb) = changeset_callback {
                 let ffi_cs = WalletChangeSetFFI::from_changeset(core_cs);
                 let result = unsafe { cb(self.callbacks.context, wallet_id.as_ptr(), &ffi_cs) };
                 unsafe { free_wallet_changeset_ffi(&ffi_cs) };
@@ -4198,6 +4321,29 @@ impl PlatformWalletPersistence for FFIPersister {
                             "Wallet changeset outpoint-lock persistence callback returned error \
                              code {}",
                             result
+                        );
+                        outcome.record(result);
+                    }
+                }
+            }
+
+            // After the records of the round, whose transactions' rows it
+            // deletes.
+            if !core_cs.pending_broadcasts.is_empty() {
+                if let Some(cb) = self.wallet_changeset_pending_broadcasts_callback {
+                    let pending = PendingBroadcastRows::of(core_cs);
+                    let result = unsafe {
+                        cb(
+                            self.callbacks.context,
+                            wallet_id.as_ptr(),
+                            pending.rows.as_ptr(),
+                            pending.rows.len(),
+                        )
+                    };
+                    if result != 0 {
+                        tracing::error!(
+                            code = result,
+                            "the host refused the round's pending broadcasts"
                         );
                         outcome.record(result);
                     }
@@ -16070,6 +16216,36 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_persist_wallet_changeset_instant_locks_fn
             ) + std::mem::size_of::<Option<PersistWalletChangesetInstantLocksFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_wallet_changeset_pending_broadcasts_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_wallet_changeset_pending_broadcasts_fn
+            ) + std::mem::size_of::<Option<PersistWalletChangesetPendingBroadcastsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_pending_broadcasts_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_pending_broadcasts_fn
+            ) + std::mem::size_of::<Option<LoadWalletPendingBroadcastsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_pending_broadcasts_free_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_pending_broadcasts_free_fn
+            ) + std::mem::size_of::<Option<FreeWalletPendingBroadcastsFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
         );
         assert_eq!(
@@ -16155,6 +16331,10 @@ mod tests {
         assert_eq!(
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES,
             PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.bits()
+        );
+        assert_eq!(
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PENDING_BROADCASTS,
+            PersistenceCapabilities::PENDING_BROADCASTS.bits()
         );
         assert_eq!(
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ACCOUNT_ADDRESS_POOLS,
@@ -19679,6 +19859,9 @@ mod outpoint_lock_tests {
 
 #[cfg(test)]
 mod account_name_tests;
+
+#[cfg(test)]
+mod pending_broadcast_tests;
 
 #[cfg(test)]
 mod account_balance_tests {

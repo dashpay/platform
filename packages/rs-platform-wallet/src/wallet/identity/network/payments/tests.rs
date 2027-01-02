@@ -9090,6 +9090,38 @@ async fn send_payment_reports_size_fee_when_change_is_emitted() {
     assert_eq!(fee, 22_600);
 }
 
+/// A payment to a contact is stored before it is sent, like any other.
+#[tokio::test]
+async fn should_send_a_contact_payment_only_once_it_is_stored() {
+    let (manager, _persister, wallet_id, owner_id, contact_id) =
+        register_sender_and_external_account().await;
+    fund_bip44_account_0(&manager, wallet_id, 0xE7, 1_000_000).await;
+    let (signer, provider) = test_signer_and_provider();
+    let store = Arc::new(
+        crate::test_support::RecordingPersister::new()
+            .attesting(PersistenceCapabilities::DURABLE_SENDS),
+    );
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let mut iw = with_accepting_broadcaster(wallet.identity());
+    let core = CoreWallet::clone(&iw.core);
+    iw.core = Arc::new(core.with_persister(fixtures::writer(wallet_id, &store)));
+    let pay = || async {
+        iw.dashpay()
+            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
+            .await
+    };
+
+    store.fail_next_store(PersistenceErrorKind::Transient);
+    let refused = pay().await;
+    assert_matches!(refused, Err(PlatformWalletError::TransactionBroadcast(_)));
+    assert!(store.committed(&wallet_id).is_empty());
+
+    let (txid, ..) = pay().await.expect("the refused payment freed its coin");
+    let first = store.committed(&wallet_id).remove(0).core.unwrap();
+    let stored: Vec<_> = first.pending_broadcasts.keys().copied().collect();
+    assert_eq!(stored, [txid]);
+}
+
 fn core_with<Bc: TransactionBroadcaster>(
     real: &CoreWallet<SpvBroadcaster>,
     broadcaster: Bc,

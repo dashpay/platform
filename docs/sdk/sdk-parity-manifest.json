@@ -10,6 +10,7 @@
     "atomic_changesets",
     "dpns_name_states",
     "invitations",
+    "pending_broadcasts",
     "pending_contact_crypto",
     "platform_p2pqkh_addresses",
     "private_contact_request_scan_state",
@@ -318,6 +319,8 @@
     "on_persist_transaction_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_load_core_history_for_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_persist_core_history_accounted_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "on_persist_wallet_changeset_pending_broadcasts_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "on_load_wallet_pending_broadcasts_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "platform_wallet_mnemonic_validate": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
     "platform_wallet_mnemonic_word_list": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
     "platform_wallet_mnemonic_normalize_phrase": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
@@ -2496,6 +2499,91 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "CORE-48",
+          "covers_restart": true
+        }
+      ]
+    },
+    {
+      "id": "core.send_stored_before_broadcast",
+      "title": "A signed Core payment is stored before it is sent, and finished after a kill during the send",
+      "area": "recovery",
+      "shared_apis": [
+        "on_persist_wallet_changeset_pending_broadcasts_fn",
+        "on_load_wallet_pending_broadcasts_fn"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets",
+        "pending_broadcasts",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "SwiftData keeps the signed transaction in PersistentPendingBroadcast from before the send until its record is stored, and the handler attests bit 20; Rust finishes the payment at the next load. SwiftExampleApp lists the rows in Storage Explorer. Remaining gate: a recorded device run of TEST_PLAN CORE-49, which kills the app at both crash points."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "The Room store has no table for the rows and does not attest bit 20, so Rust stores none and sends as before: a payment killed between its send and the store of its record is forgotten."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PendingBroadcastPersistenceTests.swift",
+          "id": "testShouldStoreAndDeleteARowWithItsRound",
+          "command": "swift test --package-path packages/swift-sdk --filter PendingBroadcastPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PendingBroadcastPersistenceTests.swift",
+          "id": "testShouldFindTheRowsAfterAReopen",
+          "command": "swift test --package-path packages/swift-sdk --filter PendingBroadcastPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PendingBroadcastPersistenceTests.swift",
+          "id": "testShouldDeclareTheCapabilityAndRoundTripThroughTheCallbackShims",
+          "command": "swift test --package-path packages/swift-sdk --filter PendingBroadcastPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/send_stored/tests.rs",
+          "id": "should_store_a_payment_before_sending_it_and_replace_the_row_with_its_record",
+          "command": "cargo test -p platform-wallet --all-features --lib should_store_a_payment_before_sending_it_and_replace_the_row_with_its_record",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/manager/load/stored_sends/tests.rs",
+          "id": "should_send_a_payment_whose_process_ended_during_the_send",
+          "command": "cargo test -p platform-wallet --all-features --lib should_send_a_payment_whose_process_ended_during_the_send",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/manager/pending_resends/tests.rs",
+          "id": "should_try_again_what_did_not_leave_the_device",
+          "command": "cargo test -p platform-wallet --all-features --lib should_try_again_what_did_not_leave_the_device",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-49",
           "covers_restart": true
         }
       ]

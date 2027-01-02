@@ -2039,6 +2039,35 @@ struct LockedOutpointStorageListView: View {
     }
 }
 
+// MARK: - PersistentPendingBroadcast
+
+/// The signed Core transactions stored before they are sent. A row is there
+/// while its send runs, and after a send the app did not survive, until the
+/// next launch.
+struct PendingBroadcastStorageListView: View {
+    let network: Network
+    @Query(sort: [SortDescriptor(\PersistentPendingBroadcast.storedAtMs)])
+    private var records: [PersistentPendingBroadcast]
+
+    var body: some View {
+        let visible = records.filter { $0.networkRaw == network.rawValue }
+        List(visible) { record in
+            NavigationLink(destination: PendingBroadcastStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.txidHex)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("Wallet: \(record.walletId.toHexString())")
+                        .font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Pending Broadcasts (\(visible.count))")
+        .overlay { if visible.isEmpty { ContentUnavailableView("No Records", systemImage: "paperplane") } }
+    }
+}
+
 // MARK: - PersistentPendingOperation
 
 /// The rows Rust keeps of operations sent with an unknown outcome. Only the

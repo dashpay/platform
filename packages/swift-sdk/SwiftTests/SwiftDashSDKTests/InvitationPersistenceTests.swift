@@ -85,6 +85,9 @@ final class InvitationPersistenceTests: XCTestCase {
             // slots and lands the bytes on
             // `PersistentAssetLock.platformAddressRecipients`.
             | PlatformWalletPersistenceCapabilities.assetLockPlatformAddressRecipients
+            // Pending broadcasts: the handler wires the persist/load/free trio
+            // onto `PersistentPendingBroadcast`, in the round's one save.
+            | PlatformWalletPersistenceCapabilities.pendingBroadcasts
 
         XCTAssertEqual(
             capabilities.version,
