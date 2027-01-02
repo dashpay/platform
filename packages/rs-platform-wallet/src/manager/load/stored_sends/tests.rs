@@ -1,7 +1,8 @@
 use dashcore::{OutPoint, Transaction, Txid};
 
 use super::{replace_rows_with_records, FoundRows};
-use crate::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
+use crate::changeset::CoreChangeSet;
+use crate::test_support::core_fixtures::{foreign_address, outside, pay, spend_of, stored_utxo};
 use crate::test_support::phone::{eventually, Answer, Phone, Process};
 use crate::test_support::prelude::*;
 use crate::util::now_ms;
@@ -181,6 +182,7 @@ async fn should_keep_the_rows_of_a_registration_that_is_gone() {
     let found = || FoundRows {
         all: BTreeSet::from([stored.txid()]),
         applied: vec![(stored.txid(), 1)],
+        ..FoundRows::default()
     };
     let wallets = process.manager.wallet_manager.read().await;
 
@@ -226,6 +228,60 @@ async fn should_drop_a_payment_that_spends_a_coin_the_store_never_got() {
     assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
     assert!(process.network.handed().is_empty());
     process.end().await;
+}
+
+/// The user sees the payment as gone and may pay again. Were the missing coin stored while the row
+/// is still there, a later load would send the first payment too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_store_no_coin_before_the_row_of_the_payment_that_missed_it_is_gone() {
+    for refusal in [
+        PersistenceErrorKind::Transient,
+        PersistenceErrorKind::Constraint,
+        PersistenceErrorKind::Fatal,
+    ] {
+        let phone = Phone::with_coins(&[COIN]).await;
+        let incoming = spend_of(&[outside(9)], vec![pay(COIN, &phone.address())]);
+        let missing = OutPoint::new(incoming.txid(), 0);
+        let lost = payment(&phone, &[phone.coins()[0], missing], 18_000_000);
+        phone.left_unfinished(&[(&lost, now_ms())]);
+        let process = phone.process([]);
+        process.persister().refuse_stores(Some(refusal));
+        process.manager.load_from_persistor().await.unwrap();
+
+        let wallet = process.wallet().await;
+        let arrives = || PlatformWalletChangeSet {
+            core: Some(CoreChangeSet {
+                new_utxos: vec![stored_utxo(&incoming, 0, phone.address())],
+                ..CoreChangeSet::default()
+            }),
+            ..PlatformWalletChangeSet::default()
+        };
+        wallet.persister().store_or_owe(arrives()).unwrap_err();
+        assert_eq!(process.rows(), [lost.txid()], "{refusal:?}");
+        assert!(coins_stored(&process).is_empty(), "{refusal:?}");
+
+        // One more refusal changes nothing, and what the wallet learnt meanwhile is not lost.
+        process.persister().refuse_stores(None);
+        process.persister().answer_next_writes([Some(refusal)]);
+        wallet.persister().store(arrives()).unwrap_err();
+        assert!(coins_stored(&process).is_empty(), "{refusal:?}");
+
+        wallet.persister().settle().unwrap();
+        assert!(process.rows().is_empty(), "{refusal:?}");
+        assert_eq!(coins_stored(&process), [missing], "{refusal:?}");
+        assert!(process.network.handed().is_empty());
+        process.end().await;
+    }
+}
+
+/// The coins the store was given, without the ones the phone started with.
+fn coins_stored(process: &Process) -> Vec<OutPoint> {
+    process
+        .core_changes()
+        .iter()
+        .flat_map(|changes| &changes.new_utxos)
+        .map(|coin| coin.outpoint)
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

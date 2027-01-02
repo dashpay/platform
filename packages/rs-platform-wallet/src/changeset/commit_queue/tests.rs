@@ -304,6 +304,44 @@ fn should_drop_an_owed_change_that_is_refused_for_good_later() {
     assert_eq!(heights(&backend, &WALLET), [2]);
 }
 
+#[test]
+fn should_store_nothing_before_what_a_wallet_has_to_store_first() {
+    for refusal in [
+        PersistenceErrorKind::Transient,
+        PersistenceErrorKind::Unsettled,
+        PersistenceErrorKind::Constraint,
+        PersistenceErrorKind::Fatal,
+    ] {
+        let (backend, queue) = queue();
+        let commits = queue.register_owing(WALLET, at(1));
+        backend.refuse_stores(Some(refusal));
+
+        // Not refused for good themselves, so what can be owed is.
+        assert!(commits.commit(at(2)).unwrap_err().is_reissuable());
+        assert!(commits.commit_or_owe(at(3)).unwrap_err().is_reissuable());
+        assert_eq!(commits.try_settle(), Settlement::Owed, "{refusal:?}");
+        assert!(heights(&backend, &WALLET).is_empty(), "{refusal:?}");
+
+        backend.refuse_stores(None);
+        commits.commit(at(4)).unwrap();
+        assert_eq!(heights(&backend, &WALLET), [1, 3, 4], "{refusal:?}");
+        assert_eq!(commits.try_settle(), Settlement::Stored, "{refusal:?}");
+    }
+}
+
+/// Whoever registers the wallet next decides anew what it has to store first.
+#[test]
+fn should_forget_what_a_removed_wallet_had_to_store_first() {
+    let (backend, queue) = queue();
+    let removed = queue.register_owing(WALLET, at(1));
+    queue.retire(&WALLET);
+
+    removed.commit(at(2)).unwrap_err();
+    queue.register(WALLET).commit(at(3)).unwrap();
+
+    assert_eq!(heights(&backend, &WALLET), [3]);
+}
+
 /// The caller of the lost change was told that it is stored later, so whoever asks whether
 /// everything is stored must hear that it is not.
 #[test]

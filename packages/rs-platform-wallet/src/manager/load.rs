@@ -450,7 +450,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     )));
                     break 'load;
                 }
-                commits = self.commits.register(wallet_id);
+                commits = self
+                    .commits
+                    .register_owing(wallet_id, stored_sends.rows.to_store_first());
                 if !load_locks.is_empty() {
                     load_locks_by_wallet.insert(wallet_id, load_locks);
                 }
