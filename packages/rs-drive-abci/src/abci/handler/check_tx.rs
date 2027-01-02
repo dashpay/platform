@@ -2,21 +2,34 @@ use crate::abci::handler::error::consensus::AbciResponseInfoGetter;
 use crate::abci::handler::error::HandlerError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::check_tx::CheckTxInput;
+use crate::execution::check_tx::{CheckTxInput, CheckTxResult};
 use crate::metrics::{
-    check_tx_proof_admission_refused, LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE,
-    LABEL_STATE_TRANSITION_NAME,
+    abci_request_duration, check_tx_proof_admission_refused, HistogramTiming,
+    LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE, LABEL_STATE_TRANSITION_NAME,
 };
-use crate::platform_types::platform::{Platform, PlatformRef};
-use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::platform_types::platform::{CommittedStateWait, Platform, PlatformRef};
+use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
+use dpp::consensus::ConsensusError;
 use dpp::fee::SignedCredits;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
 use metrics::Label;
+use std::time::Duration;
 use tenderdash_abci::proto::abci as proto;
 
+/// How long a check waits for the platform state and the committed Drive state to be of the same
+/// block: a quarter of a second over all its runs, without the time of the runs.
+const COMMITTED_STATE_WAIT: CommittedStateWait = CommittedStateWait {
+    interval: Duration::from_millis(1),
+    max_waits: 250,
+};
+
+/// Checks a transaction with the state of one committed block, as queries read it. A node that has
+/// no such state in time answers with an error and not with a refusal, so that the transaction can
+/// be sent again.
 pub fn check_tx<C>(
     platform: &Platform<C>,
     core_rpc: &C,
@@ -25,18 +38,7 @@ pub fn check_tx<C>(
 where
     C: CoreRPCLike,
 {
-    let mut timer = crate::metrics::abci_request_duration("check_tx");
-
-    let platform_state = platform.state.load();
-
-    let platform_ref = PlatformRef {
-        drive: &platform.drive,
-        state: &platform_state,
-        config: &platform.config,
-        core_rpc,
-    };
-
-    let platform_version = platform_state.current_platform_version()?;
+    let mut timer = abci_request_duration("check_tx");
 
     let proto::RequestCheckTx {
         tx,
@@ -48,8 +50,126 @@ where
         transaction: tx,
         witness: Some(witness),
     };
+
+    let checked = with_committed_state(platform, |platform_state| {
+        check_tx_with_state(platform, platform_state, core_rpc, &raw, r#type)
+    })?;
+    checked.report(r#type, &mut timer);
+    Ok(checked.response)
+}
+
+/// What one run of a check answers. Only the last run is the answer to the request, so the request
+/// reports it and not the run.
+#[derive(Clone)]
+struct Checked {
+    response: proto::ResponseCheckTx,
+    /// The result and the first error. There is none when the check itself failed.
+    found: Option<(CheckTxResult, Option<ConsensusError>)>,
+}
+
+impl Checked {
+    fn report(&self, r#type: i32, timer: &mut HistogramTiming) {
+        let Some((check_tx_result, error)) = &self.found else {
+            return;
+        };
+        let code = self.response.code;
+        let state_transition_name = check_tx_result
+            .state_transition_name
+            .clone()
+            .unwrap_or_else(|| "Unknown".to_string());
+
+        if tracing::enabled!(tracing::Level::TRACE) {
+            let message = match (r#type, error) {
+                (0, None) => "added to mempool".to_string(),
+                (_, None) => "kept in mempool after re-check".to_string(),
+                (0, Some(error)) => format!("rejected with code {code} due to error: {error}"),
+                (_, Some(error)) => format!(
+                    "removed from mempool with code {code} after re-check due to error: {error}"
+                ),
+            };
+            let st_hash = check_tx_result
+                .state_transition_hash
+                .map(hex::encode)
+                .unwrap_or_default();
+
+            tracing::trace!(
+                ?check_tx_result,
+                ?error,
+                st_hash,
+                "{} state transition ({}) {}",
+                state_transition_name,
+                st_hash,
+                message
+            );
+        }
+
+        timer.add_label(Label::new(
+            LABEL_STATE_TRANSITION_NAME,
+            state_transition_name,
+        ));
+        timer.add_label(Label::new(LABEL_CHECK_TX_MODE, r#type.to_string()));
+        timer.add_label(Label::new(LABEL_ABCI_RESPONSE_CODE, code.to_string()));
+    }
+}
+
+fn with_committed_state<C>(
+    platform: &Platform<C>,
+    mut check: impl FnMut(&PlatformState) -> Result<Checked, Error>,
+) -> Result<Checked, Error> {
+    let invalid_proof = invalid_shielded_proof_code();
+    let mut refusal: Option<Checked> = None;
+    platform
+        .read_committed_state(COMMITTED_STATE_WAIT, |platform_state| {
+            let checked = check(platform_state);
+            match (&checked, &refusal) {
+                // No proof for the same identity nonce is verified again for a while, so the run that
+                // found it invalid has the answer. A pool that held too little has the same code,
+                // and meets this only after another transaction with the same nonce.
+                (
+                    Err(Error::Execution(ExecutionError::CheckTxIdentityNonceCooldown { .. })),
+                    Some(refusal),
+                ) => Ok(refusal.clone()),
+                (Ok(found), _) => {
+                    refusal = (found.response.code == invalid_proof).then(|| found.clone());
+                    checked
+                }
+                _ => checked,
+            }
+        })
+        .map_err(|error| {
+            tracing::debug!(
+                ?error,
+                "check tx found no platform state of the committed block"
+            );
+            Error::Execution(ExecutionError::CheckTxStateNotCommitted)
+        })?
+}
+
+fn invalid_shielded_proof_code() -> u32 {
+    ConsensusError::from(InvalidShieldedProofError::new(String::new())).code()
+}
+
+fn check_tx_with_state<C>(
+    platform: &Platform<C>,
+    platform_state: &PlatformState,
+    core_rpc: &C,
+    raw: &RawStateTransition,
+    r#type: i32,
+) -> Result<Checked, Error>
+where
+    C: CoreRPCLike,
+{
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state: platform_state,
+        config: &platform.config,
+        core_rpc,
+    };
+
+    let platform_version = platform_state.current_platform_version()?;
+
     let validation_result = platform.check_tx(
-        CheckTxInput::Pair(&raw),
+        CheckTxInput::Pair(raw),
         r#type.try_into()?,
         &platform_ref,
         platform_version,
@@ -64,9 +184,9 @@ where
                     ))
                 })?;
 
-            let first_consensus_error = errors.first();
+            let first_consensus_error = errors.into_iter().next();
 
-            let (code, info) = if let Some(consensus_error) = first_consensus_error {
+            let (code, info) = if let Some(consensus_error) = &first_consensus_error {
                 (
                     consensus_error.code(),
                     consensus_error.response_info_with_item_index(
@@ -88,75 +208,19 @@ where
                 .cloned()
                 .unwrap_or_default();
 
-            let state_transition_name = check_tx_result
-                .state_transition_name
-                .clone()
-                .unwrap_or_else(|| "Unknown".to_string());
-
             let priority = check_tx_result.priority as i64;
 
-            if tracing::enabled!(tracing::Level::TRACE) {
-                let message = match (r#type, code) {
-                    (0, 0) => "added to mempool".to_string(),
-                    (1, 0) => "kept in mempool after re-check".to_string(),
-                    (0, _) => format!(
-                        "rejected with code {code} due to error: {}",
-                        first_consensus_error.ok_or_else(|| Error::Execution(
-                            ExecutionError::CorruptedCodeExecution(
-                                "consensus error must be present with non-zero error code"
-                            )
-                        ))?
-                    ),
-                    (1, _) => format!(
-                        "removed from mempool with code {code} after re-check due to error: {}",
-                        first_consensus_error.ok_or_else(|| Error::Execution(
-                            ExecutionError::CorruptedCodeExecution(
-                                "consensus error must be present with non-zero error code"
-                            )
-                        ))?
-                    ),
-                    _ => {
-                        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                            "we have only 2 modes of check tx",
-                        )))
-                    }
-                };
-
-                let state_transition_hash =
-                    check_tx_result.state_transition_hash.ok_or_else(|| {
-                        Error::Execution(ExecutionError::CorruptedCodeExecution(
-                            "state transition hash must be present if trace level is enabled",
-                        ))
-                    })?;
-
-                let st_hash = hex::encode(state_transition_hash);
-
-                tracing::trace!(
-                    ?check_tx_result,
-                    error = ?first_consensus_error,
-                    st_hash,
-                    "{} state transition ({}) {}",
-                    state_transition_name,
-                    st_hash,
-                    message
-                );
-            }
-
-            timer.add_label(Label::new(
-                LABEL_STATE_TRANSITION_NAME,
-                state_transition_name,
-            ));
-            timer.add_label(Label::new(LABEL_CHECK_TX_MODE, r#type.to_string()));
-            timer.add_label(Label::new(LABEL_ABCI_RESPONSE_CODE, code.to_string()));
-
-            Ok(proto::ResponseCheckTx {
-                code,
-                data: vec![],
-                info,
-                gas_wanted: gas_wanted as SignedCredits,
-                codespace: "".to_string(),
-                sender: first_unique_identifier,
-                priority,
+            Ok(Checked {
+                response: proto::ResponseCheckTx {
+                    code,
+                    data: vec![],
+                    info,
+                    gas_wanted: gas_wanted as SignedCredits,
+                    codespace: "".to_string(),
+                    sender: first_unique_identifier,
+                    priority,
+                },
+                found: Some((check_tx_result, first_consensus_error)),
             })
         })
         .or_else(|error| {
@@ -215,14 +279,17 @@ where
                 );
             }
 
-            Ok(proto::ResponseCheckTx {
-                code: handler_error.code(),
-                data: vec![],
-                info: handler_error.response_info()?,
-                gas_wanted: 0 as SignedCredits,
-                codespace: "".to_string(),
-                sender: "".to_string(),
-                priority: 0,
+            Ok(Checked {
+                response: proto::ResponseCheckTx {
+                    code: handler_error.code(),
+                    data: vec![],
+                    info: handler_error.response_info()?,
+                    gas_wanted: 0 as SignedCredits,
+                    codespace: "".to_string(),
+                    sender: "".to_string(),
+                    priority: 0,
+                },
+                found: None,
             })
         })
 }
@@ -236,6 +303,7 @@ mod tests {
         set_pool_total_balance, setup_platform,
     };
     use crate::rpc::core::MockCoreRPCLike;
+    use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::dash_to_credits;
@@ -255,10 +323,12 @@ mod tests {
     use dpp::state_transition::StateTransition;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::PlatformVersion;
+    use metrics_exporter_prometheus::PrometheusBuilder;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
     use simple_signer::signer::SimpleSigner;
     use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use tenderdash_abci::proto::tonic;
 
@@ -640,6 +710,128 @@ mod tests {
             "status message must not contain 'proof', got: {}",
             status.message()
         );
+    }
+
+    #[test]
+    fn should_refuse_an_invalid_proof_when_a_block_is_committed_during_its_verification() {
+        let mut platform = setup_platform();
+        let raw = RawStateTransition {
+            transaction: build_dummy_shield_from_identity_tx(
+                &mut platform,
+                PlatformVersion::latest(),
+            ),
+            witness: None,
+        };
+        let core_rpc = MockCoreRPCLike::new();
+        let mut checks = 0;
+
+        let checked = with_committed_state(&platform.platform, |platform_state| {
+            checks += 1;
+            let checked =
+                check_tx_with_state(&platform.platform, platform_state, &core_rpc, &raw, 0);
+            if checks == 1 {
+                let height = platform_state.last_committed_block_height() + 1;
+                fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+            }
+            checked
+        })
+        .expect("a refusal");
+
+        assert_eq!(checked.response.code, invalid_shielded_proof_code());
+        assert_eq!(checks, 2);
+    }
+
+    /// A pool that holds too little is refused with the code of an invalid proof.
+    #[test]
+    fn should_check_again_what_a_block_may_have_made_valid() {
+        let platform = setup_platform();
+        // Each run but the last ends after another block
+        let answer = |runs: Vec<Result<u32, ExecutionError>>| {
+            let mut runs = runs.into_iter();
+            let checked = with_committed_state(&platform.platform, |platform_state| {
+                let run = runs.next().expect("another run");
+                if runs.len() > 0 {
+                    let height = platform_state.last_committed_block_height() + 1;
+                    fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+                }
+                let response = |code| proto::ResponseCheckTx {
+                    code,
+                    ..Default::default()
+                };
+                run.map_err(Error::Execution).map(|code| Checked {
+                    response: response(code),
+                    found: None,
+                })
+            });
+            checked.map(|checked| checked.response.code)
+        };
+        let invalid = invalid_shielded_proof_code();
+        let busy = || Err(ExecutionError::CheckTxProofVerificationBusy);
+        let cooldown = || {
+            Err(ExecutionError::CheckTxIdentityNonceCooldown {
+                retry_after_secs: 60,
+                started: 1,
+                previously_verified: false,
+            })
+        };
+        let is_busy = |answer| {
+            matches!(
+                answer,
+                Err(Error::Execution(
+                    ExecutionError::CheckTxProofVerificationBusy
+                ))
+            )
+        };
+
+        assert!(matches!(answer(vec![Ok(invalid), Ok(0)]), Ok(0)));
+        assert!(is_busy(answer(vec![Ok(invalid), busy()])));
+        assert!(matches!(answer(vec![Ok(invalid), cooldown()]), Ok(code) if code == invalid));
+        assert!(answer(vec![Ok(invalid), Ok(0), cooldown()]).is_err());
+    }
+
+    #[test]
+    fn should_time_a_request_once_and_with_its_wait() {
+        let platform = setup_platform();
+        let request = || proto::RequestCheckTx {
+            tx: vec![0xFF],
+            r#type: 0,
+            witness: vec![],
+        };
+        let timed = |is_committed: bool| {
+            let height = platform.state.load().last_committed_block_height() + 1;
+            fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+            if !is_committed {
+                platform
+                    .committed_block_height_guard
+                    .store(height - 1, Ordering::Relaxed);
+            }
+            let recorder = PrometheusBuilder::new().build_recorder();
+            let answer = metrics::with_local_recorder(&recorder, || {
+                check_tx(&platform.platform, &platform.core_rpc, request())
+            });
+            (answer, recorder.handle().render())
+        };
+        let value = |rendered: &str, name: &str| -> f64 {
+            let lines: Vec<_> = rendered
+                .lines()
+                .filter(|line| line.starts_with(name))
+                .collect();
+            let [line] = lines[..] else {
+                panic!("not one series: {lines:?}");
+            };
+            let (_, value) = line.rsplit_once(' ').expect("a value");
+            value.parse().expect("a number")
+        };
+
+        let (answer, rendered) = timed(true);
+        let code = answer.expect("a refusal").code;
+        assert_eq!(value(&rendered, "abci_request_duration_seconds_count"), 1.0);
+        assert!(rendered.contains(&format!("\"{code}\"")), "{rendered}");
+
+        let (answer, rendered) = timed(false);
+        answer.expect_err("the block is not committed");
+        assert_eq!(value(&rendered, "abci_request_duration_seconds_count"), 1.0);
+        assert!(value(&rendered, "abci_request_duration_seconds_sum") >= 0.25);
     }
 
     #[test]

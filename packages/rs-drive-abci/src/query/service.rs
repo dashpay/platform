@@ -2,7 +2,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::query::QueryError;
 use crate::error::Error;
 use crate::metrics::{abci_response_code_metric_label, query_duration_metric};
-use crate::platform_types::platform::Platform;
+use crate::platform_types::platform::{CommittedStateWait, Platform, StateNotCommitted};
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transition_execution_proofs::{
@@ -101,9 +101,7 @@ use dapi_grpc::tonic::{Code, Request, Response, Status};
 use dpp::version::PlatformVersion;
 use drive::error::drive::DriveError as DriveInternalError;
 use drive::error::Error as DriveError;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::thread::sleep;
 use std::time::Duration;
 use tracing::Instrument;
 
@@ -116,13 +114,13 @@ const MAX_PATH_QUERY_BYTES: usize = 64 * 1024;
 /// sees a transport error instead of the original status and may retry it on other nodes.
 /// A message can echo a request field of any length, such as a document type name.
 const MAX_STATUS_MESSAGE_BYTES: usize = 1024;
-/// How long a query waits before it checks again that the platform state and the committed
-/// Drive state are of the same block.
-const COMMITTED_STATE_WAIT_INTERVAL: Duration = Duration::from_millis(10);
-/// How many times one query waits, 4 seconds in total, before it is refused. This stays well
-/// under the default 10 second request timeout of the clients, so they get the error and can
-/// retry on another node.
-const MAX_COMMITTED_STATE_WAITS: usize = 400;
+/// How long a query waits for the platform state and the committed Drive state to be of the same
+/// block, 4 seconds in total, before it is refused. This stays well under the default 10 second
+/// request timeout of the clients, so they get the error and can retry on another node.
+const COMMITTED_STATE_WAIT: CommittedStateWait = CommittedStateWait {
+    interval: Duration::from_millis(10),
+    max_waits: 400,
+};
 
 /// Service to handle platform queries
 pub struct QueryService {
@@ -157,75 +155,41 @@ impl QueryService {
         let platform = Arc::clone(&self.platform);
 
         let result = spawn_blocking_task_with_name_if_supported("query", move || {
-            let mut result;
-
             let query_request = request.into_inner();
 
-            let mut query_counter = 0;
-            let mut wait_counter = 0;
+            let result = platform
+                .read_committed_state(COMMITTED_STATE_WAIT, |platform_state| {
+                    let platform_version = platform_state
+                        .current_platform_version()
+                        .map_err(|_| Status::unavailable("platform is not initialized"))?;
 
-            loop {
-                let platform_state = platform.state.load();
-
-                let platform_version = platform_state
-                    .current_platform_version()
-                    .map_err(|_| Status::unavailable("platform is not initialized"))?;
-
-                // Query is using Platform execution state and Drive state to during the execution.
-                // They are updating every block in finalize block ABCI handler.
-                // The problem is that these two operations aren't atomic and some latency between
-                // them could lead to data races. `committed_block_height_guard` counter that represents
-                // the latest the height of latest committed Drive state and logic bellow ensures
-                // that query is executed only after/before both states are updated.
-                let committed_block_height_guard = platform
-                    .committed_block_height_guard
-                    .load(Ordering::Relaxed);
-
-                if platform_state.last_committed_block_height() != committed_block_height_guard {
-                    if wait_counter >= MAX_COMMITTED_STATE_WAITS {
-                        tracing::warn!(
-                            endpoint_name,
-                            state_block_height = platform_state.last_committed_block_height(),
-                            committed_block_height = committed_block_height_guard,
-                            "query refused: the platform state and the committed Drive state \
-                             stayed at different blocks",
-                        );
-                        return Err(query_error_into_status(QueryError::NotServiceable(
-                            "platform is saturated (did not attempt query)".to_string(),
-                        )));
-                    }
-
-                    // The loaded state may be the outdated one, so it is loaded again after the wait
-                    wait_counter += 1;
-                    sleep(COMMITTED_STATE_WAIT_INTERVAL);
-                    continue;
-                }
-
-                result = query_method(
-                    &platform,
-                    query_request.clone(),
-                    &platform_state,
-                    platform_version,
-                );
-
-                let committed_block_height_guard = platform
-                    .committed_block_height_guard
-                    .load(Ordering::Relaxed);
-
-                if platform_state.last_committed_block_height() == committed_block_height_guard {
-                    // in this case the query almost certainly executed correctly
-                    break;
-                } else {
-                    query_counter += 1;
-
-                    if query_counter > 2 {
+                    Ok::<_, Status>(query_method(
+                        &platform,
+                        query_request.clone(),
+                        platform_state,
+                        platform_version,
+                    ))
+                })
+                .map_err(|error| {
+                    let message = match error {
+                        StateNotCommitted::Apart {
+                            state_block_height,
+                            committed_block_height,
+                        } => {
+                            tracing::warn!(
+                                endpoint_name,
+                                state_block_height,
+                                committed_block_height,
+                                "query refused: the platform state and the committed Drive state \
+                                 stayed at different blocks",
+                            );
+                            "platform is saturated (did not attempt query)"
+                        }
                         // This should never be possible
-                        return Err(query_error_into_status(QueryError::NotServiceable(
-                            "platform is saturated".to_string(),
-                        )));
-                    }
-                }
-            }
+                        StateNotCommitted::KeepsChanging => "platform is saturated",
+                    };
+                    query_error_into_status(QueryError::NotServiceable(message.to_string()))
+                })??;
 
             query_result_into_response(result).map(Response::new)
         })?
@@ -1698,6 +1662,7 @@ mod tests {
         use dpp::block::block_info::BlockInfo;
         use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
         use std::future::Future;
+        use std::sync::atomic::Ordering;
 
         fn last_committed_block_height(
             _: &Platform<DefaultCoreRPC>,

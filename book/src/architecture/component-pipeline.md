@@ -131,16 +131,12 @@ pub fn check_tx<C>(
 where
     C: CoreRPCLike,
 {
-    let platform_state = platform.state.load();
-    let platform_version = platform_state.current_platform_version()?;
-
-    let validation_result = platform.check_tx(
-        tx.as_slice(),
-        r#type.try_into()?,
-        &platform_ref,
-        platform_version,
-    );
     // ...
+    let checked = with_committed_state(platform, |platform_state| {
+        check_tx_with_state(platform, platform_state, core_rpc, &raw, r#type)
+    })?;
+    // ...
+    Ok(checked.response)
 }
 ```
 
@@ -149,6 +145,15 @@ where
 estimate (`gas_wanted`), a priority for ordering, and a sender identifier for
 deduplication. Importantly, `check_tx` does *not* run inside a GroveDB
 transaction -- it reads committed state only.
+
+Finalizing a block publishes the new platform state a moment before the GroveDB
+commit. A check therefore waits until both are of the same block, as queries do,
+and runs again when a block was committed while it ran
+(`Platform::read_committed_state`). The node answers that it is busy when its
+waits for the commit add up to a quarter of a second, not counting the time of
+the check itself. It answers the same when a block was committed during each of
+three runs. That is an error and not a refusal: the client can send the same
+transaction again.
 
 ### 2. prepare_proposal -- The Proposer Builds a Block
 
