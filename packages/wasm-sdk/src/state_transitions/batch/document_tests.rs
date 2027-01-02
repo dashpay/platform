@@ -259,6 +259,19 @@ fn id_of(document: &JsValue) -> Identifier {
     DocumentWasm::try_from(document).unwrap().id().into()
 }
 
+/// The id of the create signed at `position` of the batch.
+fn signed_create_id(intent: &BatchIntentWasm, position: usize) -> Identifier {
+    let StateTransition::Batch(batch) = (&intent.transition()).into() else {
+        panic!("expected a signed batch")
+    };
+    match batch.transitions_iter().nth(position) {
+        Some(BatchedTransitionRef::Document(create @ DocumentTransition::Create(_))) => {
+            create.base().id()
+        }
+        _ => panic!("expected a document create at {position}"),
+    }
+}
+
 fn token_item() -> JsValue {
     let transition = TokenTransitionWasm::from(TokenTransition::Mint(
         TokenMintTransitionV0 {
@@ -336,10 +349,30 @@ async fn should_give_the_id_to_the_document_the_batch_was_built_from() {
     let (intent, _) = futures::join!(sdk.build_batch(options(create.clone())), async {
         Reflect::set(&create, &"document".into(), &replacement).unwrap()
     });
+    let signed_id = signed_create_id(&intent.unwrap(), 0);
 
-    assert!(intent.is_ok());
-    assert_ne!(id_of(&built_from), Identifier::new([5; 32]));
+    assert_ne!(signed_id, Identifier::new([5; 32]));
+    assert_eq!(id_of(&built_from), signed_id);
     assert_eq!(id_of(&replacement), Identifier::new([5; 32]));
+}
+
+/// Protocol version 15 signs the batch in the legacy form, and takes one item.
+#[wasm_bindgen_test]
+async fn should_give_a_created_document_its_id_in_a_legacy_batch() {
+    let sdk = sdk_at(PlatformVersion::get(15).unwrap()).await;
+    let create = item("documentCreate", Some([17; 32]));
+    let document = document_of(&create);
+
+    let intent = sdk.build_batch(options(create)).await.unwrap();
+
+    let attempts = intent.attempts().await.ok().unwrap();
+    assert_eq!(
+        attempts.last().unwrap().as_ref().form(),
+        StateTransitionForm::Legacy
+    );
+    let signed_id = signed_create_id(&intent, 0);
+    assert_ne!(signed_id, Identifier::new([5; 32]));
+    assert_eq!(id_of(&document), signed_id);
 }
 
 #[wasm_bindgen_test]

@@ -39,8 +39,7 @@ use wasm_dpp2::state_transitions::batch::token_payment_info::TokenPaymentInfoWas
 use wasm_dpp2::state_transitions::batch::token_transition::TokenTransitionWasm;
 use wasm_dpp2::utils::{
     try_from_options, try_from_options_optional, try_from_options_optional_with,
-    try_from_options_with, try_to_array, try_to_string, try_to_u64, try_to_wasm_mut,
-    try_vec_to_fixed_bytes,
+    try_from_options_with, try_to_array, try_to_string, try_to_u64, try_vec_to_fixed_bytes,
 };
 use wasm_dpp2::{
     DocumentWasm, IdentifierWasm, IdentityPublicKeyWasm, IdentitySignerWasm,
@@ -260,10 +259,10 @@ impl Input {
 /// it was signed with, as `new DocumentCreateTransition(...)` does. `documents` holds one entry
 /// per batch item, in wire order.
 fn write_created_ids(
-    transition: &StateTransitionWasm,
+    transition: &StateTransition,
     documents: &[Option<JsValue>],
 ) -> Result<(), WasmSdkError> {
-    let StateTransition::Batch(batch) = StateTransition::from(transition) else {
+    let StateTransition::Batch(batch) = transition else {
         return Err(WasmSdkError::generic("Signed batch is not a batch"));
     };
     for (item, document) in batch.transitions_iter().zip(documents) {
@@ -273,7 +272,7 @@ fn write_created_ids(
             continue;
         };
         // A caller that freed its `Document` during the build has no id left to read.
-        if let Ok(mut document) = try_to_wasm_mut::<DocumentWasm>(document, "Document") {
+        if let Ok(mut document) = DocumentWasm::try_from_js_mut(document) {
             document.inner_mut().set_id(create.base().id());
         }
     }
@@ -432,7 +431,7 @@ impl WasmSdk {
                 let _ = ready.send(Err(BatchErrorWasm::from(missing_attempt()).into()));
                 return;
             };
-            if ready.send(Ok(attempt.transition().clone().into())).is_err() {
+            if ready.send(Ok(attempt.transition().clone())).is_err() {
                 return;
             }
             while let Some(command) = requests.next().await {
@@ -482,10 +481,10 @@ impl WasmSdk {
         let transition = signed
             .await
             .map_err(|_| WasmSdkError::generic("Batch builder closed"))??;
-        write_created_ids(&transition, &documents)?;
+        write_created_ids(transition.transition(), &documents)?;
         Ok(BatchIntentWasm {
             sdk: self.clone(),
-            transition,
+            transition: transition.into(),
             commands,
         })
     }

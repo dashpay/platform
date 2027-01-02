@@ -127,7 +127,7 @@ pub fn generic_of_js_val<T: RefFromWasmAbi<Abi = u32>>(
 
 /// The internal wasm pointer of a JS object, once it is confirmed to be an
 /// instance of the expected wasm class.
-fn wasm_ptr_of_js_val(js_value: &JsValue, class_name: &str) -> WasmDppResult<u32> {
+pub(crate) fn wasm_ptr_of_js_val(js_value: &JsValue, class_name: &str) -> WasmDppResult<u32> {
     if !js_value.is_object() {
         return Err(WasmDppError::invalid_argument(format!(
             "Value supplied as {} is not an object",
@@ -331,16 +331,6 @@ pub fn try_from_options_mut<T: RefMutFromWasmAbi<Abi = u32>>(
     let value = read_required_property(options, property_name)?;
 
     let ptr = wasm_ptr_of_js_val(&value, class_name)?;
-    Ok(unsafe { T::ref_mut_from_abi(ptr) })
-}
-
-/// Borrow mutably the wrapper behind a JS value that was already read from its options, where
-/// reading the property again could give another object.
-pub fn try_to_wasm_mut<T: RefMutFromWasmAbi<Abi = u32>>(
-    value: &JsValue,
-    class_name: &str,
-) -> WasmDppResult<T::Anchor> {
-    let ptr = wasm_ptr_of_js_val(value, class_name)?;
     Ok(unsafe { T::ref_mut_from_abi(ptr) })
 }
 
