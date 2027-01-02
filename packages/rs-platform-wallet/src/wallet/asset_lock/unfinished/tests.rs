@@ -222,13 +222,22 @@ impl Tracking {
 
     /// A node answers the resume of the lock that it is used, without a proof.
     async fn report_used(&self) {
+        let told = self.resume_answered_used().await;
+        assert!(
+            matches!(told, Err(PlatformWalletError::AssetLockAlreadyConsumed(lock)) if lock == out_point()),
+            "{told:?}"
+        );
+        assert_eq!(self.row().await.status, RecoveredFromChain);
+    }
+
+    /// What a resume of the lock returns when a node answers that it is used.
+    async fn resume_answered_used(&self) -> Result<(), PlatformWalletError> {
         let used = out_point();
         let report = IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
             used.txid,
             used.vout as usize,
         );
-        let told = self
-            .wallet
+        self.wallet
             .identity()
             .asset_locks
             .reconcile_asset_lock_submit_result::<()>(
@@ -239,12 +248,7 @@ impl Tracking {
                 &chain_proof(),
                 None,
             )
-            .await;
-        assert!(
-            matches!(told, Err(PlatformWalletError::AssetLockAlreadyConsumed(lock)) if lock == used),
-            "{told:?}"
-        );
-        assert_eq!(self.row().await.status, RecoveredFromChain);
+            .await
     }
 
     /// Load the wallet again, with the row of its lock as it is.

@@ -490,7 +490,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             )));
         }
 
-        let (previous, candidate, cs) = {
+        let reported_used = || {
+            self.operations
+                .reported_used
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let (previous, candidate, cs, is_first_report) = {
             let mut info = self.core.write_info().await?;
             let entry = info
                 .tracked_asset_locks
@@ -500,17 +506,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
             }
             let previous = entry.clone();
-            self.operations
-                .reported_used
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(*out_point);
+            let is_first_report = reported_used().insert(*out_point);
             entry.status = AssetLockStatus::RecoveredFromChain;
             entry.proof = Some(chain_proof);
             let candidate = entry.clone();
             let mut cs = AssetLockChangeSet::default();
             cs.asset_locks.insert(*out_point, (&*entry).into());
-            (previous, candidate, cs)
+            (previous, candidate, cs, is_first_report)
         };
 
         if let Err(error) = self.persister.store(PlatformWalletChangeSet {
@@ -518,6 +520,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ..Default::default()
         }) {
             let mut state = self.core.write_info().await;
+            // The caller is told of the store and not of the report, so the report must not let a
+            // new payment pass beside this lock.
+            if is_first_report {
+                reported_used().remove(out_point);
+            }
             if let Some(current) = state
                 .as_mut()
                 .ok()

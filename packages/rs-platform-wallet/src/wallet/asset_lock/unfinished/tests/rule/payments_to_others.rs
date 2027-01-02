@@ -204,6 +204,35 @@ async fn should_not_count_a_payment_reported_used_on_a_network_that_does_not_ser
     tracking.assert_passes(payment).await;
 }
 
+/// The user was told that the store failed, and not that the payment may have gone through.
+#[tokio::test]
+async fn should_count_a_payment_whose_used_report_could_not_be_stored() {
+    let recipients = paying(&[PAYEE], 1_000_000, CHANGE);
+    let payment = repeated(&recipients);
+    let tracking = unfinished_payment(test_sdks::sdk_pinned_at(15), ChainLocked).await;
+    let fail_to_store = async || {
+        tracking
+            .persister
+            .fail_next_store(PersistenceErrorKind::Transient);
+        assert_matches!(
+            tracking.resume_answered_used().await,
+            Err(PlatformWalletError::Persistence(_))
+        );
+    };
+
+    fail_to_store().await;
+
+    assert_eq!(tracking.row().await.status, ChainLocked);
+    tracking
+        .assert_refused_beside(payment, &[out_point()])
+        .await;
+
+    // A later failure takes nothing back of what the user was told before.
+    tracking.report_used().await;
+    fail_to_store().await;
+    tracking.assert_passes(payment).await;
+}
+
 /// The network can prove the report right or wrong, so a read that fails decides nothing.
 #[tokio::test]
 async fn should_count_a_payment_reported_used_while_its_state_cannot_be_read() {
