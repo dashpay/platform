@@ -22,7 +22,12 @@ use crate::broadcaster::{BroadcastError, SpvChannel};
 use crate::changeset::{
     ClientWalletStartState, CoreChangeSet, IdentityManagerStartState, PendingBroadcast,
 };
+use crate::util::now_secs;
 use crate::wallet::core::core_transaction_builder;
+use crate::wallet::core::stored_coin::StoredParentState;
+use crate::wallet::core::stored_send::{
+    leave_out_transactions_that_cannot_confirm, StoredInputCoin,
+};
 use crate::SignedCoreTransaction;
 
 /// What the network does with a transaction it is handed.
@@ -112,6 +117,10 @@ pub(crate) struct Phone {
     managed: ManagedWalletInfo,
     store: Arc<RecordingStore>,
     capabilities: PersistenceCapabilities,
+    /// When the store first had the record of a send, in Unix seconds. One without a time is recent.
+    recorded_at: BTreeMap<Txid, u64>,
+    /// The coins that a transaction in a block spent, with that transaction.
+    taken: BTreeMap<OutPoint, Txid>,
 }
 
 impl Phone {
@@ -125,6 +134,8 @@ impl Phone {
             managed: ctx.managed_wallet,
             store: Arc::default(),
             capabilities: PersistenceCapabilities::DURABLE_SENDS,
+            recorded_at: BTreeMap::new(),
+            taken: BTreeMap::new(),
         }
     }
 
@@ -153,6 +164,22 @@ impl Phone {
         account.all_addresses()[0].clone()
     }
 
+    /// From now on the store has had the record of `txid` since `first_seen`, in Unix seconds.
+    pub(crate) fn recorded_at(&mut self, txid: Txid, first_seen: u64) {
+        self.recorded_at.insert(txid, first_seen);
+    }
+
+    /// The store has `coin` no more: the transaction `by`, which is in a block, spent it. Without
+    /// `by` the store never got the coin.
+    pub(crate) fn lose_coin(&mut self, coin: OutPoint, by: Option<Txid>) {
+        let account = self.managed.first_bip44_managed_account_mut().unwrap();
+        account.utxos.remove(&coin).unwrap();
+        self.managed.update_balance();
+        if let Some(by) = by {
+            self.taken.insert(coin, by);
+        }
+    }
+
     /// The rows an earlier process left for `transactions`, each with the time it was stored at.
     pub(crate) fn left_unfinished(&self, transactions: &[(&Transaction, u64)]) {
         let rows = transactions.iter().map(|(transaction, stored_at_ms)| {
@@ -174,10 +201,12 @@ impl Phone {
             .unwrap();
     }
 
-    /// What the store hands a process that starts now: the wallet, and the sends it has a record of.
+    /// What the store hands a process that starts now: the wallet, and the sends it has a record of,
+    /// without those that are not to be replayed.
     fn start_state(&self) -> impl Fn() -> ClientStartState + Send + Sync + 'static {
         let (wallet, managed) = (self.wallet.clone(), self.managed.clone());
         let (store, wallet_id) = (Arc::clone(&self.store), self.wallet_id());
+        let (recorded_at, taken) = (self.recorded_at.clone(), self.taken.clone());
         move || {
             let mut sends: Vec<Transaction> = Vec::new();
             for changes in store.committed(&wallet_id) {
@@ -187,7 +216,22 @@ impl Phone {
                     }
                 }
             }
-            let state = ClientWalletStartState {
+            let mut coins: BTreeMap<OutPoint, StoredInputCoin> = BTreeMap::new();
+            for send in &sends {
+                for outpoint in send.input.iter().map(|input| input.previous_output) {
+                    let winner = taken.get(&outpoint);
+                    let coin = StoredInputCoin {
+                        outpoint,
+                        spender: winner.copied().unwrap_or(send.txid()),
+                        spender_state: match winner {
+                            Some(_) => StoredParentState::InBlock { height: 101 },
+                            None => StoredParentState::Unconfirmed,
+                        },
+                    };
+                    coins.insert(outpoint, coin);
+                }
+            }
+            let mut state = ClientWalletStartState {
                 wallet: wallet.clone(),
                 wallet_info: managed.clone(),
                 identity_manager: IdentityManagerStartState::default(),
@@ -196,6 +240,9 @@ impl Phone {
                 dashpay_backfill: Default::default(),
                 funding_issuance_floors: Default::default(),
             };
+            let coins: Vec<StoredInputCoin> = coins.into_values().collect();
+            let now = now_secs();
+            leave_out_transactions_that_cannot_confirm(&mut state, &[], &coins, &recorded_at, now);
             ClientStartState {
                 wallets: BTreeMap::from([(wallet_id, state)]),
                 ..Default::default()
@@ -250,6 +297,10 @@ pub(crate) struct Process {
 impl Process {
     pub(crate) fn persister(&self) -> &RecordingPersister {
         &self.manager.persister
+    }
+
+    pub(crate) fn wallet_id(&self) -> WalletId {
+        self.wallet_id
     }
 
     pub(crate) async fn wallet(&self) -> Arc<PlatformWallet> {

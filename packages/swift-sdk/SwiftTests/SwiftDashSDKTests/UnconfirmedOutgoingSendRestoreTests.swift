@@ -12,13 +12,11 @@ import DashSDKFFI
 /// is replayed at load the balance re-counts the coin. For a send that never
 /// reached the network there is nothing to re-observe, so it stays wrong.
 ///
-/// What these tests pin down is *which* rows may be offered for that replay.
-/// The rule is driven from the TXO side on purpose: a send is offered only
-/// while one of our own outputs still names it as its spender and is itself
-/// still unspent. That makes liveness fall out for free — a send that lost a
-/// conflict has had its input flipped by the winner and drops out on its own,
-/// which matters because the FFI restore never rebuilds `observed_spent` and
-/// Rust cannot make that judgement for itself.
+/// What these tests pin down is *which* rows are handed over. A send is offered
+/// while one of the wallet's own coins names it as its spender and is still
+/// unspent, so one whose coins all went to another transaction drops out on its
+/// own. Which of the offered sends is replayed is Rust's decision, from the
+/// wallet's other unconfirmed transactions and the rows of the coins.
 @MainActor
 final class UnconfirmedOutgoingSendRestoreTests: XCTestCase {
 
@@ -28,23 +26,28 @@ final class UnconfirmedOutgoingSendRestoreTests: XCTestCase {
     private let rivalTxid = Data(repeating: 0x53, count: 32)
     private let fundingVout: UInt32 = 0
 
-    private func makeHandler() throws -> (PlatformWalletPersistenceHandler, ModelContainer) {
+    private func makeHandler(
+        modelFetcher: ModelFetching = LiveModelFetcher()
+    ) throws -> (PlatformWalletPersistenceHandler, ModelContainer) {
         let container = try DashModelContainer.createInMemory()
-        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: container, network: .testnet, modelFetcher: modelFetcher)
         return (handler, container)
     }
 
     /// A plain version-2 transaction spending `input` — the shape
     /// `TransactionDecoder` parses, so the fixture cannot drift from what the
     /// load path actually reads.
-    private func serializedSpend(of input: (txid: Data, vout: UInt32)) -> Data {
+    private func serializedSpend(of inputs: (txid: Data, vout: UInt32)...) -> Data {
         var bytes = Data()
         bytes.append(contentsOf: withUnsafeBytes(of: UInt32(2).littleEndian) { Data($0) })
-        bytes.append(0x01)
-        bytes.append(input.txid)
-        bytes.append(contentsOf: withUnsafeBytes(of: input.vout.littleEndian) { Data($0) })
-        bytes.append(0x00)
-        bytes.append(contentsOf: [0xff, 0xff, 0xff, 0xff])
+        bytes.append(UInt8(inputs.count))
+        for input in inputs {
+            bytes.append(input.txid)
+            bytes.append(contentsOf: withUnsafeBytes(of: input.vout.littleEndian) { Data($0) })
+            bytes.append(0x00)
+            bytes.append(contentsOf: [0xff, 0xff, 0xff, 0xff])
+        }
         bytes.append(0x01)
         bytes.append(contentsOf: withUnsafeBytes(of: UInt64(9_000).littleEndian) { Data($0) })
         bytes.append(0x00)
@@ -150,11 +153,9 @@ final class UnconfirmedOutgoingSendRestoreTests: XCTestCase {
         XCTAssertEqual(offeredCount(handler), 1)
     }
 
-    /// A send that already lost a conflict must never be offered: replaying
+    /// A send that already lost its only coin must never be offered: replaying
     /// it would re-spend a coin this wallet no longer owns, and
     /// re-dispatching it would put a dead transaction back on the wire.
-    /// Nothing else can catch this — the FFI restore does not rebuild
-    /// `observed_spent`.
     func testSendThatLostAConflictIsNotOffered() throws {
         let (handler, container) = try makeHandler()
         try seed(in: container, inputStillOurs: false)
@@ -206,5 +207,242 @@ final class UnconfirmedOutgoingSendRestoreTests: XCTestCase {
             1,
             "a legacy TXO resolving to this wallet through its account must not be discarded"
         )
+    }
+
+    // MARK: - What Rust decides from
+
+    private struct HandedOver: Equatable {
+        var sends: [Data]
+        var related: [Data]
+        var coins: [Coin]
+    }
+
+    private struct Coin: Equatable {
+        var outpoint: Data
+        var spender: Data
+        var context: UInt32
+        var height: UInt32
+    }
+
+    private func handedOver(_ handler: PlatformWalletPersistenceHandler) throws -> HandedOver {
+        let loaded = handler.loadWalletList()
+        XCTAssertFalse(loaded.errored, "the load must not fail")
+        let entries = try XCTUnwrap(loaded.entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entries)) }
+        let entry = try XCTUnwrap(
+            UnsafeBufferPointer(start: entries, count: loaded.count).first { hashData($0.wallet_id) == walletId }
+        )
+        func txids(_ records: UnsafePointer<UnconfirmedOutgoingTxRecordFFI>?, _ count: UInt) -> [Data] {
+            UnsafeBufferPointer(start: records, count: Int(count))
+                .map { hashData($0.txid) }
+                .sorted { $0.lexicographicallyPrecedes($1) }
+        }
+        return HandedOver(
+            sends: txids(entry.unconfirmed_outgoing_tx_records, entry.unconfirmed_outgoing_tx_records_count),
+            related: txids(entry.unconfirmed_related_tx_records, entry.unconfirmed_related_tx_records_count),
+            coins: UnsafeBufferPointer(
+                start: entry.unconfirmed_input_coins, count: Int(entry.unconfirmed_input_coins_count)
+            ).map { row in
+                Coin(
+                    outpoint: withUnsafeBytes(of: row.outpoint) { Data($0) },
+                    spender: hashData(row.spending_txid),
+                    context: row.spender_context,
+                    height: row.spender_block_height
+                )
+            }.sorted { $0.outpoint.lexicographicallyPrecedes($1.outpoint) }
+        )
+    }
+
+    private func outpoint(_ vout: UInt32) -> Data {
+        PersistentTxo.makeOutpoint(txid: fundingTxid, vout: vout)
+    }
+
+    /// The send still holds coin 0, and a mined transaction took coin 1. Only
+    /// the row of coin 1, which is spent and not restored, shows that the send
+    /// can never confirm.
+    func testShouldHandOverWhoSpentEachCoinOfASend() throws {
+        let (handler, container) = try makeHandler()
+        try seed(in: container)
+        let context = ModelContext(container)
+        let coin = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTxo>()).first)
+        let funding = try XCTUnwrap(coin.transaction)
+        let send = try XCTUnwrap(coin.spendingTransaction)
+        send.transactionData = serializedSpend(
+            of: (txid: fundingTxid, vout: 0), (txid: fundingTxid, vout: 1), (txid: fundingTxid, vout: 2))
+        let rival = PersistentTransaction(
+            txid: rivalTxid, transactionData: Data(repeating: 0x02, count: 10), context: 2, blockHeight: 101)
+        context.insert(rival)
+        // Coin 2 has a row but no spender, as after a release.
+        for (vout, spender) in [(UInt32(1), rival), (2, nil)] {
+            let other = PersistentTxo(
+                transaction: funding, vout: vout, amount: 10_000, address: "yFundAddr", height: 100)
+            other.account = coin.account
+            other.walletId = walletId
+            other.isSpent = spender != nil
+            other.spendingTransaction = spender
+            context.insert(other)
+        }
+        try context.save()
+
+        XCTAssertEqual(
+            try handedOver(handler),
+            HandedOver(
+                sends: [sendTxid],
+                related: [],
+                coins: [
+                    Coin(outpoint: outpoint(0), spender: sendTxid, context: 0, height: 0),
+                    Coin(outpoint: outpoint(1), spender: rivalTxid, context: 2, height: 101),
+                ]
+            )
+        )
+    }
+
+    /// All wallets share the row of a transaction. A fork can take its block
+    /// from this wallet while the row keeps it for another, and then it is no
+    /// proof here that the send lost a coin.
+    func testShouldNotHandOverABlockThatCountsForAnotherWalletOnly() throws {
+        let (handler, container) = try makeHandler()
+        try seed(in: container)
+        let context = ModelContext(container)
+        let coin = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTxo>()).first)
+        let funding = try XCTUnwrap(coin.transaction)
+        let send = try XCTUnwrap(coin.spendingTransaction)
+        send.transactionData = serializedSpend(
+            of: (txid: fundingTxid, vout: 0), (txid: fundingTxid, vout: 1))
+        let otherWallet = PersistentWallet(walletId: Data(repeating: 0x08, count: 32), network: .testnet)
+        context.insert(otherWallet)
+        let otherAccount = PersistentAccount(
+            wallet: otherWallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard")
+        context.insert(otherAccount)
+        let rival = PersistentTransaction(
+            txid: rivalTxid, transactionData: Data(repeating: 0x02, count: 10), context: 2, blockHeight: 101)
+        context.insert(rival)
+        rival.involvedAccounts = [otherAccount]
+        let taken = PersistentTxo(
+            transaction: funding, vout: 1, amount: 10_000, address: "yFundAddr", height: 100)
+        taken.account = coin.account
+        taken.walletId = walletId
+        taken.spendingTransaction = rival
+        context.insert(taken)
+        try context.save()
+
+        XCTAssertEqual(
+            try handedOver(handler).coins,
+            [
+                Coin(outpoint: outpoint(0), spender: sendTxid, context: 0, height: 0),
+                Coin(outpoint: outpoint(1), spender: rivalTxid, context: 0, height: 0),
+            ]
+        )
+    }
+
+    /// Rust gives a send up for its age, and only this time tells it. Without
+    /// one the send counts as recent and is broadcast at every launch.
+    func testShouldHandOverWhenTheStoreFirstHadASend() throws {
+        let (handler, container) = try makeHandler()
+        try seed(in: container)
+        let context = ModelContext(container)
+        let send = try XCTUnwrap(
+            context.fetch(FetchDescriptor<PersistentTransaction>()).first { $0.txid == sendTxid })
+        send.firstSeen = 1_700_000_000
+        try context.save()
+
+        let loaded = handler.loadWalletList()
+        let entries = try XCTUnwrap(loaded.entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entries)) }
+
+        XCTAssertEqual(entries[0].unconfirmed_outgoing_tx_records_count, 1)
+        XCTAssertEqual(entries[0].unconfirmed_outgoing_tx_records?[0].first_seen, 1_700_000_000)
+    }
+
+    /// A payment built on a dead one is dead too, also when the dead one is no
+    /// longer offered or was received. So the wallet's other unconfirmed
+    /// transactions go along, but not another wallet's and no stub row.
+    func testShouldHandOverTheWalletsOtherUnconfirmedTransactions() throws {
+        let (handler, container) = try makeHandler()
+        // Its only coin went to the rival, so it is not offered.
+        try seed(in: container, inputStillOurs: false)
+        let receivedTxid = Data(repeating: 0x54, count: 32)
+        let stubTxid = Data(repeating: 0x55, count: 32)
+        let foreignTxid = Data(repeating: 0x56, count: 32)
+        let context = ModelContext(container)
+        let account = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentAccount>()).first)
+        let lost = try XCTUnwrap(
+            context.fetch(FetchDescriptor<PersistentTransaction>()).first { $0.txid == sendTxid })
+        lost.involvedAccounts.append(account)
+        let other = PersistentWallet(walletId: Data(repeating: 0x08, count: 32), network: .testnet)
+        context.insert(other)
+        let otherAccount = PersistentAccount(
+            wallet: other, accountType: 0, accountIndex: 0, accountTypeName: "Standard")
+        otherAccount.accountExtendedPubKeyBytes = Data(repeating: 0x31, count: 78)
+        context.insert(otherAccount)
+        let foreignParent = (txid: Data(repeating: 0x57, count: 32), vout: UInt32(0))
+        for (txid, body, owner) in [
+            (receivedTxid, serializedSpend(of: foreignParent), account),
+            (stubTxid, Data(), account),
+            (foreignTxid, serializedSpend(of: foreignParent), otherAccount),
+        ] {
+            let transaction = PersistentTransaction(txid: txid, transactionData: body, context: 0)
+            context.insert(transaction)
+            let output = PersistentTxo(
+                transaction: transaction, vout: 0, amount: 1_000, address: "yFundAddr", height: 0)
+            output.account = owner
+            output.walletId = owner.wallet.walletId
+            context.insert(output)
+        }
+        try context.save()
+
+        XCTAssertEqual(
+            try handedOver(handler),
+            HandedOver(
+                sends: [],
+                related: [sendTxid, receivedTxid],
+                coins: [Coin(outpoint: outpoint(0), spender: rivalTxid, context: 2, height: 101)]
+            )
+        )
+    }
+
+    /// The funding transaction of an asset lock is offered like a send. Rust
+    /// knows it by the lock's row and keeps it out of the replay.
+    func testShouldLeaveItToRustToKeepALockTransactionOutOfTheReplay() throws {
+        let (handler, container) = try makeHandler()
+        try seed(in: container)
+        let context = ModelContext(container)
+        context.insert(PersistentAssetLock(
+            outPointHex: PersistentAssetLock.encodeOutPoint(
+                rawBytes: PersistentTxo.makeOutpoint(txid: sendTxid, vout: 0)),
+            walletId: walletId,
+            transactionBytes: serializedSpend(of: (txid: fundingTxid, vout: fundingVout)),
+            fundingTypeRaw: 1,
+            identityIndexRaw: 0,
+            amountDuffs: 9_000,
+            statusRaw: 1
+        ))
+        try context.save()
+
+        let loaded = handler.loadWalletList()
+        let entry = try XCTUnwrap(loaded.entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entry)) }
+        XCTAssertEqual(entry[0].unconfirmed_outgoing_tx_records_count, 1)
+        XCTAssertEqual(entry[0].tracked_asset_locks_count, 1)
+        XCTAssertEqual(
+            withUnsafeBytes(of: try XCTUnwrap(entry[0].tracked_asset_locks)[0].out_point) { Data($0.prefix(32)) },
+            sendTxid
+        )
+    }
+
+    /// Without these rows Rust would replay a dead send and hold its other
+    /// coins, so a failed read must not look like a wallet without any.
+    func testShouldRejectTheLoadWhenARowRustDecidesFromCannotBeRead() throws {
+        for (fetcher, model, reads) in [
+            (FetchFaultInjector(faulting: PersistentTransaction.self), PersistentTransaction.self, 1),
+            // The first read is that of the unspent coins.
+            (FetchFaultInjector(faulting: PersistentTxo.self, afterServing: 1), PersistentTxo.self, 2),
+        ] as [(FetchFaultInjector, any PersistentModel.Type, Int)] {
+            let (handler, container) = try makeHandler(modelFetcher: fetcher)
+            try seed(in: container)
+
+            XCTAssertTrue(handler.loadWalletList().errored, "\(model)")
+            XCTAssertEqual(fetcher.readCount(of: model), reads)
+        }
     }
 }

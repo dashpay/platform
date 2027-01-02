@@ -657,19 +657,21 @@ pub struct UnconfirmedOutgoingTxRecordFFI {
 }
 
 /// The spender that the host's store links to one coin of the wallet, for a
-/// coin that an unconfirmed transaction spends. Hosts copy the rows as they
-/// are; the load decides what they mean for the transaction. A coin with no
-/// linked spender has no entry, whatever winner a sweep recorded for it.
+/// coin that an unconfirmed transaction spends. The load decides what that
+/// means for the transaction. A coin with no linked spender has no entry,
+/// whatever winner a sweep recorded for it.
 #[repr(C)]
 pub struct UnconfirmedInputCoinFFI {
     /// Raw txid bytes followed by a little-endian vout.
     pub outpoint: [u8; 36],
     /// Wire-order txid of the transaction linked as the coin's spender.
     pub spending_txid: [u8; 32],
-    /// The store's context for that spender, in the
-    /// `TransactionRecordFFI.context` encoding.
+    /// What the store's row of that spender says to this wallet, in the
+    /// `TransactionRecordFFI.context` encoding. A host that keeps one row for
+    /// all its wallets asks `platform_wallet_shared_transaction_context`: a
+    /// fork can have taken the block from this wallet only.
     pub spender_context: u32,
-    /// The store's block height for that spender; `0` when it has none.
+    /// The height of that block; `0` when there is none for this wallet.
     pub spender_block_height: u32,
 }
 
@@ -771,14 +773,15 @@ pub struct WalletRestoreEntryFFI {
     /// re-apply a fresh chainlock.
     pub last_applied_chain_lock_bytes: *const u8,
     pub last_applied_chain_lock_bytes_len: usize,
-    /// Outgoing transactions the host still holds as unconfirmed
-    /// (mempool context, no block height), oldest `first_seen` first.
+    /// Outgoing transactions the host holds in no block, InstantSend-locked
+    /// ones included, in any order. The load orders them.
     ///
     /// Replayed at load through the ordinary mempool check so their
     /// spend effect is restored — see
     /// [`UnconfirmedOutgoingTxRecordFFI`]. `null` / `0` when the wallet
     /// has none. Each entry's `tx_bytes` buffer is Swift-owned and
-    /// freed by `LoadWalletListFreeFn`.
+    /// freed by `LoadWalletListFreeFn`. A host need not leave out the
+    /// funding transactions of `tracked_asset_locks`: the load does.
     ///
     /// Appended at the end deliberately. This is a `#[repr(C)]` struct
     /// shared across the FFI boundary, so a field inserted anywhere else
@@ -808,7 +811,8 @@ pub struct WalletRestoreEntryFFI {
     /// The wallet's other unconfirmed transactions whose bytes the host has,
     /// in any order: received ones, sends no unspent coin names any more and
     /// the funding transactions of asset locks. They are never replayed. The
-    /// load reads them to find those that can never confirm.
+    /// load reads them to find those that can never confirm, and those it gave
+    /// up before their coins were used again.
     /// Same ownership as `unconfirmed_outgoing_tx_records`; `null` / `0` when
     /// there are none.
     pub unconfirmed_related_tx_records: *const UnconfirmedOutgoingTxRecordFFI,
@@ -816,7 +820,8 @@ pub struct WalletRestoreEntryFFI {
     /// The host's rows for the wallet's coins that the transactions of the two
     /// arrays spend. A transaction whose coin a final transaction has is not
     /// replayed, and the coins it created are not loaded. With `null` / `0`
-    /// every offered send is replayed and every coin loaded.
+    /// every offered send is replayed, except the funding transactions of
+    /// `tracked_asset_locks`, and every coin is loaded.
     pub unconfirmed_input_coins: *const UnconfirmedInputCoinFFI,
     pub unconfirmed_input_coins_count: usize,
 }

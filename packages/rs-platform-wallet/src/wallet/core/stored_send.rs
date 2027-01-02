@@ -125,6 +125,23 @@ fn is_too_old(send: Txid, first_seen: Option<u64>, now: u64, coins: &[StoredInpu
         })
 }
 
+/// Whether the wallet spent the coins of `payment` again: the store links every one it has to
+/// another transaction.
+///
+/// A coin that is still linked to the payment says no. Such a payment is either a send to replay, or
+/// the store has the coin as spent by it, so the network took it, whatever its own row says.
+fn is_replaced(payment: &Transaction, coins: &[StoredInputCoin]) -> bool {
+    let txid = payment.txid();
+    let mut spent = coins
+        .iter()
+        .filter(|coin| {
+            let mut inputs = payment.input.iter();
+            inputs.any(|input| input.previous_output == coin.outpoint)
+        })
+        .peekable();
+    spent.peek().is_some() && spent.all(|coin| coin.spender != txid)
+}
+
 /// Whether the network accepted the transaction that created `coin`, as the coin's own row says.
 fn is_accepted(coin: &Utxo) -> bool {
     coin.is_confirmed || coin.is_instantlocked
@@ -135,6 +152,8 @@ fn is_accepted(coin: &Utxo) -> bool {
 pub struct LeftOut {
     /// Every transaction that can never confirm, a send to replay or not.
     pub cannot_confirm: BTreeMap<Txid, CannotConfirm>,
+    /// How many of the sends to replay fund a tracked asset lock.
+    pub asset_locks: usize,
     /// How many of the sends to replay were such a transaction, without those in `too_old`.
     pub sends: usize,
     /// How many of the sends to replay were given up for their age.
@@ -143,16 +162,27 @@ pub struct LeftOut {
     pub coins: usize,
 }
 
-/// Take the transactions that can never confirm out of a wallet decoded from a store: the sends out
-/// of the list to replay, because replaying one would hold its other coins for good, and the coins
-/// that such a transaction created out of the wallet and its balances. The store keeps its rows.
+/// Take out of a wallet decoded from a store what its load must not replay, and the coins that a
+/// transaction which can never confirm created. The store keeps its rows.
+///
+/// The funding transactions of the wallet's asset locks leave the list to replay, whatever the
+/// status of the lock. The load applies their spends from the locks, except for a registration lock
+/// that may never be sent, whose coins it only keeps out of coin selection. A replayed send is also
+/// sent again, which is the asset-lock resume's decision. They are still read as evidence.
+///
+/// A send that can never confirm leaves the list because replaying it would hold its other coins
+/// for good. The coins it created leave the wallet and its balances.
 ///
 /// `related` are the wallet's unconfirmed transactions that are not to be replayed, and `coins`
-/// the wallet's coins that these and the sends spend. Without `coins` nothing changes.
+/// the wallet's coins that these and the sends spend. Without `coins` no transaction is found that
+/// can never confirm.
 ///
 /// A send that the network never locked is given up in the same way once the store has had it for
-/// [`REPLAY_UNLOCKED_SENDS_FOR`]: `first_seen` is when the store first had each send and `now` the
-/// current time, both in Unix seconds. Its own coins stay in the wallet and can be spent.
+/// [`REPLAY_UNLOCKED_SENDS_FOR`]: `first_seen` is when the store first had each transaction and
+/// `now` the current time, both in Unix seconds. Its own coins stay in the wallet and can be spent.
+/// Once the user paid with them again, the store links them to the new payment, and the one that was
+/// given up is among `related`. It stays given up there, or its change would come back to the
+/// balance for as long as the new payment is not final.
 ///
 /// A coin that the store has as confirmed or InstantSend-locked stays. Its row is ahead of the row
 /// of its transaction then, and that transaction is not unconfirmed, so its age is no reason to
@@ -171,28 +201,54 @@ pub fn leave_out_transactions_that_cannot_confirm(
         .filter(|coin| is_accepted(coin))
         .map(|coin| coin.outpoint.txid)
         .collect();
+    let funds_a_lock: BTreeSet<Txid> = state
+        .unused_asset_locks
+        .values()
+        .flat_map(BTreeMap::keys)
+        .map(|lock| lock.txid)
+        .collect();
+    let (lock_transactions, sends): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut state.unconfirmed_outgoing_txs)
+            .into_iter()
+            .partition(|send| funds_a_lock.contains(&send.txid()));
+    state.unconfirmed_outgoing_txs = sends;
     let sends = &mut state.unconfirmed_outgoing_txs;
-    let too_old = sends
+    let old_sends = sends
         .iter()
         .map(Transaction::txid)
-        .filter(|send| !accepted.contains(send))
         .filter(|send| is_too_old(*send, first_seen.get(send).copied(), now, coins));
+    let old_replaced = related
+        .iter()
+        .filter(|payment| is_replaced(payment, coins))
+        .map(Transaction::txid)
+        .filter(|payment| !funds_a_lock.contains(payment))
+        .filter(|payment| {
+            let first_seen = first_seen.get(payment).copied();
+            first_seen.is_some_and(|first_seen| is_past_replay_limit(first_seen, now))
+        });
+    let too_old = old_sends
+        .chain(old_replaced)
+        .filter(|transaction| !accepted.contains(transaction));
     let cannot_confirm = transactions_that_cannot_confirm(
-        sends.iter().chain(related),
+        sends.iter().chain(&lock_transactions).chain(related),
         too_old,
         coins,
         state.unused_asset_locks.values().flat_map(BTreeMap::values),
     );
-    let offered = sends.len();
-    sends.retain(|send| !cannot_confirm.contains_key(&send.txid()));
-    let too_old = cannot_confirm
-        .values()
-        .filter(|reason| **reason == CannotConfirm::TooOld)
-        .count();
+    let (mut lost, mut too_old) = (0, 0);
+    sends.retain(|send| {
+        match cannot_confirm.get(&send.txid()) {
+            None => return true,
+            Some(CannotConfirm::TooOld) => too_old += 1,
+            Some(_) => lost += 1,
+        }
+        false
+    });
     let mut left_out = LeftOut {
-        sends: offered - sends.len() - too_old,
+        sends: lost,
         too_old,
         coins: 0,
+        asset_locks: lock_transactions.len(),
         cannot_confirm,
     };
     for account in state.wallet_info.accounts.all_accounts_mut() {
@@ -214,7 +270,9 @@ pub fn leave_out_transactions_that_cannot_confirm(
 mod tests {
     use super::*;
     use crate::wallet::asset_lock::tracked::AssetLockStatus;
-    use dashcore::TxIn;
+    use dashcore::{TxIn, TxOut};
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+    use key_wallet::test_utils::TestWalletContext;
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
     fn txid(byte: u8) -> Txid {
@@ -264,6 +322,23 @@ mod tests {
             identity_recipient: None,
             minimum_recipient_credits: None,
             platform_address_recipients: None,
+        }
+    }
+
+    fn start_state(lock: TrackedAssetLock, sends: Vec<Transaction>) -> ClientWalletStartState {
+        let TestWalletContext {
+            wallet,
+            managed_wallet,
+            ..
+        } = TestWalletContext::new_random();
+        ClientWalletStartState {
+            wallet,
+            wallet_info: managed_wallet,
+            identity_manager: Default::default(),
+            unused_asset_locks: BTreeMap::from([(0, BTreeMap::from([(lock.out_point, lock)]))]),
+            unconfirmed_outgoing_txs: sends,
+            dashpay_backfill: Default::default(),
+            funding_issuance_floors: Default::default(),
         }
     }
 
@@ -440,6 +515,158 @@ mod tests {
                 (child.txid(), CannotConfirm::BuiltOn { parent: old.txid() }),
             ])
         );
+    }
+
+    /// Whatever the lock's status. The lock transaction is older than nodes keep one, and its age
+    /// is no reason to give it up: the lock's resume decides about it.
+    #[test]
+    fn should_take_lock_transactions_off_the_replay_and_keep_what_is_built_on_them() {
+        let lock_transaction = spending(&[coin(1)]);
+        let child = spending(&[OutPoint::new(lock_transaction.txid(), 1)]);
+        let other = spending(&[coin(2)]);
+        let coins = [linked(
+            coin(1),
+            lock_transaction.txid(),
+            StoredParentState::Unconfirmed,
+        )];
+        let first_seen = BTreeMap::from([(lock_transaction.txid(), 1)]);
+        for status in [
+            AssetLockStatus::Broadcast,
+            AssetLockStatus::InstantSendLocked,
+            AssetLockStatus::Consumed,
+        ] {
+            let lock = lock_funded_by(lock_transaction.txid(), status);
+            let mut state = start_state(
+                lock,
+                vec![lock_transaction.clone(), child.clone(), other.clone()],
+            );
+            let left_out = leave_out_transactions_that_cannot_confirm(
+                &mut state,
+                &[],
+                &coins,
+                &first_seen,
+                1_800_000_000,
+            );
+            assert_eq!(
+                state.unconfirmed_outgoing_txs,
+                [child.clone(), other.clone()]
+            );
+            assert_eq!(left_out.asset_locks, 1);
+            assert_eq!(left_out.cannot_confirm, BTreeMap::new());
+        }
+    }
+
+    #[test]
+    fn should_leave_out_a_send_built_on_a_lock_transaction_that_lost_its_coin() {
+        let lock_transaction = spending(&[coin(1)]);
+        let child = spending(&[OutPoint::new(lock_transaction.txid(), 1)]);
+        let coins = [linked(
+            coin(1),
+            txid(9),
+            StoredParentState::InBlock { height: 101 },
+        )];
+        let lock = lock_funded_by(lock_transaction.txid(), AssetLockStatus::Broadcast);
+        let mut state = start_state(lock, vec![lock_transaction, child]);
+        let left_out = leave_out_transactions_that_cannot_confirm(
+            &mut state,
+            &[],
+            &coins,
+            &BTreeMap::new(),
+            1_800_000_000,
+        );
+        assert_eq!(state.unconfirmed_outgoing_txs, []);
+        assert_eq!((left_out.asset_locks, left_out.sends), (1, 1));
+    }
+
+    /// The transactions a host hands over beside the sends: received ones, payments whose coins other
+    /// transactions have or the store has as spent, and, from some hosts, lock transactions. Each
+    /// has an unconfirmed coin in the wallet, which goes when its transaction can never confirm.
+    #[test]
+    fn should_give_up_an_old_payment_beside_the_sends_only_if_its_coin_was_used_again() {
+        const NOW: u64 = 1_800_000_000;
+        let old = spending(&[coin(1)]);
+        let received = spending(&[coin(2)]);
+        let again = Transaction {
+            lock_time: 7,
+            ..spending(&[coin(1)])
+        };
+        let by = |spender: &Transaction, state| vec![linked(coin(1), spender.txid(), state)];
+        let unlocked = || by(&again, StoredParentState::Unconfirmed);
+        let held = CannotConfirm::CoinHeld {
+            coin: coin(1),
+            by: again.txid(),
+        };
+        let given_up = Some(CannotConfirm::TooOld);
+        for (case, payment, first_seen, coins, funds_a_lock, verdict) in [
+            ("used again", &old, 1, unlocked(), false, given_up),
+            ("used again, recent", &old, NOW, unlocked(), false, None),
+            ("used again, no time", &old, 0, unlocked(), false, None),
+            ("used again, a lock", &old, 1, unlocked(), true, None),
+            (
+                "used again, now locked",
+                &old,
+                1,
+                by(&again, StoredParentState::InstantLocked),
+                false,
+                Some(held),
+            ),
+            (
+                "used again, now mined",
+                &old,
+                1,
+                by(&again, StoredParentState::InBlock { height: 101 }),
+                false,
+                Some(held),
+            ),
+            (
+                "the store has the coin as spent by it",
+                &old,
+                1,
+                by(&old, StoredParentState::Unconfirmed),
+                false,
+                None,
+            ),
+            ("received", &received, 1, unlocked(), false, None),
+        ] {
+            let funding = if funds_a_lock {
+                payment.txid()
+            } else {
+                txid(50)
+            };
+            let lock = lock_funded_by(funding, AssetLockStatus::Broadcast);
+            let mut state = start_state(lock, vec![again.clone()]);
+            let account = state.wallet_info.first_bip44_managed_account_mut().unwrap();
+            let address = account.all_addresses()[0].clone();
+            let created = OutPoint::new(payment.txid(), 1);
+            let output = TxOut {
+                value: 5,
+                script_pubkey: address.script_pubkey(),
+            };
+            let unconfirmed = Utxo::new(created, output, address, 0, false);
+            account.utxos.insert(created, unconfirmed);
+
+            let left_out = leave_out_transactions_that_cannot_confirm(
+                &mut state,
+                std::slice::from_ref(payment),
+                &coins,
+                &BTreeMap::from([(payment.txid(), first_seen), (again.txid(), NOW)]),
+                NOW,
+            );
+
+            let expected = verdict.map(|reason| (payment.txid(), reason));
+            assert_eq!(
+                left_out.cannot_confirm,
+                BTreeMap::from_iter(expected),
+                "{case}"
+            );
+            let gone = usize::from(verdict.is_some());
+            assert_eq!(left_out.coins, gone, "{case}");
+            assert_eq!(state.wallet_info.utxos().len(), 1 - gone, "{case}");
+            // The new payment is still sent, and only a send counts as one left out.
+            let sends = state.unconfirmed_outgoing_txs.as_slice();
+            assert_eq!(sends, std::slice::from_ref(&again), "{case}");
+            assert_eq!((left_out.sends, left_out.too_old), (0, 0), "{case}");
+        }
     }
 
     #[test]

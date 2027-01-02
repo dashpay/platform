@@ -9004,6 +9004,20 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
         let addressesByOwner = Dictionary(grouping: paymentAddressRows, by: \.ownerIdentityId)
 
+        let unconfirmed: [PersistentTransaction]
+        do {
+            unconfirmed = try unconfirmedTransactions()
+        } catch {
+            SDKLogger.event(
+                "persistence_wallet_load_failed",
+                category: .persistence,
+                severity: .error,
+                fields: ["phase": .publicText("unconfirmed_transaction_fetch")],
+                error: error
+            )
+            return (nil, 0, true)
+        }
+
         // Allocate `entriesPtr` and the `LoadAllocation` here — past
         // the fallible SwiftData fetch above — so an early-error path
         // doesn't leak the entries buffer (LoadAllocation only gets
@@ -9300,18 +9314,26 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // their spend effect survives the restart; without it the
             // input comes back spendable and the balance re-counts the
             // coin — permanently, for a send that never reached the
-            // network. Asset-lock funding rows are excluded here because
-            // a replayed send is also sent again, and sending a lock is
-            // `resume_asset_lock`'s decision. The Rust load applies the
-            // spend of a lock from its row in `tracked_asset_locks`.
-            let (unconfirmedBuf, unconfirmedCount) =
-                buildUnconfirmedOutgoingTxRecordBuffer(
-                    rows: unspentBuckets[w.walletId] ?? [],
-                    allocation: allocation,
-                    excludingTxids: unresolvedAssetLockFundingTxids(walletId: w.walletId)
+            // network.
+            do {
+                try restoreUnconfirmedTransactions(
+                    unconfirmed,
+                    of: w.walletId,
+                    unspentCoins: unspentBuckets[w.walletId] ?? [],
+                    into: &entry,
+                    allocation: allocation
                 )
-            entry.unconfirmed_outgoing_tx_records = unconfirmedBuf.map { UnsafePointer($0) }
-            entry.unconfirmed_outgoing_tx_records_count = UInt(unconfirmedCount)
+            } catch {
+                SDKLogger.event(
+                    "persistence_wallet_load_failed",
+                    category: .persistence,
+                    severity: .error,
+                    fields: ["phase": .publicText("unconfirmed_input_coin_fetch")],
+                    error: error
+                )
+                allocation.release()
+                return (nil, 0, true)
+            }
 
             // Provider special transactions (ProRegTx / ProUpServTx /
             // ProUpRegTx / ProUpRevTx) re-staged onto the provider-key
@@ -9825,6 +9847,130 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         return outpoints
     }
 
+    /// The transactions of every wallet that no block holds yet and whose
+    /// bytes the store has; a stub row has none. An InstantSend-locked one
+    /// counts: `spendIsInBlock` withholds `isSpent` for it too.
+    private func unconfirmedTransactions() throws -> [PersistentTransaction] {
+        let inBlock = TransactionContextType.inBlock.rawValue
+        var descriptor = FetchDescriptor<PersistentTransaction>(
+            predicate: #Predicate { $0.context < inBlock && $0.blockHeight == 0 }
+        )
+        // Read by `walletOwnsTransaction` for every wallet.
+        descriptor.relationshipKeyPathsForPrefetching = [
+            \.involvedAccounts, \.outputs, \.inputs, \.pendingInputs,
+        ]
+        return try modelFetcher.fetch(descriptor, in: backgroundContext)
+            .filter { $0.txid.count == 32 && !$0.transactionData.isEmpty }
+    }
+
+    /// Hand Rust what it needs to apply and broadcast the wallet's unconfirmed
+    /// sends again (see `ClientWalletStartState::unconfirmed_outgoing_txs`).
+    ///
+    /// Why this is needed at all: `spendIsInBlock` deliberately withholds
+    /// `isSpent` from an input whose spender is only in the mempool, because
+    /// that sighting is reversible by eviction. The UTXO restore therefore
+    /// hands the input back as spendable, and the balance re-counts the coin.
+    ///
+    /// The sends are found from the coin side: a transaction is offered while
+    /// one of the wallet's unspent coins names it as its spender. The wallet's
+    /// other unconfirmed transactions go along, and so do the rows of the coins
+    /// that all of them spend. Rust decides from these in which order the sends
+    /// are replayed and which are not: the funding transaction of an asset
+    /// lock, a send that can never confirm and one that is too old.
+    ///
+    /// `unspentCoins` are the rows the caller already fetched and sorted by
+    /// wallet, legacy rows without a `walletId` included.
+    private func restoreUnconfirmedTransactions(
+        _ unconfirmed: [PersistentTransaction],
+        of walletId: Data,
+        unspentCoins: [PersistentTxo],
+        into entry: inout WalletRestoreEntryFFI,
+        allocation: LoadAllocation
+    ) throws {
+        let spenders = Set(unspentCoins.compactMap { $0.spendingTransaction?.txid })
+        let sends = unconfirmed.filter { spenders.contains($0.txid) }
+        let related = unconfirmed.filter {
+            !spenders.contains($0.txid) && Self.walletOwnsTransaction(walletId: walletId, transaction: $0)
+        }
+
+        let (sendRecords, sendCount) = unconfirmedRecordBuffer(sends, allocation: allocation)
+        entry.unconfirmed_outgoing_tx_records = sendRecords
+        entry.unconfirmed_outgoing_tx_records_count = sendCount
+        let (relatedRecords, relatedCount) = unconfirmedRecordBuffer(related, allocation: allocation)
+        entry.unconfirmed_related_tx_records = relatedRecords
+        entry.unconfirmed_related_tx_records_count = relatedCount
+
+        let coins = try spentCoins(of: sends + related, walletId: walletId)
+        guard !coins.isEmpty else { return }
+        let buf = UnsafeMutablePointer<UnconfirmedInputCoinFFI>.allocate(capacity: coins.count)
+        buf.initialize(from: coins, count: coins.count)
+        allocation.unconfirmedInputCoinArrays.append((buf, coins.count))
+        entry.unconfirmed_input_coins = UnsafePointer(buf)
+        entry.unconfirmed_input_coins_count = UInt(coins.count)
+    }
+
+    private func unconfirmedRecordBuffer(
+        _ rows: [PersistentTransaction],
+        allocation: LoadAllocation
+    ) -> (UnsafePointer<UnconfirmedOutgoingTxRecordFFI>?, UInt) {
+        guard !rows.isEmpty else { return (nil, 0) }
+        let records = rows.map { row in
+            let body = UnsafeMutablePointer<UInt8>.allocate(capacity: row.transactionData.count)
+            row.transactionData.copyBytes(to: body, count: row.transactionData.count)
+            allocation.scalarBuffers.append((body, row.transactionData.count))
+            var record = UnconfirmedOutgoingTxRecordFFI()
+            // Rust refuses bytes that do not hash to the row's txid.
+            copyBytes(row.txid, into: &record.txid)
+            record.tx_bytes = body
+            record.tx_bytes_len = UInt(row.transactionData.count)
+            record.first_seen = row.firstSeen
+            return record
+        }
+        let buf = UnsafeMutablePointer<UnconfirmedOutgoingTxRecordFFI>.allocate(capacity: records.count)
+        buf.initialize(from: records, count: records.count)
+        allocation.unconfirmedTxRecordArrays.append((buf, records.count))
+        return (UnsafePointer(buf), UInt(records.count))
+    }
+
+    /// The wallet's coins that `transactions` spend and that have a linked
+    /// spender, each with what that spender's row says to this wallet: its
+    /// block can count for another wallet only. The inputs come from the
+    /// bytes, not from `inputs`: a coin that another transaction took is linked
+    /// to that one. Bytes that cannot be decoded name no coin; Rust drops them.
+    private func spentCoins(
+        of transactions: [PersistentTransaction], walletId: Data
+    ) throws -> [UnconfirmedInputCoinFFI] {
+        // The network only shapes the addresses, which nothing here reads.
+        let network = walletNetwork(walletId: walletId) ?? .testnet
+        let outpoints = transactions.flatMap { row in
+            let decoded = try? TransactionDecoder.decode(row.transactionData, network: network)
+            return (decoded?.inputs ?? [])
+                .filter { $0.prevTxid.count == 32 }
+                .map { PersistentTxo.makeOutpoint(txid: $0.prevTxid, vout: $0.prevVout) }
+        }
+        var rows: [UnconfirmedInputCoinFFI] = []
+        var contexts: [Data: SharedTransactionContextFFI] = [:]
+        for chunk in Self.chunked(Self.uniqueInOrder(outpoints)) {
+            var descriptor = FetchDescriptor<PersistentTxo>(
+                predicate: #Predicate { chunk.contains($0.outpoint) }
+            )
+            descriptor.relationshipKeyPathsForPrefetching = [\.account, \.spendingTransaction]
+            for coin in try modelFetcher.fetch(descriptor, in: backgroundContext)
+            where Self.resolvedWalletId(of: coin) == walletId {
+                guard let spender = coin.spendingTransaction else { continue }
+                var row = UnconfirmedInputCoinFFI()
+                copyBytes(coin.outpoint, into: &row.outpoint)
+                copyBytes(spender.txid, into: &row.spending_txid)
+                let judged = try contexts[spender.txid] ?? context(of: spender, for: walletId)
+                contexts[spender.txid] = judged
+                row.spender_context = judged.context
+                row.spender_block_height = judged.in_block ? spender.blockHeight : 0
+                rows.append(row)
+            }
+        }
+        return rows
+    }
+
     /// Build the per-wallet `UnresolvedAssetLockTxRecordFFI` array
     /// for the load callback: one entry per `PersistentAssetLock` row
     /// at `statusRaw < 2` (Built / Broadcast) whose funding tx has a
@@ -9851,127 +9997,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// transaction table) are skipped — the Rust side has no way to
     /// reconstruct a transaction without its consensus bytes, so
     /// projecting an empty row would just bloat the FFI surface.
-    /// Project the sends this wallet still holds as unconfirmed into the
-    /// FFI restore array, so the Rust load path can replay their spend
-    /// effect (see `ClientWalletStartState::unconfirmed_outgoing_txs`).
-    ///
-    /// Why this is needed at all: `spendIsInBlock` deliberately withholds
-    /// `isSpent` from an input whose spender is only in the mempool,
-    /// because that sighting is reversible by eviction. The UTXO restore
-    /// therefore hands the input back as spendable, and the balance
-    /// re-counts the coin. A running app never showed this — it held the
-    /// spend in memory — and a restart used to recover it only by
-    /// re-observing the transaction on the network, which never happens
-    /// for a send that did not reach the network in the first place.
-    ///
-    /// The selection is driven from the TXO side rather than the
-    /// transaction side, which makes the liveness rule fall out for free:
-    /// a row is offered only while one of *our* outputs still points at it
-    /// as its spender and is still unspent. A send that already lost a
-    /// conflict has had its inputs flipped by the winning spender, so it
-    /// drops out on its own — important, because the FFI restore does not
-    /// rebuild `observed_spent`, so Rust could not make that judgement.
-    ///
-    /// Asset-lock funding transactions are excluded: `resume_asset_lock`
-    /// decides whether to send them again, and the Rust load applies their
-    /// spend from the lock rows. One owner per transaction.
-    ///
-    /// Takes the bucketed `isSpent == false` rows the caller already
-    /// fetched rather than querying by `walletId` again: that bucketing
-    /// routes a legacy row whose `walletId` was never backfilled through
-    /// `account.wallet.walletId`, and it prefetches `spendingTransaction`,
-    /// which this pass reads for every row.
-    /// Wire-order txids of the funding transactions already carried by
-    /// `unresolved_asset_lock_tx_records`. Read from the same rows that
-    /// buffer selects from, through the same decoder, rather than
-    /// re-deriving a txid from the serialized bytes.
-    private func unresolvedAssetLockFundingTxids(walletId: Data) -> Set<Data>? {
-        let descriptor = FetchDescriptor<PersistentAssetLock>(
-            predicate: #Predicate { entry in
-                entry.walletId == walletId && entry.statusRaw < 2
-            }
-        )
-        // `nil`, not an empty set, when the fetch fails: an empty exclusion
-        // set reads as "this wallet has no unresolved asset locks", which
-        // would let a funding transaction into the ordinary replay even
-        // though `resume_asset_lock` owns it. The caller offers nothing at
-        // all instead — one launch without a replay, rather than a
-        // transaction applied through the wrong path.
-        guard let locks = try? backgroundContext.fetch(descriptor) else { return nil }
-        return Set(locks.compactMap { Self.assetLockFundingTxid(outPointHex: $0.outPointHex) })
-    }
-
-    private func buildUnconfirmedOutgoingTxRecordBuffer(
-        rows txos: [PersistentTxo],
-        allocation: LoadAllocation,
-        excludingTxids excluded: Set<Data>?
-    ) -> (UnsafeMutablePointer<UnconfirmedOutgoingTxRecordFFI>?, Int) {
-        // Fail closed: without a trustworthy exclusion set we cannot tell an
-        // asset-lock funding transaction from an ordinary send.
-        guard let excluded else {
-            SDKLogger.event(
-                "persistence_unconfirmed_outgoing_skipped",
-                category: .persistence,
-                severity: .error,
-                fields: ["reason": .publicText("asset_lock_exclusion_fetch_failed")]
-            )
-            return (nil, 0)
-        }
-        guard !txos.isEmpty else { return (nil, 0) }
-
-        // Distinct spenders, still unconfirmed, still ours to replay.
-        var candidates: [Data: PersistentTransaction] = [:]
-        for txo in txos {
-            guard let spender = txo.spendingTransaction else { continue }
-            // Mirror `spendIsInBlock` exactly: it withholds `isSpent` for
-            // every context below `inBlock`, so an InstantSend-locked send
-            // (context 1) leaves its input unspent in the store too and needs
-            // the same replay. Filtering on `== 0` covered only half of that.
-            guard spender.context < TransactionContextType.inBlock.rawValue,
-                  spender.blockHeight == 0
-            else { continue }
-            guard !spender.transactionData.isEmpty else { continue }
-            guard !excluded.contains(spender.txid) else { continue }
-            candidates[spender.txid] = spender
-        }
-        guard !candidates.isEmpty else { return (nil, 0) }
-
-        // Ascending `firstSeen`: a parent send must be replayed before a
-        // child that spends its change, or the child finds no input and is
-        // discarded as irrelevant.
-        let ordered = candidates.values.sorted { $0.firstSeen < $1.firstSeen }
-
-        var entries: [UnconfirmedOutgoingTxRecordFFI] = []
-        entries.reserveCapacity(ordered.count)
-        for row in ordered {
-            let txBytes = row.transactionData
-            // Carry the row's identity so Rust can refuse bytes that do not
-            // hash to it. The replay applies the transaction through the
-            // ordinary state-update path, so a stale or partially-written
-            // `transactionData` would move accounting for inputs and outputs
-            // that have nothing to do with this send.
-            guard row.txid.count == 32 else { continue }
-            let txBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: txBytes.count)
-            txBytes.copyBytes(to: txBuf, count: txBytes.count)
-            allocation.scalarBuffers.append((txBuf, txBytes.count))
-            var entry = UnconfirmedOutgoingTxRecordFFI()
-            withUnsafeMutableBytes(of: &entry.txid) { raw in
-                raw.copyBytes(from: row.txid)
-            }
-            entry.tx_bytes = txBuf
-            entry.tx_bytes_len = UInt(txBytes.count)
-            entry.first_seen = row.firstSeen
-            entries.append(entry)
-        }
-
-        let buf = UnsafeMutablePointer<UnconfirmedOutgoingTxRecordFFI>.allocate(
-            capacity: entries.count
-        )
-        buf.initialize(from: entries, count: entries.count)
-        allocation.unconfirmedOutgoingTxRecordArrays.append((buf, entries.count))
-        return (buf, entries.count)
-    }
-
     private func buildUnresolvedAssetLockTxRecordBuffer(
         walletId: Data,
         allocation: LoadAllocation
@@ -11525,10 +11550,13 @@ private final class LoadAllocation {
     /// so the next chain-lock event can cascade-promote them. The
     /// `tx_bytes` buffer each row references lives in `scalarBuffers`.
     var unresolvedAssetLockTxRecordArrays: [(UnsafeMutablePointer<UnresolvedAssetLockTxRecordFFI>, Int)] = []
-    /// `UnconfirmedOutgoingTxRecordFFI` arrays per wallet. The `tx_bytes`
-    /// each entry points at are staged on `scalarBuffers`, like the
-    /// asset-lock records above.
-    var unconfirmedOutgoingTxRecordArrays: [(UnsafeMutablePointer<UnconfirmedOutgoingTxRecordFFI>, Int)] = []
+    /// `UnconfirmedOutgoingTxRecordFFI` arrays, up to two per wallet: its
+    /// sends and its other unconfirmed transactions. The `tx_bytes` each
+    /// entry points at are staged on `scalarBuffers`, like the asset-lock
+    /// records above.
+    var unconfirmedTxRecordArrays: [(UnsafeMutablePointer<UnconfirmedOutgoingTxRecordFFI>, Int)] = []
+    /// Per-wallet arrays of the coins that those transactions spend.
+    var unconfirmedInputCoinArrays: [(UnsafeMutablePointer<UnconfirmedInputCoinFFI>, Int)] = []
     /// `DashPayBackfillCoveredContactFFI` arrays, one per wallet whose stored
     /// backfill record covers at least one receiving account.
     var dashpayBackfillCoveredArrays: [(UnsafeMutablePointer<DashPayBackfillCoveredContactFFI>, Int)] = []
@@ -11612,7 +11640,11 @@ private final class LoadAllocation {
             ptr.deinitialize(count: count)
             ptr.deallocate()
         }
-        for (ptr, count) in unconfirmedOutgoingTxRecordArrays {
+        for (ptr, count) in unconfirmedTxRecordArrays {
+            ptr.deinitialize(count: count)
+            ptr.deallocate()
+        }
+        for (ptr, count) in unconfirmedInputCoinArrays {
             ptr.deinitialize(count: count)
             ptr.deallocate()
         }
