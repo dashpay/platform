@@ -105,50 +105,15 @@ internal fun ContractFeePotsSection(
     }
 
     FormSection(title = "Fee Pots") {
-        when (val load = loader.load) {
-            ModerationLoad.Idle, ModerationLoad.Loading -> ModerationMessageRow(
-                ModerationMessageKind.LOADING,
-                "Loading fee pots…",
-                "contractModeration.feePots.loading",
-            )
-            is ModerationLoad.Failed -> ModerationMessageRow(
-                ModerationMessageKind.ERROR,
-                load.message,
-                "contractModeration.feePots.error",
-            )
-            is ModerationLoad.Loaded -> {
-                val pots = load.value
-                if (pots == null) {
-                    ModerationMessageRow(
-                        ModerationMessageKind.EMPTY,
-                        "No answer for this contract.",
-                        "contractModeration.feePots.empty",
-                    )
-                } else {
-                    val controls: @Composable (ContractFeePot) -> Unit = { pot ->
-                        FeePotClaimControls(
-                            pot = pot,
-                            claimants = feePotClaimants(pot, eligibility.answers),
-                            label = label,
-                            canClaim = writes.canSend(FEE_POTS),
-                            isClaiming = writes.isSending(FEE_POTS, pot.jsonName),
-                            onClaim = { claim(pot, it) },
-                        )
-                    }
-                    FeePotRow("Owner Pot", pots.owner, "contractModeration.feePots.owner")
-                    controls(ContractFeePot.OWNER)
-                    FeePotRow("Moderators Pot", pots.moderators, "contractModeration.feePots.moderators")
-                    eligibility.answers?.answers?.firstOrNull()?.second?.let {
-                        ModerationFieldRow(
-                            "Moderators pot team",
-                            it.moderatorsPotTeam.title,
-                            modifier = Modifier.testTag("contractModeration.feePots.moderatorsTeam"),
-                        )
-                    }
-                    controls(ContractFeePot.MODERATORS)
-                }
-            }
-        }
+        FeePotRows(
+            contractId = contractId,
+            load = loader.load,
+            answers = eligibility.answers,
+            label = label,
+            canClaim = writes.canSend(FEE_POTS),
+            isClaiming = { writes.isSending(FEE_POTS, it.jsonName) },
+            onClaim = claim,
+        )
         eligibility.answers?.errorText?.let {
             ModerationMessageRow(
                 ModerationMessageKind.ERROR,
@@ -173,19 +138,87 @@ internal fun ContractFeePotsSection(
     }
 }
 
-/** The claim of [pot]: nothing when no loaded wallet's identity may claim it, a picker when several may. */
+/**
+ * The pots read and the claim of each. The picked claimants are kept here, and not in the claim
+ * controls, which every reload takes off the screen while it runs.
+ */
+@Composable
+@Suppress("LongParameterList")
+internal fun FeePotRows(
+    contractId: String,
+    load: ModerationLoad<ContractFeePots?>,
+    answers: WalletAnswers<ContractFeeClaimEligibility>?,
+    label: (String) -> String,
+    canClaim: Boolean,
+    isClaiming: (ContractFeePot) -> Boolean,
+    onClaim: (ContractFeePot, FeePotClaimant) -> Unit,
+) {
+    var picked by rememberSaveable(contractId) { mutableStateOf(emptyMap<ContractFeePot, String>()) }
+    when (load) {
+        ModerationLoad.Idle, ModerationLoad.Loading -> ModerationMessageRow(
+            ModerationMessageKind.LOADING,
+            "Loading fee pots…",
+            "contractModeration.feePots.loading",
+        )
+        is ModerationLoad.Failed -> ModerationMessageRow(
+            ModerationMessageKind.ERROR,
+            load.message,
+            "contractModeration.feePots.error",
+        )
+        is ModerationLoad.Loaded -> {
+            val pots = load.value
+            if (pots == null) {
+                ModerationMessageRow(
+                    ModerationMessageKind.EMPTY,
+                    "No answer for this contract.",
+                    "contractModeration.feePots.empty",
+                )
+            } else {
+                val controls: @Composable (ContractFeePot) -> Unit = { pot ->
+                    FeePotClaimControls(
+                        pot = pot,
+                        claimants = feePotClaimants(pot, answers),
+                        pickedId = picked[pot],
+                        onPick = { picked = picked + (pot to it) },
+                        label = label,
+                        canClaim = canClaim,
+                        isClaiming = isClaiming(pot),
+                        onClaim = { onClaim(pot, it) },
+                    )
+                }
+                FeePotRow("Owner Pot", pots.owner, "contractModeration.feePots.owner")
+                controls(ContractFeePot.OWNER)
+                FeePotRow("Moderators Pot", pots.moderators, "contractModeration.feePots.moderators")
+                answers?.answers?.firstOrNull()?.second?.let {
+                    ModerationFieldRow(
+                        "Moderators pot team",
+                        it.moderatorsPotTeam.title,
+                        modifier = Modifier.testTag("contractModeration.feePots.moderatorsTeam"),
+                    )
+                }
+                controls(ContractFeePot.MODERATORS)
+            }
+        }
+    }
+}
+
+/**
+ * The claim of [pot]: nothing when no loaded wallet's identity may claim it, a picker when several
+ * may. [pickedId] is the picked [FeePotClaimant.id]; one that may not claim falls back to the first.
+ */
 @Composable
 @Suppress("LongParameterList")
 internal fun FeePotClaimControls(
     pot: ContractFeePot,
     claimants: List<FeePotClaimant>,
+    pickedId: String?,
+    onPick: (String) -> Unit,
     label: (String) -> String,
     canClaim: Boolean,
     isClaiming: Boolean,
     onClaim: (FeePotClaimant) -> Unit,
 ) {
     if (claimants.isEmpty()) return
-    var pickedId by rememberSaveable(pot) { mutableStateOf<String?>(null) }
     val claimant = claimants.firstOrNull { it.id == pickedId } ?: claimants.first()
     if (claimants.size > 1) {
         AccessiblePicker(
@@ -199,7 +232,7 @@ internal fun FeePotClaimControls(
             testTag = "contractModeration.feePots.claimant.${pot.jsonName}",
             enabled = canClaim,
             optionTestTag = { "contractModeration.feePots.claimant.${pot.jsonName}.${it.id}" },
-        ) { pickedId = it.id }
+        ) { onPick(it.id) }
     }
     SubmitButton(
         text = if (claimants.size == 1) {

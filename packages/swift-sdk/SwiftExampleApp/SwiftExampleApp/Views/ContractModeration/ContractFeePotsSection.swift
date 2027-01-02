@@ -26,20 +26,8 @@ struct ContractFeePotsSection: View {
     @StateObject private var loader = ModerationSingleLoader<ContractFeePots?>()
     private var load: ModerationLoad<ContractFeePots?> { loader.load }
 
-    /// What the loaded wallets answered, merged: every identity some wallet
-    /// named for a pot, with the wallet that named it.
-    @State private var claimants: [FeePotClaimant] = []
-    /// What Rust says a claim of the owner pot would pay each claimant of a
-    /// contract with fee shares, by claimant id; empty for any other.
-    @State private var feeShareOwed: [String: UInt64] = [:]
-    /// Who the moderators pot belongs to, as the first wallet answered.
-    @State private var moderatorsPotTeam: ContractModeratorsPotTeam?
-    @State private var eligibilityError: String?
-    /// The identity (base58) picked to claim each pot, when several may.
-    @State private var selectedClaimant: [ContractFeePot: String] = [:]
-    @State private var claimingPot: ContractFeePot?
-    @State private var claimResult: ClaimedContractFees?
-    @State private var claimError: String?
+    /// Who may claim, who is picked, and the claim being sent or sent last.
+    @State private var claims = FeePotClaims()
 
     var body: some View {
         Section {
@@ -68,53 +56,59 @@ struct ContractFeePotsSection: View {
                 claimControls(for: .owner)
                 FeePotRow(title: "Moderators Pot", pot: pots.moderators)
                     .accessibilityIdentifier("contractModeration.feePots.moderators")
-                if let moderatorsPotTeam {
+                if let moderatorsPotTeam = claims.eligibility.moderatorsPotTeam {
                     ModerationFieldRow(label: "Moderators pot team", value: moderatorsPotTeam.title)
                         .accessibilityIdentifier("contractModeration.feePots.moderatorsTeam")
                 }
                 claimControls(for: .moderators)
             }
-            if let eligibilityError {
+            if let eligibilityError = claims.eligibility.errorText {
                 ModerationMessageRow(
                     kind: .error,
                     text: "Could not ask who may claim: \(eligibilityError)",
                     identifier: "contractModeration.feePots.eligibilityError"
                 )
             }
-            if let claimError {
+            if let sentAs = claims.sentAs {
+                ModerationFieldRow(
+                    label: "Last claim sent",
+                    value: "\(sentAs.pot.title) as \(claimantLabel(sentAs, among: claims.claimants(of: sentAs.pot)))"
+                )
+                .accessibilityIdentifier("contractModeration.feePots.sentAs")
+            }
+            if let claimError = claims.errorText {
                 ModerationMessageRow(
                     kind: .error,
                     text: claimError,
                     identifier: "contractModeration.feePots.claimError"
                 )
             }
-            if let claimResult {
+            if let claimResult = claims.result {
                 FeeClaimResultView(result: claimResult, label: label(forIdentity:))
                     .accessibilityIdentifier("contractModeration.feePots.claimResult")
             }
             Button("Reload") {
                 Task { await reloadAll() }
             }
-            .disabled(isLoading || claimingPot != nil)
+            .disabled(isLoading || claims.sending != nil)
             .accessibilityIdentifier("contractModeration.feePots.reload")
         } header: {
             Text("Fee Pots")
         } footer: {
             Text("Each pot's balance from the contract's document action fees. The last claim is the last explicit claim, at most one per epoch; a membership change of an elected team can also pay out the moderators pot without changing it. A claim button shows for each identity of a loaded wallet that may claim the pot; Platform refuses a pot already paid out this epoch or too small to pay everyone a credit.")
         }
-        .task(id: contractId) {
-            clearClaim()
+        // Runs again whenever the section appears, as when the "Claim as" list
+        // closes: the pots are read again, and only another contract or
+        // connection drops the pick and the last claim
+        .task(id: scope) {
+            claims.show(scope)
             await reloadAll()
         }
         // A replaced SDK: drop what was read through the old one and read
         // nothing through the new one; the hub's gate shows the notice instead
         .onChange(of: appState.sdkGeneration) { _, _ in
             loader.clear()
-            claimants = []
-            feeShareOwed = [:]
-            moderatorsPotTeam = nil
-            eligibilityError = nil
-            clearClaim()
+            claims.clear()
         }
     }
 
@@ -122,73 +116,52 @@ struct ContractFeePotsSection: View {
 
     @ViewBuilder
     private func claimControls(for pot: ContractFeePot) -> some View {
-        let potClaimants = claimants.filter { $0.pot == pot }
-        if !potClaimants.isEmpty {
-            if potClaimants.count > 1 {
-                Picker("Claim as", selection: claimantBinding(for: pot, among: potClaimants)) {
-                    ForEach(potClaimants) { claimant in
-                        Text(claimantLabel(claimant, among: potClaimants))
+        let claimants = claims.claimants(of: pot)
+        // The button's text, the amount owed and the signer are this one
+        // claimant's, also when the list changes before the tap
+        if let claimant = claims.claimant(of: pot) {
+            if claimants.count > 1 {
+                Picker("Claim as", selection: claimantBinding(for: pot, shown: claimant)) {
+                    ForEach(claimants) { claimant in
+                        Text(claimantLabel(claimant, among: claimants))
                             .tag(claimant.id)
                     }
                 }
                 .accessibleFormPicker("contractModeration.feePots.claimant.\(pot.rawValue)")
-                .disabled(claimingPot != nil)
+                .disabled(claims.sending != nil)
             }
             Button {
-                if let claimant = chosenClaimant(for: pot, among: potClaimants) {
-                    claim(pot, as: claimant)
-                }
+                claim(as: claimant)
             } label: {
                 HStack {
-                    if claimingPot == pot {
+                    if claims.sending == claimant {
                         ProgressView()
                             .controlSize(.small)
                         Text("Claiming…")
-                    } else if potClaimants.count == 1, let only = potClaimants.first {
-                        Text("Claim \(pot.title) as \(label(forIdentity: only.identityIdBase58))")
                     } else {
-                        Text("Claim \(pot.title)")
+                        Text("Claim \(pot.title) as \(claimantLabel(claimant, among: claimants))")
                     }
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(claimingPot != nil)
+            .disabled(claims.sending != nil)
             .accessibilityIdentifier("contractModeration.feePots.claim.\(pot.rawValue)")
             // A contract with fee shares: the claim pays the claimant's own
             // holding, and Rust says how much that is now.
-            if pot == .owner, let claimant = chosenClaimant(for: pot, among: potClaimants),
-               let owed = feeShareOwed[claimant.id] {
+            if let owed = claimant.feeShareOwed {
                 ModerationFieldRow(label: "The claimant's holding is owed (credits)", value: "\(owed)")
                     .accessibilityIdentifier("contractModeration.feePots.feeShareOwed")
             }
         }
     }
 
-    private func claimantBinding(
-        for pot: ContractFeePot,
-        among potClaimants: [FeePotClaimant]
-    ) -> Binding<String> {
-        Binding(
-            get: { chosenClaimant(for: pot, among: potClaimants)?.id ?? "" },
-            set: { selectedClaimant[pot] = $0 }
-        )
+    private func claimantBinding(for pot: ContractFeePot, shown: FeePotClaimant) -> Binding<String> {
+        Binding(get: { shown.id }, set: { claims.pick($0, for: pot) })
     }
 
-    /// The picked claimant, or the first one Rust named.
-    private func chosenClaimant(
-        for pot: ContractFeePot,
-        among potClaimants: [FeePotClaimant]
-    ) -> FeePotClaimant? {
-        if let picked = selectedClaimant[pot],
-           let claimant = potClaimants.first(where: { $0.id == picked }) {
-            return claimant
-        }
-        return potClaimants.first
-    }
-
-    /// A claimant's label in the picker: the identity, and the wallet it is
-    /// claimed through when another wallet also holds that identity.
+    /// A claimant's label in the picker and on the button: the identity, and
+    /// the wallet it is claimed through when another wallet also holds it.
     private func claimantLabel(_ claimant: FeePotClaimant, among potClaimants: [FeePotClaimant]) -> String {
         let name = label(forIdentity: claimant.identityIdBase58)
         let heldTwice = potClaimants.contains {
@@ -196,14 +169,6 @@ struct ContractFeePotsSection: View {
         }
         guard heldTwice else { return name }
         return "\(name) (wallet \(claimant.walletId.prefix(4).map { String(format: "%02x", $0) }.joined()))"
-    }
-
-    /// Forget the claim shown, its error and the picked claimants: they
-    /// belong to the contract and connection they were made on.
-    private func clearClaim() {
-        claimResult = nil
-        claimError = nil
-        selectedClaimant = [:]
     }
 
     /// The alias of a local identity, or its base58 id.
@@ -242,12 +207,10 @@ struct ContractFeePotsSection: View {
     /// wallet whose answer fails is skipped and its error shown; the others'
     /// answers stand. When every wallet fails nothing is offered.
     private func reloadEligibility() async {
-        eligibilityError = nil
+        guard let question = claims.ask(about: scope) else { return }
         guard appState.moderationConnection(in: scope) != nil,
               let contractIdBytes = Data.identifier(fromBase58: contractId) else {
-            claimants = []
-            feeShareOwed = [:]
-            moderatorsPotTeam = nil
+            claims.answer(question, FeePotEligibility())
             return
         }
         let network = appState.currentNetwork
@@ -256,9 +219,7 @@ struct ContractFeePotsSection: View {
                 .filter { $0.network == network }
                 .compactMap { $0.wallet?.walletId }
         )
-        var named: [FeePotClaimant] = []
-        var owed: [String: UInt64] = [:]
-        var team: ContractModeratorsPotTeam?
+        var eligibility = FeePotEligibility()
         var failures: [String] = []
         for walletId in walletIds.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
             // A wallet that is not loaded is not asked. The Moderate section
@@ -276,76 +237,54 @@ struct ContractFeePotsSection: View {
                 continue
             }
             do {
-                let eligibility = try await wallet.contractFeeClaimEligibility(contractId: contractIdBytes)
-                team = team ?? eligibility.moderatorsPotTeam
-                for pot in ContractFeePot.allCases {
-                    named += eligibility.claimants(of: pot).map {
-                        FeePotClaimant(pot: pot, identityIdBase58: $0, walletId: walletId)
-                    }
-                }
-                for entry in eligibility.feeShareOwed {
-                    let claimant = FeePotClaimant(
-                        pot: .owner, identityIdBase58: entry.identityId, walletId: walletId)
-                    owed[claimant.id] = entry.owed
-                }
+                eligibility.add(
+                    try await wallet.contractFeeClaimEligibility(contractId: contractIdBytes),
+                    of: walletId
+                )
             } catch {
                 failures.append(error.localizedDescription)
             }
         }
-        claimants = named
-        feeShareOwed = owed
-        moderatorsPotTeam = team
         if !failures.isEmpty {
-            eligibilityError = Array(Set(failures)).sorted().joined(separator: "; ")
+            eligibility.errorText = Array(Set(failures)).sorted().joined(separator: "; ")
         }
+        claims.answer(question, eligibility)
     }
 
     // MARK: - Claim
 
-    private func claim(_ pot: ContractFeePot, as claimant: FeePotClaimant) {
+    private func claim(as claimant: FeePotClaimant) {
         guard let wallet = walletManager.wallet(for: claimant.walletId),
               let claimantId = Data.identifier(fromBase58: claimant.identityIdBase58),
               let contractIdBytes = Data.identifier(fromBase58: contractId) else {
-            claimError = DocumentActionError.noWallet.localizedDescription
+            claims.refuse(claimant, DocumentActionError.noWallet.localizedDescription)
             return
         }
+        guard let claim = claims.begin(claimant) else { return }
         // Fresh `KeychainSigner` per claim, as `CreateDocumentView` does.
         let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
-        claimingPot = pot
-        claimError = nil
-        claimResult = nil
         Task {
+            var result: ClaimedContractFees?
+            var errorText: String?
             do {
-                claimResult = try await wallet.claimContractFees(
+                result = try await wallet.claimContractFees(
                     claimantIdentityId: claimantId,
                     contractId: contractIdBytes,
-                    pot: pot,
+                    pot: claimant.pot,
                     signer: signer
                 )
             } catch let error as PlatformWalletError {
                 if let consensus = error.consensusError {
-                    claimError = "Platform refused the claim (consensus code \(consensus.code)): \(error.localizedDescription)"
+                    errorText = "Platform refused the claim (consensus code \(consensus.code)): \(error.localizedDescription)"
                 } else {
-                    claimError = error.localizedDescription
+                    errorText = error.localizedDescription
                 }
             } catch {
-                claimError = error.localizedDescription
+                errorText = error.localizedDescription
             }
-            claimingPot = nil
+            guard claims.finish(claim, result: result, errorText: errorText) else { return }
             await reloadAll()
         }
-    }
-}
-
-/// An identity some loaded wallet's Rust answer named for a pot, with that
-/// wallet, which signs the claim. Two wallets can hold the same identity, so
-/// the wallet is part of the id.
-private struct FeePotClaimant: Identifiable, Hashable {
-    let pot: ContractFeePot
-    let identityIdBase58: String
-    let walletId: Data
-    var id: String {
-        "\(pot.rawValue).\(identityIdBase58).\(walletId.map { String(format: "%02x", $0) }.joined())"
     }
 }
 

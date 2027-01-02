@@ -16,6 +16,9 @@
 //     Applies `.pickerStyle(.navigationLink)`, which pushes a real
 //     `List` of selectable rows onto the navigation stack. idb traverses
 //     those rows directly.
+//     The list covers the screen, so the screen's `.onAppear` and `.task`
+//     run again when it closes: they must not empty what was picked or
+//     typed (`ShownSubject`).
 //   - `.accessibleInlinePicker(_:)` — for pickers NOT inside a Form
 //     (navigationLink renders poorly there). Applies
 //     `.pickerStyle(.inline)`, which lays the rows out in place as part

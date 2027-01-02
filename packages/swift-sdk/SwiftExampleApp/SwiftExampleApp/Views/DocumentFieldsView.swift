@@ -35,6 +35,8 @@ struct DocumentFieldsView: View {
     /// booleans are omitted from the payload (absence ≠ `false` for some
     /// schemas) rather than broadcast as the seeded `false` default.
     @State private var touchedBoolFields: Set<String> = []
+    /// The document type the fields above were emptied for.
+    @State private var emptiedFor = ShownSubject<Data>()
 
     init(
         documentType: PersistentDocumentType,
@@ -74,6 +76,14 @@ struct DocumentFieldsView: View {
         .padding()
         .cornerRadius(12)
         .onAppear {
+            // Also runs when the form's owner list closes or this row is
+            // scrolled back: what was typed stays then
+            guard emptiedFor.changes(to: documentType.id) else {
+                // The form empties its values when the type changes, which
+                // can come after this editor was set up for the new type
+                if fieldValues.isEmpty { updateFieldValues() }
+                return
+            }
             initializeFields()
         }
     }
