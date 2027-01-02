@@ -11,6 +11,7 @@ use dpp::address_funds::OrchardAddress;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use dpp::identity::state_transition::AssetLockProved;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
@@ -2807,6 +2808,87 @@ async fn should_hold_a_final_lock_to_the_same_amount_whatever_a_resume_asks_for(
         .collect();
     assert_matches!(paid.as_slice(), [StateTransition::ShieldFromAssetLock(shield)]
         if shield.value_balance() >= confirmed);
+}
+
+/// The app stopped right after it stored the lock of a shield of a fixed amount, or right after it
+/// sent that lock, which is in a chain-locked block by now. The row reads `Built` either way, with
+/// no proof and no confirmed minimum, and a host offers to resume it. The resume sends the lock only
+/// if the wallet has not seen it, and shields from it once.
+#[tokio::test]
+async fn should_finish_a_shield_whose_lock_still_reads_built() {
+    const AMOUNT: u64 = 10_000_000;
+
+    for mined in [false, true] {
+        let (mut fixture, keys) = drain_lock_fixture();
+        fixture.operation_id = None;
+        let recipient = OrchardAddress::from(keys[&0].default_address);
+        let (wallet, persistence, coordinator, _dir, signer) =
+            signed_wallet_fixture_with(&fixture, keys, true).await;
+        let lock = track_shield(
+            &wallet,
+            &persistence,
+            &fixture,
+            recipient,
+            AMOUNT,
+            AssetLockStatus::Built,
+            None,
+        )
+        .await;
+        assert_matches!((&lock.proof, lock.minimum_recipient_credits), (None, None));
+        let wallet = restart_wallet(wallet, persistence.clone()).await;
+        if mined {
+            let block = BlockInfo::new(PROOF_HEIGHT, dashcore::BlockHash::all_zeros(), 0);
+            fixtures::see_transaction(
+                &mut wallet.core().write_info().await.unwrap().core_wallet,
+                lock.transaction.clone(),
+                TransactionContext::InChainLockedBlock(block),
+            );
+        }
+
+        Box::pin(wallet.shielded_fund_from_asset_lock_from(
+            &ScriptedReads::in_block(0, 100),
+            &Arc::new(coordinator),
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            &CachedOrchardProver,
+            None,
+            0,
+            None,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+
+        let sent: Vec<_> = persistence
+            .instant_locked
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
+        let unseen = (!mined).then_some(lock.out_point.txid);
+        assert_eq!(sent, Vec::from_iter(unseen), "mined: {mined}");
+        let shields: Vec<_> = wallet
+            .outbox()
+            .summaries(wallet.wallet_id())
+            .unwrap()
+            .iter()
+            .flat_map(|summary| wallet.stored_operation(summary.id).attempts)
+            .map(|attempt| attempt.transition().unwrap())
+            .collect();
+        assert_matches!(shields.as_slice(), [StateTransition::ShieldFromAssetLock(shield)]
+            if shield.asset_lock_proof().out_point() == Some(lock.out_point)
+                && matches!(shield.asset_lock_proof(), AssetLockProof::Chain(_)) == mined);
+        assert_eq!(
+            persistence.committed_status(&lock.out_point),
+            AssetLockStatus::Consumed
+        );
+    }
 }
 
 /// A drain whose lock is `ChainLocked`, for which Platform proves the state given; a read given no
