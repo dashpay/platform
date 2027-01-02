@@ -1,0 +1,20 @@
+[package]
+name = "platform-consensus"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Exploratory Rust implementation of the Tenderdash consensus protocol"
+publish = false
+
+[dependencies]
+bls12_381 = { version = "0.8", default-features = false }
+blst = "0.3.17"
+dashcore-crypto = { workspace = true, features = ["bls"] }
+prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+prost-types = { version = "0.14", default-features = false, features = ["std"] }
+sha2 = "0.10"
+thiserror = "2.0"
+
+[build-dependencies]
+prost-build = { version = "0.14" }

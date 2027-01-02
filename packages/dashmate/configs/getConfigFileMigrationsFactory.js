@@ -4,6 +4,7 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  CONSENSUS_ENGINE_TENDERDASH,
   NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
@@ -2220,6 +2221,20 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render the Tenderdash config with `keep-invalid-txs-in-cache = false`.
       '5.2.0-dev.11': (configFile) => configFile,
+      // An entry of its own: a config that a development build already stamped
+      // `5.2.0-dev.11` would never run that one again.
+      '5.2.0-dev.12': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (!tenderdash?.p2p) {
+            continue;
+          }
+
+          tenderdash.engine ??= CONSENSUS_ENGINE_TENDERDASH;
+        }
+
+        return configFile;
+      },
     };
   }
 

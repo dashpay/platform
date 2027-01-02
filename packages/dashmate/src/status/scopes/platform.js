@@ -6,6 +6,7 @@ import { ServiceStatusEnum } from '../enums/serviceStatus.js';
 import determineStatus from '../determineStatus.js';
 import ContainerIsNotPresentError from '../../docker/errors/ContainerIsNotPresentError.js';
 import ServiceIsNotRunningError from '../../docker/errors/ServiceIsNotRunningError.js';
+import isEmbeddedConsensus from '../../config/isEmbeddedConsensus.js';
 import { parseEmergencySwitchReport } from '../emergencySwitches.js';
 
 /**
@@ -99,8 +100,10 @@ export default function getPlatformScopeFactory(
       moniker: null,
       network: null,
     };
+    const consensusService = isEmbeddedConsensus(config) ? 'drive_abci' : 'drive_tenderdash';
+
     try {
-      if (!(await dockerCompose.isServiceRunning(config, 'drive_tenderdash'))) {
+      if (!(await dockerCompose.isServiceRunning(config, consensusService))) {
         info.dockerStatus = DockerStatusEnum.not_started;
         info.serviceStatus = ServiceStatusEnum.stopped;
 
@@ -112,7 +115,7 @@ export default function getPlatformScopeFactory(
         return info;
       }
 
-      const dockerStatus = await determineStatus.docker(dockerCompose, config, 'drive_tenderdash');
+      const dockerStatus = await determineStatus.docker(dockerCompose, config, consensusService);
       const serviceStatus = determineStatus.platform(dockerStatus, isCoreSynced, mnRRSoftFork);
 
       info.dockerStatus = dockerStatus;
@@ -140,7 +143,7 @@ export default function getPlatformScopeFactory(
       try {
         const tenderdashHost = await getConnectionHost(
           config,
-          'drive_tenderdash',
+          consensusService,
           'platform.drive.tenderdash.rpc.host',
         );
 
@@ -234,6 +237,34 @@ export default function getPlatformScopeFactory(
 
     info.serviceStatus = determineStatus.platform(info.dockerStatus, isCoreSynced, mnRRSoftFork);
 
+    if (isEmbeddedConsensus(config)) {
+      if (info.serviceStatus === ServiceStatusEnum.up) {
+        try {
+          const rpcHost = await getConnectionHost(
+            config,
+            'drive_abci',
+            'platform.drive.tenderdash.rpc.host',
+          );
+          const rpcPort = config.get('platform.drive.tenderdash.rpc.port');
+          const abciInfoResponse = await fetch(`http://${rpcHost}:${rpcPort}/abci_info`);
+          if (abciInfoResponse.ok === false) {
+            throw new Error(`Unexpected /abci_info HTTP status: ${abciInfoResponse.status}`);
+          }
+          const abciInfo = await abciInfoResponse.json();
+
+          if (!abciInfo?.response) {
+            throw new Error('Unexpected /abci_info response payload');
+          }
+
+          info.version = abciInfo.response.version ?? null;
+        } catch {
+          info.serviceStatus = ServiceStatusEnum.error;
+        }
+      }
+
+      return info;
+    }
+
     // Get Drive status to make sure it's responding
     if (info.serviceStatus === ServiceStatusEnum.up) {
       try {
@@ -283,6 +314,10 @@ export default function getPlatformScopeFactory(
    *   version 16. Never rejects.
    */
   async function getEmergencySwitches(config) {
+    if (isEmbeddedConsensus(config)) {
+      return null;
+    }
+
     // An async function, so a synchronous throw also lands in the catch below
     const read = (async () => {
       const result = await dockerCompose.execCommand(

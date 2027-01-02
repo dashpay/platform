@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Runs the engine for the nodes whose names /etc/engine-nodes fits, and Tenderdash for the others.
+home=/tenderdash
+settings=$home/config/config.toml
+app=$home/config/app.toml
+name=$(sed -n 's/^moniker = "\(.*\)"/\1/p' $settings)
+mode=$(sed -n 's/^mode = "\(.*\)"/\1/p' $app)
+sync=$(sed -n '/^\[statesync\]/,/^\[/ s/^enable = //p' $settings)
+
+if [[ ! $name =~ ^($(cat /etc/engine-nodes))$ || $mode == light ]]; then
+  [[ $0 == *builtin ]] && exec /usr/bin/tenderdash-entrypoint-builtin "$@"
+  exec /usr/bin/tenderdash-entrypoint "$@"
+fi
+
+engine() {
+  export RUST_LOG=${RUST_LOG:-info}
+  exec /opt/engine/ld-linux-x86-64.so.2 --library-path /opt/engine /usr/bin/platform-consensus \
+    --home $home "$@"
+}
+
+[[ $mode == seed ]] && engine
+
+# The application listens on a socket instead of running inside Tenderdash.
+address=tcp://127.0.0.1:30000
+sed -i "s/^protocol = .*/protocol = \"socket\"/; s#^listen = .*#listen = \"$address\"#" $app
+grep -q '^listen' $app || sed -i "1i listen = \"$address\"" $app
+sed -i "/^\[abci\]/,/^\[/ {
+  s#^address = .*#address = \"$address\"#
+  s/^transport = .*/transport = \"socket\"/
+}" $settings
+
+# The engine has no signers behind a socket, so it asks the mock of Dash Core instead.
+core=127.0.0.1:19998
+if grep -qE '^privval_server_type = "(tcp|unix|grpc)"' $app; then
+  sed -i "s/^privval_server_type = .*/privval_server_type = \"dashcore\"/
+    s/^privval_server = .*/privval_server = \"$core\"/" $app
+  sed -i 's#^key-file = .*#key-file = "config/priv_validator_key.json"#
+    s#^state-file = .*#state-file = "data/priv_validator_state.json"#
+    /^\[priv-validator\]/,/^\[/ s/^laddr = .*/laddr = ""/' $settings
+fi
+# Starting from a snapshot takes a Dash Core too.
+[[ $sync == true ]] && sed -i "s/^core-rpc-host = \"\"/core-rpc-host = \"$core\"/" $settings
+
+/usr/bin/app $app &
+[[ $sync == true ]] && engine
+engine --new-chain

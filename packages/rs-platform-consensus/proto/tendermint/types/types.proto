@@ -1,0 +1,228 @@
+syntax = "proto3";
+package tendermint.types;
+
+
+import "google/protobuf/timestamp.proto";
+import "tendermint/crypto/proof.proto";
+import "tendermint/version/types.proto";
+import "tendermint/types/dash.proto";
+import "tendermint/types/validator.proto";
+
+// BlockIdFlag indicates which BlockID the signature is for
+enum BlockIDFlag {
+
+  BLOCK_ID_FLAG_UNKNOWN = 0;
+  BLOCK_ID_FLAG_ABSENT = 1;
+  BLOCK_ID_FLAG_COMMIT = 2;
+  BLOCK_ID_FLAG_NIL = 3;
+}
+
+// SignedMsgType is a type of signed message in the consensus.
+enum SignedMsgType {
+
+  SIGNED_MSG_TYPE_UNKNOWN = 0;
+  // Votes
+  SIGNED_MSG_TYPE_PREVOTE = 1;
+  SIGNED_MSG_TYPE_PRECOMMIT = 2;
+
+  // Proposals
+  SIGNED_MSG_TYPE_PROPOSAL = 32;
+
+  // Proposer liveness
+  SIGNED_MSG_TYPE_PROPOSER_HEARTBEAT = 48;
+  SIGNED_MSG_TYPE_ROUND_SKIP = 49;
+}
+
+// PartsetHeader
+message PartSetHeader {
+  uint32 total = 1;
+  bytes  hash  = 2;
+}
+
+message Part {
+  uint32                  index = 1;
+  bytes                   bytes = 2;
+  tendermint.crypto.Proof proof = 3;
+}
+
+// BlockID
+message BlockID {
+  bytes         hash            = 1;
+  PartSetHeader part_set_header = 2;
+  // state_id is a hash of fields required to validate state in light client.
+  // See types/stateid.go for details.
+  bytes state_id = 3;
+}
+
+// StateID represents essential information required to verify state, document and transactions.
+// It is meant to be used by light clients (like mobile apps) to verify proofs.
+message StateID {
+
+  // AppVersion used when generating the block, equals to Header.Version.App.
+  fixed64 app_version = 1;
+  // Height of block containing this state ID.
+  fixed64 height = 2;
+  // AppHash used in current block, equal to Header.AppHash. 32 bytes.
+  bytes app_hash = 3;
+  // CoreChainLockedHeight for the block, equal to Header.CoreChainLockedHeight.
+  fixed32 core_chain_locked_height = 4;
+  // Time of the block in milliseconds since epoch, truncated (rounded down) to milliseconds
+  fixed64 time = 5;
+}
+
+// --------------------------------
+
+// Header defines the structure of a Tendermint block header.
+message Header {
+  // basic block info
+  tendermint.version.Consensus version  = 1;
+  string                       chain_id = 2;
+  int64                        height   = 3;
+  // Time of the block, truncated (rounded down) to millisecond
+  google.protobuf.Timestamp time = 4;
+
+  // prev block info
+  BlockID last_block_id = 5;
+
+  // hashes of block data
+  bytes last_commit_hash = 6;  // commit from validators from the last block
+  bytes data_hash        = 7;  // transactions
+
+  // hashes from the app output from the prev block
+  bytes validators_hash      = 8;   // validators for the current block
+  bytes next_validators_hash = 9;   // validators for the next block
+  // Current and next parameter commitments enter Header.Hash and the signed BlockID.
+  // Draft full-commitment rules: spec/consensus/consensus-params-commitment.md.
+  bytes consensus_hash       = 10;  // consensus params for current block
+  bytes next_consensus_hash  = 11;  // consensus params for next block
+  bytes app_hash             = 12;  // state after txs from the previous block
+  bytes results_hash         = 13;  // root hash of all results from the txs from current block
+
+  // consensus info
+  bytes evidence_hash = 14;  // evidence included in the block
+
+  uint64 proposed_app_version     = 15;  // proposer's latest available app protocol version
+  bytes  proposer_pro_tx_hash     = 16;  // original proposer of the block
+  uint32 core_chain_locked_height = 17;  // core chain height used to verify this block
+}
+
+// Data contains the set of transactions included in the block
+message Data {
+  // Txs that will be applied by state @ block.Height+1.
+  // NOTE: not all txs here are valid.  We're just agreeing on the order first.
+  // This means that block.AppHash does not include these txs.
+  repeated bytes txs = 1;
+}
+
+// Vote represents a prevote, precommit, or commit vote from validators for
+// consensus.
+message Vote {
+  SignedMsgType type     = 1;
+  int64         height   = 2;
+  int32         round    = 3;
+  BlockID       block_id = 4;  // zero if vote is nil.
+
+  bytes validator_pro_tx_hash = 5;
+  int32 validator_index       = 6;
+  bytes block_signature       = 7;
+
+  // Vote extension provided by the application. Only valid for precommit
+  // messages.
+  // Vote extension signature by the validator if they participated in
+  // consensus for the associated block. Only valid for precommit messages.
+  repeated VoteExtension vote_extensions = 8;
+}
+
+// Commit contains the evidence that a block was committed by a set of
+// validators.
+message Commit {
+  int64                  height                    = 1;
+  int32                  round                     = 2;
+  BlockID                block_id                  = 3;
+  bytes                  quorum_hash               = 4;
+  bytes                  threshold_block_signature = 5;
+  repeated VoteExtension threshold_vote_extensions = 6;
+}
+
+message Proposal {
+  SignedMsgType type      = 1;
+  int64         height    = 2;
+  int32         round     = 3;
+  int32         pol_round = 4;
+  BlockID       block_id  = 5;
+  google.protobuf.Timestamp timestamp = 6;
+  bytes signature = 7;
+
+  // dash's fields
+
+  // core chain locked height to be used to sign/verify current block
+  uint32 core_chain_locked_height = 8;
+  // core chain lock to be used to sign/verify next block
+  tendermint.types.CoreChainLock core_chain_lock_update = 9;
+  // witness_part_set_header equals Block.witness_part_set_header of the
+  // proposed block. Absent when the block has no witness sidecar.
+  PartSetHeader witness_part_set_header = 10;
+}
+
+// ProposerHeartbeat is broadcast by the proposer of a round while it waits for
+// transactions, so validators can tell a live proposer from a silent one.
+message ProposerHeartbeat {
+  int64 height = 1;
+  int32 round  = 2;
+  // sequence grows with every heartbeat the proposer sends for this height and
+  // round, counting from the signing time in milliseconds, so every heartbeat
+  // is a signing request of its own. With timestamp it identifies a heartbeat,
+  // so each copy relayed counts once.
+  uint64                    sequence             = 3;
+  bytes                     proposer_pro_tx_hash = 4;
+  google.protobuf.Timestamp timestamp            = 5;
+  bytes signature = 6;
+}
+
+// RoundSkipVote is a validator's vote to hand a round to the next proposer,
+// sent when the proposer of the round went silent while the validator waited
+// for transactions. Every validator signs the same message for a height and
+// round, so the votes of +2/3 recover into one quorum signature.
+message RoundSkipVote {
+  int64 height                = 1;
+  int32 round                 = 2;
+  bytes validator_pro_tx_hash = 3;
+  int32 validator_index       = 4;
+  bytes signature             = 5;
+}
+
+// RoundSkipCertificate proves that +2/3 of the validator set voted to skip a
+// round: it carries the quorum signature recovered from their skip votes.
+message RoundSkipCertificate {
+  int64 height              = 1;
+  int32 round               = 2;
+  bytes quorum_hash         = 3;
+  bytes threshold_signature = 4;
+}
+
+message SignedHeader {
+  Header header = 1;
+  Commit commit = 2;
+}
+
+message LightBlock {
+  SignedHeader                  signed_header = 1;
+  tendermint.types.ValidatorSet validator_set = 2;
+}
+
+message BlockMeta {
+  BlockID block_id            = 1;
+  int64   block_size          = 2;
+  Header  header              = 3;
+  int64   num_txs             = 4;
+  int32   round               = 5;
+  bool    has_core_chain_lock = 6;
+}
+
+// TxProof represents a Merkle proof of the presence of a transaction in the
+// Merkle tree.
+message TxProof {
+  bytes                   root_hash = 1;
+  bytes                   data      = 2;
+  tendermint.crypto.Proof proof     = 3;
+}

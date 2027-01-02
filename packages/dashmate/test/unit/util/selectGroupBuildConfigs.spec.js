@@ -31,6 +31,7 @@ function nodeOptions({
   driveImage = 'dashpay/drive:5',
   driveTarget = 'drive-abci',
   baseTarget = '',
+  engine = 'tenderdash',
 } = {}) {
   const build = (enabled, target) => ({
     enabled, context: '/src/platform', dockerFile: '/src/platform/Dockerfile', target, buildArgs: {},
@@ -41,7 +42,10 @@ function nodeOptions({
     dashmate: { helper: { docker: { image: 'dashpay/dashmate-helper:5', build: build(false, 'dashmate-helper') } } },
     platform: {
       enable: true,
-      drive: { abci: { docker: { image: driveImage, build: build(drive, driveTarget) } } },
+      drive: {
+        abci: { docker: { image: driveImage, build: build(drive, driveTarget) } },
+        tenderdash: { engine },
+      },
       dapi: { rsDapi: { docker: { image: 'dashpay/rs-dapi:5', build: build(rsDapi, 'rs-dapi') } } },
     },
   };
@@ -133,5 +137,14 @@ describe('selectGroupBuildConfigs', () => {
     const configs = [createConfig('local_1', nodeOptions()), createConfig('local_2', nodeOptions())];
 
     expect(selectGroupBuildConfigs(configs)).to.deep.equal([]);
+  });
+
+  it('should build both drive and embedded drive images in a mixed-engine group', () => {
+    const tenderdashNode = createConfig('local_1', nodeOptions({ drive: true, engine: 'tenderdash' }));
+    const embeddedNode = createConfig('local_2', nodeOptions({ drive: true, engine: 'embedded' }));
+    const secondEmbeddedNode = createConfig('local_3', nodeOptions({ drive: true, engine: 'embedded' }));
+
+    expect(selectGroupBuildConfigs([tenderdashNode, embeddedNode, secondEmbeddedNode]))
+      .to.deep.equal([tenderdashNode, embeddedNode]);
   });
 });

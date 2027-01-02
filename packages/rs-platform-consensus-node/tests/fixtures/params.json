@@ -1,0 +1,944 @@
+{
+ "valid": [
+  {
+   "name": "defaults, threshold 0 omitted",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "1000000000",
+     "proposer_silence": "5000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "a14c57f5fe656d2c48f431c06b5490d494cd14e998684aeafaa364c5731aad94"
+  },
+  {
+   "name": "liveness pair named in both fields",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "4ad5e3e839f8e0432e29a00389243a25f22106aeb472c132462d8f42f532aab6"
+  },
+  {
+   "name": "threshold positive",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 12345678901
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "2617bc82ff9f9545c2537660c93e8a2858ef60fa2e2fe0e86a7875acc9e18416"
+  },
+  {
+   "name": "max_gas zero omitted",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "0",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "ad06914f3f5981f317a9094dc1ee5a284ebfa2a5615410dad274b3b6a6c5f124"
+  },
+  {
+   "name": "max_gas positive",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "300",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "74e13a049e98cb5420da9f2b50e27d1f6ebd1ab22b342a285cf69ad8421371d0"
+  },
+  {
+   "name": "recheck_tx false omitted",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": false
+    }
+   },
+   "hash": "57f9c3f0ce3b33ba1503ee3c82f3e1df85276a47a876c59d70a86005add91992"
+  },
+  {
+   "name": "evidence max_bytes zero omitted",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "0"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "5dfe0bcdda6107cd3e50caf6d6cc7ff4254d564f989925202c4567683b764d9f"
+  },
+  {
+   "name": "pub_key_types order bls12381, ed25519",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381",
+      "ed25519"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "9d096de976fa08806089abaf84b7371169c1fc11ea1fe4748d02f9f00306e2ad"
+  },
+  {
+   "name": "pub_key_types order ed25519, bls12381",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "ed25519",
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "1a326bd58f574dc9125a7f2618c7a1ea21a6757a29c808acab526e8e99f57335"
+  },
+  {
+   "name": "pub_key_types three entries",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381",
+      "ed25519",
+      "secp256k1"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "07d8c8258c79b2ebe9b2b5e6f5575e4a147a2b3f758eebff75e696260b723dad"
+  },
+  {
+   "name": "duration boundaries",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "9223372036854775807",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "1",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "1",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "60d8979d08eeb95f8bfda903c4698b8bb6a0f24da548a571cc380aca72afc10a"
+  },
+  {
+   "name": "integer boundaries",
+   "params": {
+    "block": {
+     "max_bytes": "104857600",
+     "max_gas": "9223372036854775807",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "9223372036854775807",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 18446744073709551615
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "d41d80f4111743288ad0595311a5ebefda1751fea97d1f284b385a75d2bfb54a"
+  },
+  {
+   "name": "witness limits set",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "1048576",
+     "witness_retention": "100000"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "6d92bc5f771ce3676f7be5490025dbff5954f3ba99047ea7c7eef26f42d78c73"
+  },
+  {
+   "name": "non-ASCII key type, precomposed",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "\u00e9"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "33fe0a64e996992ee0ce2dbf0b6f0ed43de46a39888bd2cc74c3e8096b9c30fa"
+  },
+  {
+   "name": "non-ASCII key type, decomposed",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "e\u0301"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "ceb8023630685cc54fc95e65f4661c009ac69ee15572b2edf06a992648fdd3cc"
+  },
+  {
+   "name": "empty key type retained",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381",
+      ""
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "2000000000",
+     "proposer_silence": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "256c3ef48d2b7a90b6d8e060bdf5418d90438fe472657a8eecaf9d8746b323a9"
+  },
+  {
+   "name": "propose_delta and vote_delta positive",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "250000000",
+     "vote": "1000000000",
+     "vote_delta": "750000000",
+     "proposer_heartbeat": "1000000000",
+     "proposer_silence": "5000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   },
+   "hash": "3c4e89f3e3b8a86348e4fe14951877a3605761f3e3d0c8b115ce44a3fb15645b"
+  }
+ ],
+ "invalid": [
+  {
+   "name": "liveness pair both zero",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "0",
+     "proposer_silence": "0"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   }
+  },
+  {
+   "name": "liveness pair silence zero",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "10000000000",
+     "proposer_silence": "0"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   }
+  },
+  {
+   "name": "liveness pair heartbeat zero",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "0",
+     "proposer_silence": "1000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   }
+  },
+  {
+   "name": "liveness pair both omitted",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   }
+  },
+  {
+   "name": "liveness pair silence omitted",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_heartbeat": "10000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   }
+  },
+  {
+   "name": "liveness pair heartbeat omitted",
+   "params": {
+    "block": {
+     "max_bytes": "22020096",
+     "max_gas": "-1",
+     "max_witness_bytes": "0",
+     "witness_retention": "0"
+    },
+    "evidence": {
+     "max_age_num_blocks": "100000",
+     "max_age_duration": "172800000000000",
+     "max_bytes": "1048576"
+    },
+    "validator": {
+     "pub_key_types": [
+      "bls12381"
+     ],
+     "threshold": 0
+    },
+    "version": {
+     "consensus": "3"
+    },
+    "synchrony": {
+     "precision": "505000000",
+     "message_delay": "12000000000"
+    },
+    "timeout": {
+     "propose": "3000000000",
+     "propose_delta": "500000000",
+     "vote": "1000000000",
+     "vote_delta": "500000000",
+     "proposer_silence": "1000000000"
+    },
+    "abci": {
+     "recheck_tx": true
+    }
+   }
+  }
+ ]
+}

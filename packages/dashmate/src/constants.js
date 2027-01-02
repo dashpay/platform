@@ -74,6 +74,15 @@ export const OUTPUT_FORMATS = {
  */
 export const LETSENCRYPT_ACME_DIRECTORY_URL = 'https://acme-v02.api.letsencrypt.org/directory';
 
+export const CONSENSUS_ENGINE_TENDERDASH = 'tenderdash';
+export const CONSENSUS_ENGINE_EMBEDDED = 'embedded';
+export const CONSENSUS_ENGINES = [
+  CONSENSUS_ENGINE_TENDERDASH,
+  CONSENSUS_ENGINE_EMBEDDED,
+];
+export const EMBEDDED_CONSENSUS_DOCKER_IMAGE = 'platform-consensus-drive:local';
+export const EMBEDDED_CONSENSUS_DOCKER_BUILD_TARGET = 'platform-consensus-drive';
+
 export const SSL_PROVIDERS = {
   ZEROSSL: 'zerossl',
   LETSENCRYPT: 'letsencrypt',

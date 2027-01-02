@@ -1753,4 +1753,13 @@ describe('resetNodeTaskFactory', () => {
       expect(composeCalls.filter(({ command }) => command === 'rm')).to.be.empty();
     });
   });
+
+  it('should not strand kept data of the embedded consensus engine', async () => {
+    writeFile(config.getName(), 'platform', 'drive', 'tenderdash', '.embedded-consensus-used');
+
+    await expect(resetNodeTask.prepare(config, { keepData: true, isHardReset: true }))
+      .to.be.rejectedWith(/embedded consensus engine used the data last/);
+    await resetNodeTask.prepare(config, { keepData: false, isHardReset: true });
+    await resetNodeTask.prepare(config, { keepData: true, isHardReset: false });
+  });
 });

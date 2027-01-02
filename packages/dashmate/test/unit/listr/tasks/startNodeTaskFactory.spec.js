@@ -110,4 +110,27 @@ describe('startNodeTaskFactory', () => {
 
     expect(consoleWarn).to.be.calledOnce();
   });
+
+  it('should refuse embedded consensus for a testnet masternode', function it() {
+    const blockedOptions = {
+      'core.miner.enable': false,
+      network: 'testnet',
+      'core.masternode.enable': true,
+      'core.log.filePath': null,
+      'platform.enable': true,
+      'platform.drive.tenderdash.engine': 'embedded',
+      'platform.drive.tenderdash.mode': 'validator',
+      'platform.drive.abci.logs': {},
+      'platform.gateway.log.accessLogs': [],
+      'platform.drive.tenderdash.log.path': null,
+      'platform.dapi.rsDapi.logs.accessLogPath': null,
+    };
+    const blockedConfig = {
+      getName: this.sinon.stub().returns('testnet'),
+      get: this.sinon.stub().callsFake((option) => blockedOptions[option]),
+    };
+
+    expect(() => startNodeTask(blockedConfig))
+      .to.throw(/embedded consensus engine is exploratory/);
+  });
 });

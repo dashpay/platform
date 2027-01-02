@@ -1,0 +1,66 @@
+//! Runs the consensus engine as a node.
+//!
+//! [`Node`] joins the state machine with everything it needs: the application, the signing guard,
+//! the stores, the transactions and a log of all inputs and answers. After a crash the log leads
+//! it back to the state it was in. Everything outside is behind a trait, so the simulator runs
+//! this same code with a disk that forgets and an application that dies at the worst time.
+
+mod app;
+mod archive;
+mod database;
+mod engine;
+mod evidence;
+mod files;
+mod follower;
+mod genesis;
+mod gossip;
+mod host;
+mod inbox;
+mod log;
+mod mempool;
+mod neighbours;
+mod news;
+mod node;
+mod past;
+mod pool;
+mod recovery;
+#[cfg(feature = "rocksdb")]
+mod rocks;
+mod runtime;
+mod seed;
+mod services;
+mod statesync;
+mod store;
+mod sync;
+mod workers;
+
+pub use app::{AppInfo, Application, Chain, Genesis};
+pub use archive::{
+    NoSnapshots, SnapshotSource, CHUNK_CHANNEL, LIGHT_BLOCK_CHANNEL, PARAMS_CHANNEL,
+    SNAPSHOT_CHANNEL,
+};
+pub use database::{Batch, Database, MemoryDatabase, Write};
+pub use evidence::{CommittedEvidence, EvidencePool, Verdict};
+pub use files::FileLogs;
+pub use follower::{ApplyError, Follower, TrustAnchor};
+pub use gossip::{
+    Fault, Gossip, GossipSettings, PeerRound, View, Wire, DATA_CHANNEL, STATE_CHANNEL,
+    VOTE_CHANNEL, VOTE_SET_CHANNEL,
+};
+pub use host::Validator;
+pub use log::{describe_log, read_log, write_log, LogStore, Logged, MemoryLogs};
+pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, WitnessError};
+pub use news::News;
+pub use node::{Node, NodeError, Parts};
+pub use past::{Digests, Past, PastBlock};
+pub use pool::{MemoryPool, Transactions};
+#[cfg(feature = "rocksdb")]
+pub use rocks::RocksDatabase;
+pub use runtime::{start, NodeHandle, PeerReport, RuntimeParts};
+pub use seed::run_seed;
+pub use services::{
+    SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,
+};
+pub use statesync::{QuorumSource, StateSyncSettings};
+pub use store::{BlockMeta, KeptTransactions, Store, WitnessBases};
+pub use sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};

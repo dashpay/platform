@@ -1,0 +1,808 @@
+syntax = "proto3";
+package tendermint.abci;
+
+
+import "tendermint/crypto/proof.proto";
+import "tendermint/types/dash.proto";
+import "tendermint/types/block.proto";
+import "tendermint/types/types.proto";
+import "tendermint/crypto/keys.proto";
+import "tendermint/types/params.proto";
+import "tendermint/version/types.proto";
+import "google/protobuf/timestamp.proto";
+
+// NOTE: When using custom types, mind the warnings.
+//
+// https://github.com/cosmos/gogoproto/blob/master/custom_types.md#warnings-and-issues
+//
+//----------------------------------------
+
+// Request types
+message Request {
+  oneof value {
+    RequestEcho                echo                  = 1;
+    RequestFlush               flush                 = 2;
+    RequestInfo                info                  = 3;
+    RequestInitChain           init_chain            = 4;
+    RequestQuery               query                 = 5;
+    RequestCheckTx             check_tx              = 7;
+    RequestListSnapshots       list_snapshots        = 11;
+    RequestOfferSnapshot       offer_snapshot        = 12;
+    RequestLoadSnapshotChunk   load_snapshot_chunk   = 13;
+    RequestApplySnapshotChunk  apply_snapshot_chunk  = 14;
+    RequestPrepareProposal     prepare_proposal      = 15;
+    RequestProcessProposal     process_proposal      = 16;
+    RequestExtendVote          extend_vote           = 17;
+    RequestVerifyVoteExtension verify_vote_extension = 18;
+    RequestFinalizeBlock       finalize_block        = 19;
+  }
+  reserved 6, 8, 9, 10;  // RequestBeginBlock, RequestDeliverTx, RequestEndBlock, RequestCommit
+}
+// Echo a string to test an abci client/server implementation
+message RequestEcho {
+  string message = 1;  // A string to echo back
+}
+
+// Signals that messages queued on the client should be flushed to the server.
+// It is called periodically by the client implementation to ensure asynchronous
+// requests are actually sent, and is called immediately to make a synchronous request,
+// which returns when the Flush response comes back.
+message RequestFlush {}
+
+// Return information about the application's last committed state.
+// Used during startup reconciliation and by RPC queries. Persist the reported
+// height and application hash in FinalizeBlock. See the
+// [startup handshake](../consensus/consensus-recovery.md#start-up-abci-handshake).
+message RequestInfo {
+  string version       = 1;  // The Tenderdash software semantic version.
+  uint64 block_version = 2;  // The Tenderdash Block Protocol version.
+  uint64 p2p_version   = 3;  // The Tenderdash P2P Protocol version.
+  string abci_version  = 4;  // The Tenderdash ABCI semantic version.
+}
+
+// Called once upon genesis.
+//
+// - If ResponseInitChain.Validators is empty, the initial validator set will be the RequestInitChain.Validators
+// - If ResponseInitChain.Validators is not empty, it will be the initial validator set (regardless of what is in
+//   RequestInitChain.Validators).
+// - This allows the app to decide if it wants to accept the initial validator set proposed by Tenderdash
+//   (ie. in the genesis file), or if it wants to use a different one (perhaps computed based on some application
+//   specific information in the genesis file).
+message RequestInitChain {
+  // Genesis time
+  google.protobuf.Timestamp time = 1;
+  // ID of the blockchain.
+  string chain_id = 2;
+  // Initial consensus-critical parameters.
+  tendermint.types.ConsensusParams consensus_params = 3;
+  // Initial genesis validators, sorted by voting power.
+  ValidatorSetUpdate validator_set = 4;
+  // Serialized initial application state. JSON bytes.
+  bytes app_state_bytes = 5;
+  // Height of the initial block (typically `1`).
+  int64 initial_height = 6;
+  // Initial core chain lock height.
+  uint32 initial_core_height = 7;
+}
+
+// Query for data from the application at current or past height.
+//
+// - Optionally return Merkle proof.
+// - Merkle proof includes self-describing type field to support many types of Merkle trees and encoding formats.
+message RequestQuery {
+  // Raw query bytes. Can be used with or in lieu of Path.
+  bytes data = 1;
+  // Path field of the request URI. Can be used with or in lieu of data.
+  // Apps MUST interpret /store as a query by key on the underlying store.
+  // The key SHOULD be specified in the data field.
+  // Apps SHOULD allow queries over specific types like /accounts/... or /votes/...
+  string path = 2;
+  // The block height for which you want the query (default=0 returns data for the latest committed block).
+  // Note that this is the height of the block containing the application's Merkle root hash, which
+  // represents the state as it was after committing the block at Height-1.
+  int64 height = 3;
+  // Return Merkle proof with response if possible.
+  bool prove = 4;
+}
+
+// Type of transaction check
+enum CheckTxType {
+  // NEW is the default and means that a full check of the tranasaction is required.
+  NEW = 0;
+  // RECHECK is used when the mempool is initiating a normal recheck of a transaction.
+  RECHECK = 1;
+}
+
+// Check if transaction is valid.
+//
+// - Technically optional - not involved in processing blocks.
+// - Guardian of the mempool: every node runs CheckTx before letting a transaction into its local mempool.
+// - The transaction may come from an external user or another node
+// - CheckTx validates the transaction against the current state of the application, for example, checking
+//   signatures and account balances, but does not apply any of the state changes described in the transaction.
+// - Transactions where ResponseCheckTx.Code != 0 will be rejected - they will not be broadcast to other nodes
+//   or included in a proposal block.
+// - Tenderdash attributes no other value to the response code
+message RequestCheckTx {
+  // The request transaction bytes.
+  bytes tx = 1;
+  // Type or transaction check to execute.
+  CheckTxType type = 2;
+  // Witness of the transaction. Not empty exactly when the transaction is a
+  // witness envelope; Tenderdash sends only pairs whose witness matches the
+  // hash in the envelope.
+  bytes witness = 3;
+}
+
+// Lists available snapshots
+//
+// - Used during state sync to discover available snapshots on peers.
+// - See Snapshot data type for details.
+message RequestListSnapshots {}
+
+// Offers a snapshot to the application.
+//
+// - OfferSnapshot is called when bootstrapping a node using state sync. The application may accept or reject snapshots
+//   as appropriate. Upon accepting, Tenderdash will retrieve and apply snapshot chunks via ApplySnapshotChunk.
+//   The application may also choose to reject a snapshot in the chunk response, in which case it should be prepared
+//   to accept further OfferSnapshot calls.
+// - Only AppHash can be trusted, as it has been verified by the light client. Any other data can be spoofed
+//   by adversaries, so applications should employ additional verification schemes to avoid denial-of-service attacks.
+//   The verified AppHash is automatically checked against the restored application at the end of snapshot restoration.
+// - For more information, see the Snapshot data type or the state sync section.
+message RequestOfferSnapshot {
+  // The snapshot offered for restoration.
+  Snapshot snapshot = 1;
+  // The light client-verified app hash for this height, from the blockchain. 32 bytes.
+  bytes app_hash = 2;
+}
+
+// Used during state sync to retrieve snapshot chunks from peers.
+message RequestLoadSnapshotChunk {
+  uint64 height   = 1;  // The height of the snapshot the chunks belongs to.
+  uint32 version  = 2;  // The application-specific format of the snapshot the chunk belongs to.
+  // Application-defined chunk identifier: `Snapshot.hash` for the first chunk, then identifiers
+  // returned in `ResponseApplySnapshotChunk.next_chunks`.
+  bytes  chunk_id = 3;
+}
+
+// Applies a snapshot chunk.
+//
+// - The application can choose to refetch chunks and/or ban P2P peers as appropriate.
+//   Tenderdash will not do this unless instructed by the application.
+// - The application may want to verify each chunk, e.g. by attaching chunk hashes in `Snapshot.Metadata` and/or
+//   incrementally verifying contents against AppHash.
+// - On ACCEPT, Tenderdash enqueues `ResponseApplySnapshotChunk.next_chunks` and continues applying chunks.
+//   Restoration finishes only when the application returns COMPLETE_SNAPSHOT; an ACCEPT without
+//   `next_chunks` does not signal completion.
+// - After COMPLETE_SNAPSHOT, Tenderdash makes an ABCI Info call to verify that LastBlockAppHash,
+//   LastBlockHeight and AppVersion match the expected values.
+//   It then switches to block sync or consensus and joins the network.
+// - If Tenderdash is unable to retrieve the next chunk after some time (e.g. because no suitable peers are available),
+//   it will reject the snapshot and try a different one via OfferSnapshot. The application should be prepared to reset
+//   and accept it or abort as appropriate.
+message RequestApplySnapshotChunk {
+  // Application-defined chunk identifier: `Snapshot.hash` for the first chunk, then identifiers
+  // returned in `ResponseApplySnapshotChunk.next_chunks`.
+  bytes  chunk_id = 1;
+  bytes  chunk    = 2;  // The binary chunk contents, as returned by LoadSnapshotChunk.
+  string sender   = 3;  // The P2P ID of the node who sent this chunk.
+}
+
+// Prepare and execute a new block proposal, potentially altering its transactions.
+// Return same-block application/results hashes and next-state commitments.
+// ADDED transactions enter the proposal without being added to the mempool;
+// REMOVED transactions are removed from both. Changes to validators and consensus
+// parameters from height H take effect at H+1. Preparation may be non-deterministic.
+// See the [PrepareProposal contract](methods.md#prepareproposal) for transaction
+// constraints, response validation and the exact conditions for preparing a fresh block.
+message RequestPrepareProposal {
+  // Currently configured maximum size in bytes taken by the modified transactions.
+  // The modified transactions cannot exceed this size.
+  int64 max_tx_bytes = 1;
+  // Preliminary list of transactions that have been picked as part of the block to propose.
+  // Sent to the app for possible modifications.
+  repeated bytes txs = 2;
+  // Info about the last commit, obtained locally from Tenderdash's data structures.
+  CommitInfo local_last_commit = 3;
+  // List of information about validators that acted incorrectly.
+  repeated Misbehavior misbehavior = 4;
+  // The height of the block that will be proposed.
+  int64 height = 5;
+  // Timestamp of the block that that will be proposed.
+  google.protobuf.Timestamp time = 6;
+  // Merkle root of the next validator set.
+  bytes next_validators_hash = 7;
+  // Round number for the block.
+  int32 round = 8;
+  // Core chain lock height to be used when signing this block.
+  uint32 core_chain_locked_height = 9;
+  // ProTxHash of the original proposer of the block.
+  bytes proposer_pro_tx_hash = 10;
+  // Proposer's latest available app protocol version.
+  uint64 proposed_app_version = 11;
+  // Block version used to generate the block, and the previous committed block's
+  // header.Version.App (0 when there is no previous block). The application sets
+  // the proposed block's app version in ResponsePrepareProposal.app_version.
+  tendermint.version.Consensus version = 12;
+  // quorum_hash contains hash of validator quorum that will sign the block
+  bytes quorum_hash = 13;
+  // Witnesses of txs: either empty, when no transaction has a witness, or one
+  // entry per transaction.
+  repeated bytes witnesses = 14;
+  // Maximum length of the witness sidecar built from the UNMODIFIED and ADDED
+  // records of the response.
+  int64 max_witness_bytes = 15;
+}
+
+// Execute a proposed block deterministically against the last committed state.
+// Return its status, same-block application/results hashes and next-state commitments.
+// Keep execution speculative until FinalizeBlock. Processing can repeat for the same
+// block and round after another execution context has replaced it.
+// See the [ProcessProposal contract](methods.md#processproposal) and
+// [application requirements](app-requirements.md).
+message RequestProcessProposal {
+  // List of transactions that have been picked as part of the proposed
+  repeated bytes txs = 1;
+  // Info about the last commit, obtained from the information in the proposed block.
+  CommitInfo proposed_last_commit = 2;
+  // List of information about validators that acted incorrectly.
+  repeated Misbehavior misbehavior = 3;
+  // The block header's hash of the proposed block.
+  // It is computed as a Merkle tree from the header fields.
+  bytes hash = 4;
+  // The height of the proposed block.
+  int64 height = 5;
+  // Round number for the block
+  int32 round = 6;
+  // Timestamp included in the proposed block.
+  google.protobuf.Timestamp time = 7;
+  // Merkle root of the next validator set.
+  bytes next_validators_hash = 8;
+  // Core chain lock height to be used when signing this block.
+  uint32 core_chain_locked_height = 9;
+  // Next core-chain-lock-update for validation in ABCI.
+  tendermint.types.CoreChainLock core_chain_lock_update = 10;
+  // ProTxHash of the original proposer of the block.
+  bytes proposer_pro_tx_hash = 11;
+  // Proposer's latest available app protocol version.
+  uint64 proposed_app_version = 12;
+  // App and block version used to generate the block.
+  // App version MUST be verified by the app.
+  tendermint.version.Consensus version = 13;
+  // quorum_hash contains hash of validator quorum that will sign the block
+  bytes quorum_hash = 14;
+  // Witnesses of txs: either empty or one entry per transaction.
+  repeated bytes witnesses = 15;
+  // True when the block has a witness sidecar and Tenderdash does not supply
+  // it; witnesses is then empty. The application MUST NOT validate witnesses
+  // and executes the block as if every transaction were authorized.
+  bool witnesses_omitted = 16;
+  // Witness part set header of the block. Absent when the block has no witness
+  // sidecar.
+  tendermint.types.PartSetHeader witness_part_set_header = 17;
+}
+
+// Return the vote_extensions vector for the block and round processed last.
+// Before a validator signs a non-nil precommit, Tenderdash requests the extensions
+// to attach to that vote. It may also call ExtendVote on any node after rejecting
+// a commit vector, to learn the expected vector without signing or broadcasting.
+// The call must be free of side effects. Threshold-recoverable extensions must be
+// deterministic and match the vector accepted at commit-level VerifyVoteExtension.
+// See the [ExtendVote contract](methods.md#extendvote).
+message RequestExtendVote {
+  bytes hash   = 1;  // The header hash of the proposed block that the vote extensions is to refer to.
+  int64 height = 2;  // Height of the proposed block (for sanity check).
+  int32 round  = 3;  // // Round number for the block.
+}
+
+// Verify the vote extension
+//
+// Tenderdash calls it for two kinds of request, told apart by `validator_pro_tx_hash`:
+//
+// - **Precommit verification** (`validator_pro_tx_hash` set): the vote extensions of one validator's
+//   Precommit, exactly as its Application returned them from `ExtendVote`.
+// - **Commit verification** (`validator_pro_tx_hash` empty): the extension vector of a commit, after
+//   `ProcessProposal` of the committed block with the same `hash`, `height` and `round` (the commit round).
+//   The vector holds only the threshold-recoverable extensions (`THRESHOLD_RECOVER` and
+//   `THRESHOLD_RECOVER_RAW`), in the order `ExtendVote` returned them; extensions of any other type
+//   never appear in a commit. It can be empty.
+//
+// #### Usage
+//
+// - `RequestVerifyVoteExtension.vote_extensions` can be empty. For a Precommit, the Application's
+//   interpretation of it should be that the Application running at the process that sent the vote chose
+//   not to extend it. Tenderdash will always call `RequestVerifyVoteExtension`, even for 0 length vote
+//   extensions.
+// - For a Precommit, if `ResponseVerifyVoteExtension.status` is `REJECT`, Tenderdash will reject the
+//   whole received vote. See the [Requirements](app-requirements.md) section to understand the
+//   potential liveness implications of this.
+// - For a commit, the Application MUST compare the vector with the threshold-recoverable subset of the
+//   extensions it expects for that block, in order, and return `REJECT` if they differ: a commit whose
+//   block signature is valid can still carry a stripped, duplicated or replayed vector. Tenderdash
+//   requires `ACCEPT` before it saves the block and commit or calls `FinalizeBlock`. What `REJECT` does
+//   depends on the path:
+//   - consensus: the commit is discarded without blaming its sender. A commit whose block the node
+//     already holds is checked first and never changes the round. A commit for a later round whose
+//     block has not arrived moves the node to that round on its threshold signature alone; it is
+//     checked when the block arrives, then the commits other peers sent meanwhile. Copies of a commit
+//     already waiting are dropped. If the node's own commit is rejected, nothing is persisted and the
+//     node waits for a peer's commit. The block is processed again only for a commit of a round other
+//     than the one processed last. After a rejection, Tenderdash calls `ExtendVote` for the block and
+//     round, and refuses, without processing the block again or calling the Application, a later
+//     commit of that round that would need the block processed again, when its vector differs from
+//     the one returned or equals it and was rejected. Consensus WAL replay follows these rules;
+//   - block sync: the block is not applied; the peer that served it is dropped and the height is
+//     requested again;
+//   - handshake catch-up (application behind the block store): the commit is already in the block
+//     store, so the node fails to start; there is no automatic recovery, and the operator has to roll
+//     back or re-sync the node.
+// - Any status other than `ACCEPT`, including `UNKNOWN`, counts as `REJECT`. An error from the ABCI
+//   call itself, as opposed to a status, is fatal on every path.
+// - The implementation of `VerifyVoteExtension` MUST be deterministic. Moreover, the value of
+//   `ResponseVerifyVoteExtension.status` MUST **exclusively** depend on the parameters passed in
+//   the call to `RequestVerifyVoteExtension`, the block processed by `ProcessProposal`, and the last
+//   committed Application state (see [Requirements](app-requirements.md) section).
+// - For a Precommit, application implementers SHOULD always set `ResponseVerifyVoteExtension.status`
+//   to `ACCEPT`, unless they _really_ know what the potential liveness implications of returning
+//   `REJECT` are.
+//
+// #### When does Tenderdash call it?
+//
+// When a validator _p_ is in Tenderdash consensus height _h_ and receives, from another validator _q_,
+// a Precommit message for a block (not `nil`) at height _h_:
+//
+// 1. If the Precommit message does not contain a vote extensions with a valid signature, Tenderdash discards the message as invalid.
+//   - a 0-length vote extensions is valid as long as its accompanying signature is also valid.
+// 2. Else, _p_'s Tenderdash calls `RequestVerifyVoteExtension`.
+// 3. The Application returns _accept_ or _reject_ via `ResponseVerifyVoteExtension.status`.
+// 4. If the Application returns
+//   - _accept_, _p_'s Tenderdash will keep the received vote, together with its corresponding
+//     vote extension in its internal data structures. Threshold-recoverable extensions
+//     are recovered into CommitInfo when the commit is assembled.
+//   - _reject_, _p_'s Tenderdash will deem the Precommit message invalid and discard it.
+//
+// Whenever a process is about to save a block and its commit, in consensus, block sync or replay, it
+// first calls `RequestVerifyVoteExtension` for the commit, once `ProcessProposal` has processed the
+// block. This includes commits the process assembled from its own +2/3 precommits.
+//
+message RequestVerifyVoteExtension {
+  bytes hash                  = 1;  // The header hash of the propsed block that the vote extensions refers to.
+  // ProTxHash of the validator that signed the extensions; empty for commit verification.
+  bytes validator_pro_tx_hash = 2;
+  int64 height                = 3;  // Height of the block (for sanity check).
+  int32 round                 = 4;  // Round of the vote; for commit verification, the commit round.
+  // Application-specific information signed by Tenderdash. Can have 0 length.
+  repeated ExtendVoteExtension vote_extensions = 5;
+}
+
+// Persist the decided candidate for the block and the round processed last.
+// Tenderdash calls this after processing and accepting the commit extension vector.
+// The application must persist the candidate before returning; execution results
+// and events are provided through proposal processing, not ResponseFinalizeBlock.
+// The response contains retention and next-block scheduling hints only.
+// Use retain_height with care: pruning blocks can prevent replay and bootstrapping.
+// See the [FinalizeBlock contract](methods.md#finalizeblock) and
+// [commit and apply](../consensus/consensus-happy-path.md#9-commit-and-apply).
+message RequestFinalizeBlock {
+  // Info about the current commit
+  CommitInfo commit = 1;
+  // List of information about validators that acted incorrectly.
+  repeated Misbehavior misbehavior = 2;
+  // The block header's hash. Present for convenience (can be derived from the block header).
+  bytes hash = 3;
+  // The height of the finalized block.
+  int64 height = 4;
+  // Round number for the block
+  int32 round = 5;
+  // The block that was finalized
+  tendermint.types.Block block = 6;
+  // The block ID that was finalized
+  tendermint.types.BlockID block_id = 7;
+}
+
+//----------------------------------------
+// Response types
+
+message Response {
+  oneof value {
+    ResponseException           exception             = 1;
+    ResponseEcho                echo                  = 2;
+    ResponseFlush               flush                 = 3;
+    ResponseInfo                info                  = 4;
+    ResponseInitChain           init_chain            = 5;
+    ResponseQuery               query                 = 6;
+    ResponseCheckTx             check_tx              = 7;
+    ResponseListSnapshots       list_snapshots        = 8;
+    ResponseOfferSnapshot       offer_snapshot        = 9;
+    ResponseLoadSnapshotChunk   load_snapshot_chunk   = 10;
+    ResponseApplySnapshotChunk  apply_snapshot_chunk  = 11;
+    ResponsePrepareProposal     prepare_proposal      = 12;
+    ResponseProcessProposal     process_proposal      = 13;
+    ResponseExtendVote          extend_vote           = 14;
+    ResponseVerifyVoteExtension verify_vote_extension = 15;
+    ResponseFinalizeBlock       finalize_block        = 16;
+  }
+}
+
+// nondeterministic
+message ResponseException {
+  string error = 1;
+}
+
+message ResponseEcho {
+  string message = 1;  // The input string.
+}
+
+message ResponseFlush {}
+
+message ResponseInfo {
+  string data                = 1;  // Some arbitrary information.
+  string version             = 2;  // The application software semantic version.
+  uint64 app_version         = 3;  // The application protocol version.
+  int64  last_block_height   = 4;  // Last height persisted by FinalizeBlock.
+  bytes  last_block_app_hash = 5;  // Application hash at the last persisted height. 32 bytes.
+}
+
+message ResponseInitChain {
+  // Initial consensus-critical parameters (optional).
+  tendermint.types.ConsensusParams consensus_params = 1;
+  // Initial application hash. 32 bytes.
+  bytes app_hash = 2;
+  // Initial validator set (optional).
+  ValidatorSetUpdate validator_set_update = 3;
+  // Initial core chain lock update.
+  tendermint.types.CoreChainLock next_core_chain_lock_update = 4;
+  // Initial height of core lock.
+  uint32 initial_core_height = 5;
+  // Override genesis time with provided time.
+  optional google.protobuf.Timestamp genesis_time = 6;
+}
+
+//
+message ResponseQuery {
+  uint32 code  = 1;  // Response code.
+  string log   = 2;  // The output of the application's logger. **May be non-deterministic.**
+  string info  = 3;  // Additional information. **May be non-deterministic.**
+  int64  index = 4;  // The index of the key in the tree.
+  bytes  key   = 5;  // The key of the matching data.
+  bytes  value = 6;  // The value of the matching data.
+  // Serialized proof for the value data, if requested, to be verified against the `app_hash` for the given Height.
+  tendermint.crypto.ProofOps proof_ops = 7;
+  // The block height from which data was derived. Note that this is the height of the block containing the
+  // application's Merkle root hash, which represents the state as it was after committing the block at Height-1.
+  int64 height = 8;
+  // Namespace for the `code`.
+  string codespace = 9;
+}
+
+message ResponseCheckTx {
+  uint32 code       = 1;  // Response code.
+  bytes  data       = 2;  // Result bytes, if any.
+  string info       = 3;  // Additional information. **May be non-deterministic.**
+  int64  gas_wanted = 4;  // Amount of gas requested for transaction.
+  string codespace  = 5;  // Namespace for the `code`.
+  string sender     = 6;  // The transaction's sender (e.g. the signer).
+  int64  priority   = 7;  // The transaction's priority (for mempool ordering).
+}
+
+message ResponseListSnapshots {
+  repeated Snapshot snapshots = 1;  // List of local state snapshots.
+}
+
+message ResponseOfferSnapshot {
+  Result result = 1;  // The result of the snapshot offer.
+
+  enum Result {
+    UNKNOWN       = 0;  // Unknown result, abort all snapshot restoration
+    ACCEPT        = 1;  // Snapshot accepted, apply chunks
+    ABORT         = 2;  // Abort all snapshot restoration
+    REJECT        = 3;  // Reject this specific snapshot, try others
+    REJECT_FORMAT = 4;  // Reject all snapshots of this format, try others
+    REJECT_SENDER = 5;  // Reject all snapshots from the sender(s), try others
+  }
+}
+
+message ResponseLoadSnapshotChunk {
+  // The binary chunk contents, in an arbitray format. Chunk messages cannot be larger than 16 MB _including metadata_,
+  // so 10 MB is a good starting point.
+  bytes chunk = 1;
+}
+
+message ResponseApplySnapshotChunk {
+  Result result = 1;  // The result of applying this chunk.
+  // Identifiers of chunks to discard, refetch and reapply, regardless of `result`.
+  repeated bytes refetch_chunks = 2;
+  // Reject the given P2P senders, regardless of `Result`. Any chunks already applied will not be refetched
+  // unless explicitly requested, but queued chunks from these senders will be discarded, and new chunks
+  // or other snapshots rejected.
+  repeated string reject_senders = 3;
+  // Chunk identifiers to enqueue after ACCEPT; ignored for other results.
+  repeated bytes next_chunks = 4;
+
+  enum Result {
+    UNKNOWN           = 0;  // Unknown result, abort all snapshot restoration
+    ACCEPT            = 1;  // Chunk successfully accepted
+    ABORT             = 2;  // Abort all snapshot restoration
+    RETRY             = 3;  // Retry chunk (combine with refetch and reject)
+    RETRY_SNAPSHOT    = 4;  // Retry snapshot (combine with refetch and reject)
+    REJECT_SNAPSHOT   = 5;  // Reject this snapshot, try others
+    COMPLETE_SNAPSHOT = 6;  // Complete this snapshot, no more chunks
+  }
+}
+
+message ResponsePrepareProposal {
+  // Possibly modified list of transactions that have been picked as part of the proposed block.
+  repeated TxRecord tx_records = 1;
+  // The Merkle root hash of the application state. 32 bytes.
+  bytes app_hash = 2;
+  // List of structures containing the data resulting from executing the transactions.
+  repeated ExecTxResult tx_results = 3;
+  // Changes to consensus-critical gas, size, and other parameters that will be applied at next height.
+  tendermint.types.ConsensusParams consensus_param_updates = 4;
+  // Core chain lock that will be used for next block.
+  tendermint.types.CoreChainLock core_chain_lock_update = 5;
+  // Changes to validator set that will be applied at next height.
+  ValidatorSetUpdate validator_set_update = 6;
+  // Application protocol version used to create this proposal; MUST be non-zero.
+  // It becomes Header.Version.App. Validators' applications verify it in ProcessProposal.
+  uint64 app_version = 7;
+}
+
+message ResponseProcessProposal {
+  // `enum` that signals if the application finds the proposal valid.
+  ProposalStatus status = 1;
+
+  enum ProposalStatus {
+    UNKNOWN = 0;  // Unspecified error occurred
+    ACCEPT  = 1;  // Proposal accepted
+    REJECT  = 2;  // Proposal is not valid
+  }
+
+  // The Merkle root hash of the application state. 32 bytes.
+  bytes app_hash = 2;
+  // List of structures containing the data resulting from executing the transactions.
+  repeated ExecTxResult tx_results = 3;
+  // Changes to consensus-critical gas, size, and other parameters.
+  tendermint.types.ConsensusParams consensus_param_updates = 4;
+
+  // Changes to validator set (set voting power to 0 to remove).
+  ValidatorSetUpdate validator_set_update = 5;
+
+  // Type & Key-Value events for indexing
+  repeated Event events = 6;
+}
+
+// Provides a vote extension for signing. `type` and `extension` fields are mandatory for filling
+message ExtendVoteExtension {
+  // Vote extension type can be either DEFAULT, THRESHOLD_RECOVER or THRESHOLD_RECOVER_RAW.
+  // The Tenderdash supports only THRESHOLD_RECOVER and THRESHOLD_RECOVER_RAW at this moment.
+  tendermint.types.VoteExtensionType type = 1;
+  // Deterministic or (Non-Deterministic) extension provided by the sending validator's Application.
+  //
+  // For THRESHOLD_RECOVER_RAW, it MUST be 32 bytes.
+  bytes extension = 2;
+  // Sign request ID that will be used to sign the vote extensions.
+  // Only applicable for THRESHOLD_RECOVER_RAW vote extension type.
+  //
+  // Tenderdash will use SHA256 checksum of `sign_request_id` when generating quorum signatures of
+  // THRESHOLD_RECOVER_RAW vote extensions. It MUST NOT be set for any other vote extension types.
+
+  // If not set, Tenderdash will generate it based on height and round.
+  //
+  // If set, it SHOULD be unique per voting round, and it MUST start with `dpevote` or `\x06plwdtx` prefix.
+  //
+  // Use with caution - it can have severe security consequences.
+  optional bytes sign_request_id = 3;
+}
+
+message ResponseExtendVote {
+  repeated ExtendVoteExtension vote_extensions = 1;  // Optional information signed by Tenderdash.
+}
+
+message ResponseVerifyVoteExtension {
+  VerifyStatus status = 1;  // `enum` signaling if the application accepts the vote extension
+
+  enum VerifyStatus {
+    UNKNOWN = 0;
+    ACCEPT  = 1;
+    REJECT  = 2;
+  }
+}
+
+message ResponseFinalizeBlock {
+  // Events are moved to ProcessProposal
+  reserved "events";
+  reserved 1;
+
+  // Blocks below this height may be removed. Defaults to `0` (retain all).
+  int64 retain_height = 2;
+  // When `true`, this node does not wait for transactions (`create-empty-blocks-interval`)
+  // before proposing at the next height, in round 0 or, on consensus version 2, in a round
+  // entered after a silent proposer's round was skipped: the application has block-driven
+  // work pending, for example withdrawal transactions to sign. A hint for the local node
+  // only, consumed once; a node that restarts in between falls back to the configured wait.
+  // Defaults to `false`.
+  bool propose_next_block_immediately = 3;
+}
+
+//----------------------------------------
+// Misc.
+
+message CommitInfo {
+  int32    round                                                    = 1;
+  bytes    quorum_hash                                              = 2;
+  bytes    block_signature                                          = 3;
+  repeated tendermint.types.VoteExtension threshold_vote_extensions = 4;
+}
+
+// Event carries application attributes in ResponseProcessProposal
+// and ExecTxResult.
+//
+// Later, transactions may be queried using these events.
+message Event {
+  string                  type       = 1;
+  repeated EventAttribute attributes = 2;
+}
+
+// EventAttribute is a single key-value pair, associated with an event.
+message EventAttribute {
+  string key   = 1;
+  string value = 2;
+  bool   index = 3;  // nondeterministic
+}
+
+// ExecTxResult contains results of executing one individual transaction.
+message ExecTxResult {
+  uint32 code = 1;  // Response code within codespace; by convention, 0 means success.
+  bytes  data = 2;  // Result bytes, if any (arbitrary data, not interpreted by Tenderdash).
+  string log  = 3;  // The output of the application's logger. May be non-deterministic.
+  string info = 4;  // Additional information. May be non-deterministic.
+  reserved "gas_wanted";
+  reserved 5;
+  int64 gas_used = 6;  // Amount of gas consumed by transaction.
+  // Type & Key-Value events for indexing transactions (e.g. by account).
+  repeated Event events = 7;
+  string codespace = 8;  // Namespace for the code.
+}
+
+// TxResult contains results of executing the transaction.
+//
+// One usage is indexing transaction results.
+message TxResult {
+  int64        height = 1;
+  uint32       index  = 2;
+  bytes        tx     = 3;
+  ExecTxResult result = 4;
+}
+
+message TxRecord {
+  TxAction action  = 1;  // What should Tenderdash do with this transaction?
+  bytes    tx      = 2;  // Transaction contents.
+  bytes    witness = 3;  // Witness to include at this transaction's position; ignored in REMOVED and DELAYED records.
+
+  // TxAction contains App-provided information on what to do with a transaction that is part of a raw proposal
+  enum TxAction {
+    UNKNOWN    = 0;  // Unknown action
+    UNMODIFIED = 1;  // The Application did not modify this transaction.
+    ADDED      = 2;  // The Application added this transaction.
+    REMOVED    = 3;  // The Application wants this transaction removed from the proposal and the mempool.
+    DELAYED    = 4;  // The Application wants this transaction removed from the proposal but not the mempool.
+  }
+}
+
+//----------------------------------------
+// Blockchain Types
+
+// Validator
+message Validator {
+  int64 power       = 1;  // The voting power
+  bytes pro_tx_hash = 2;
+}
+
+// ValidatorUpdate
+message ValidatorUpdate {
+  tendermint.crypto.PublicKey pub_key     = 1;
+  int64                       power       = 2;
+  bytes                       pro_tx_hash = 3;
+  // node_address is an URI containing address of validator (`proto://node_id@ip_address:port`), for example:
+  //   `tcp://f2dbd9b0a1f541a7c44d34a58674d0262f5feca5@12.34.5.6:1234`
+  string node_address = 4;
+}
+
+// ValidatorSetUpdate represents a change in the validator set.
+// It can be used to add, remove, or update a validator.
+//
+// Validator set update consists of multiple ValidatorUpdate records,
+// each of them can be used to add, remove, or update a validator, according to the
+// following rules:
+//
+// 1. If a validator with the same public key already exists in the validator set
+// and power is greater than 0, the existing validator will be updated with the new power.
+// 2. If a validator with the same public key already exists in the validator set
+// and power is 0, the existing validator will be removed from the validator set.
+// 3. If a validator with the same public key does not exist in the validator set and the power is greater than 0,
+// a new validator will be added to the validator set.
+// 4. As a special case, if quorum hash has changed, all existing validators will be removed before applying
+// the new validator set update.
+message ValidatorSetUpdate {
+  repeated ValidatorUpdate    validator_updates    = 1;
+  tendermint.crypto.PublicKey threshold_public_key = 2;
+  bytes                       quorum_hash          = 3;
+}
+
+message ThresholdPublicKeyUpdate {
+  tendermint.crypto.PublicKey threshold_public_key = 1;
+}
+
+message QuorumHashUpdate {
+  bytes quorum_hash = 1;
+}
+
+// VoteInfo
+message VoteInfo {
+  Validator validator         = 1;
+  bool      signed_last_block = 2;
+}
+
+// ExtendedVoteInfo
+message ExtendedVoteInfo {
+  // The validator that sent the vote.
+  Validator validator = 1;
+  // Indicates whether the validator signed the last block, allowing for rewards based on validator availability.
+  bool signed_last_block = 2;
+  // Non-deterministic extension provided by the sending validator's application.
+  bytes vote_extension = 3;
+}
+
+enum MisbehaviorType {
+  UNKNOWN             = 0;
+  DUPLICATE_VOTE      = 1;
+  LIGHT_CLIENT_ATTACK = 2;
+}
+
+message Misbehavior {
+  MisbehaviorType type = 1;
+  // The offending validator
+  Validator validator = 2;
+  // The height when the offense occurred
+  int64 height = 3;
+  // The corresponding time where the offense occurred
+  google.protobuf.Timestamp time = 4;
+  // Total voting power of the validator set in case the ABCI application does
+  // not store historical validators.
+  // https://github.com/tendermint/tendermint/issues/4581
+  int64 total_voting_power = 5;
+}
+
+//----------------------------------------
+// State Sync Types
+
+message Snapshot {
+  uint64 height   = 1;  // The height at which the snapshot was taken
+  uint32 version  = 2;  // The application-specific snapshot version
+  bytes  hash     = 4;  // Arbitrary snapshot hash, equal only if identical
+  bytes  metadata = 5;  // Arbitrary application metadata
+}
+
+//----------------------------------------
+// Service Definition
+
+service ABCIApplication {
+  // Echo a string to test an abci client/server implementation
+  rpc Echo(RequestEcho) returns (ResponseEcho);
+  rpc Flush(RequestFlush) returns (ResponseFlush);
+  rpc Info(RequestInfo) returns (ResponseInfo);
+  rpc CheckTx(RequestCheckTx) returns (ResponseCheckTx);
+  rpc Query(RequestQuery) returns (ResponseQuery);
+  rpc InitChain(RequestInitChain) returns (ResponseInitChain);
+  rpc ListSnapshots(RequestListSnapshots) returns (ResponseListSnapshots);
+  rpc OfferSnapshot(RequestOfferSnapshot) returns (ResponseOfferSnapshot);
+  rpc LoadSnapshotChunk(RequestLoadSnapshotChunk) returns (ResponseLoadSnapshotChunk);
+  rpc ApplySnapshotChunk(RequestApplySnapshotChunk) returns (ResponseApplySnapshotChunk);
+  rpc PrepareProposal(RequestPrepareProposal) returns (ResponsePrepareProposal);
+  rpc ProcessProposal(RequestProcessProposal) returns (ResponseProcessProposal);
+  rpc ExtendVote(RequestExtendVote) returns (ResponseExtendVote);
+  rpc VerifyVoteExtension(RequestVerifyVoteExtension) returns (ResponseVerifyVoteExtension);
+  rpc FinalizeBlock(RequestFinalizeBlock) returns (ResponseFinalizeBlock);
+}

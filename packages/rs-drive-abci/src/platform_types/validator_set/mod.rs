@@ -6,8 +6,11 @@ pub use dpp::core_types::validator_set::*;
 /// v0
 pub mod v0;
 
-pub(crate) trait ValidatorSetExt {
+/// The validators as an engine is told of them.
+pub trait ValidatorSetExt {
+    /// The update that makes this set the validators.
     fn to_update(&self) -> ValidatorSetUpdate;
+    /// The update that makes this set the validators, without a copy.
     #[allow(unused)]
     fn to_update_owned(self) -> ValidatorSetUpdate;
 }

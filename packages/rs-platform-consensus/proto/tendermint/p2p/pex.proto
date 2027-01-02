@@ -1,0 +1,14 @@
+syntax = "proto3";
+package tendermint.p2p;
+
+
+
+message PexAddress {
+  string url = 1;
+}
+
+message PexRequest {}
+
+message PexResponse {
+  repeated PexAddress addresses = 1;
+}
