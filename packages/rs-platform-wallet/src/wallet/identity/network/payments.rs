@@ -1584,14 +1584,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             amount_duffs,
             memo,
         );
-        self.record_sent_payment(
-            self.core.ledger(),
-            from_identity_id,
-            tx.txid(),
-            entry.clone(),
-            &broadcast,
-        )
-        .await;
+        let entry = self
+            .record_sent_payment(
+                self.core.ledger(),
+                from_identity_id,
+                tx.txid(),
+                entry,
+                &broadcast,
+            )
+            .await;
         let txid = broadcast?;
 
         tracing::info!(

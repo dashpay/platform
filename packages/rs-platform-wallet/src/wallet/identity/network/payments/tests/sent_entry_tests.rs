@@ -22,6 +22,8 @@ struct RecordingInWallet {
     wallets: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     /// What a sync had made of the payment by then.
     from_history: Option<(WalletId, Identifier, PaymentEntry)>,
+    /// How the chain has another transaction that took the coin by then, if it does.
+    lost_to_rival: Option<TransactionContext>,
     accepts: bool,
 }
 
@@ -44,6 +46,11 @@ impl TransactionBroadcaster for RecordingInWallet {
                 .dashpay_payments_mut()
                 .insert(txid.to_string(), entry);
         }
+        if let Some(seen) = self.lost_to_rival.clone() {
+            wallets
+                .check_transaction_in_all_wallets(&rival_of(transaction), seen, true, true)
+                .await;
+        }
         if self.accepts {
             return Ok(txid);
         }
@@ -58,6 +65,7 @@ impl FundedSender {
         RecordingInWallet {
             wallets: Arc::clone(&self.wallet.identity().core.wallet_manager),
             from_history: None,
+            lost_to_rival: None,
             accepts,
         }
     }
@@ -67,7 +75,7 @@ impl FundedSender {
         &self,
         broadcaster: impl TransactionBroadcaster,
         way: Way,
-    ) -> WalletResult<dashcore::Txid> {
+    ) -> WalletResult<(dashcore::Txid, PaymentEntry)> {
         let sending = with_identity_broadcaster(self.wallet.identity(), broadcaster);
         let dashpay = sending.dashpay();
         let memo = Some("rent".to_string());
@@ -95,7 +103,7 @@ impl FundedSender {
                 dashpay.send_prepared_payment(prepared).await
             }
         };
-        sent.map(|(txid, ..)| txid)
+        sent.map(|(txid, entry, _)| (txid, entry))
     }
 
     /// Pay with no answer from the network, and return the transaction the wallet recorded.
@@ -264,7 +272,8 @@ async fn should_add_the_memo_to_an_entry_a_sync_made_and_keep_its_status() {
 
                 let answer = sender.pay(network, way).await;
 
-                assert_eq!(answer.is_ok(), accepts);
+                let returned = answer.ok().map(|(_, entry)| entry);
+                assert_eq!(returned, accepts.then(|| sender.sent_entry(status)));
                 let entries = sender.entries().await;
                 assert_eq!(
                     entries.values().collect::<Vec<_>>(),
@@ -273,6 +282,43 @@ async fn should_add_the_memo_to_an_entry_a_sync_made_and_keep_its_status() {
                 );
                 assert_eq!(entries, sender.stored_entries());
             }
+        }
+    }
+}
+
+/// The wallet drops a payment that lost, but the entry a sync made of it stays.
+#[tokio::test]
+async fn should_add_the_memo_to_the_entry_of_a_payment_that_lost_meanwhile() {
+    let block = BlockInfo::new(200, BlockHash::all_zeros(), 1_700_000_000);
+    let in_block = TransactionContext::InChainLockedBlock(block);
+    let locked = TransactionContext::InstantSend(dashcore::InstantLock::default());
+    for way in WAYS {
+        for (seen, known_lost) in [(in_block.clone(), false), (locked.clone(), true)] {
+            let sender = FundedSender::new(COIN).await;
+            let mut network = sender.recording(false);
+            let rebuilt = PaymentEntry {
+                memo: None,
+                ..sender.sent_entry(PaymentStatus::Failed)
+            };
+            network.from_history = Some((sender.wallet_id, sender.owner_id, rebuilt));
+            network.lost_to_rival = Some(seen);
+
+            let answer = sender.pay(network, way).await;
+
+            match answer {
+                Err(PlatformWalletError::TransactionSuperseded { .. }) => assert!(known_lost),
+                Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)) => {
+                    assert!(!known_lost)
+                }
+                other => panic!("{other:?}"),
+            }
+            let entries = sender.entries().await;
+            assert_eq!(
+                entries.values().collect::<Vec<_>>(),
+                [&sender.sent_entry(PaymentStatus::Failed)],
+                "{way:?}, known lost: {known_lost}"
+            );
+            assert_eq!(entries, sender.stored_entries());
         }
     }
 }
@@ -376,7 +422,7 @@ async fn should_replace_a_received_entry_under_the_same_transaction() {
     let received = PaymentEntry::new_received(sender.contact_id, 1, None);
     network.from_history = Some((sender.wallet_id, sender.owner_id, received));
 
-    let txid = sender.pay(network, Way::OneStep).await.unwrap();
+    let (txid, _) = sender.pay(network, Way::OneStep).await.unwrap();
 
     let entry = sender.only_entry(txid).await;
     assert_eq!(entry.direction, PaymentDirection::Sent);

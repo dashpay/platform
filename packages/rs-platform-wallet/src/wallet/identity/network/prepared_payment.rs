@@ -304,14 +304,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         )
         .await;
         let entry = PaymentEntry::new_sent(to_contact_id, amount_duffs, memo);
-        self.record_sent_payment(
-            ledger,
-            &from_identity_id,
-            signed.transaction().txid(),
-            entry.clone(),
-            &broadcast,
-        )
-        .await;
+        let entry = self
+            .record_sent_payment(
+                ledger,
+                &from_identity_id,
+                signed.transaction().txid(),
+                entry,
+                &broadcast,
+            )
+            .await;
         let txid = broadcast?;
 
         tracing::info!(
