@@ -198,7 +198,7 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                                     refreshIdentityRow(
                                         identity = row,
                                         fetchNetworkRaw = activeSdk.network.ffiValue,
-                                        dao = container.database.identityDao(),
+                                        database = container.database,
                                         refreshInWallet = if (wallet != null && updates != null) {
                                             { updates.refreshIdentity(wallet.handle, idBytes) }
                                         } else {

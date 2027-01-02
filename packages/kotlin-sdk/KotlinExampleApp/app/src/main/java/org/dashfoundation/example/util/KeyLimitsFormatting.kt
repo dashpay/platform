@@ -7,9 +7,10 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
+import org.dashfoundation.dashsdk.identity.ContractBounds
 
 /**
- * Renders a key's protocol 14 limits for the key screens, and turns what a person types or
+ * Renders a key's protocol 14 limits and contract bounds for the key screens, and turns what a person types or
  * picks into protocol units: port of `SwiftExampleApp/Utils/KeyLimitsFormatting.swift`.
  *
  * Display and input parsing only. Whether a key can be raised, whether an amount or an
@@ -256,6 +257,20 @@ object KeyLimitsFormatting {
         }
         val amount = "$count $unit${if (count == 1L) "" else "s"}"
         return if (deltaMillis > 0) "in $amount" else "$amount ago"
+    }
+
+    /** What a key is bound to: the contract, its document type, or the contract group. */
+    fun bounds(bounds: ContractBounds): String = when (bounds) {
+        is ContractBounds.SingleContract -> "Contract ${shortId(bounds.contractId)}"
+        is ContractBounds.SingleContractDocumentType ->
+            "Contract ${shortId(bounds.contractId)}, type ${bounds.documentTypeName}"
+        is ContractBounds.ContractGroup -> "Contract group ${shortId(bounds.contractGroupId)}"
+    }
+
+    /** The first and last six characters of [id] in base58. */
+    private fun shortId(id: ByteArray): String {
+        val base58 = Base58.encode(id)
+        return if (base58.length > 13) "${base58.take(6)}…${base58.takeLast(6)}" else base58
     }
 
     private const val MINUTE = 60L

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -48,6 +49,9 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.dao.IdentityDao
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
+import org.dashfoundation.dashsdk.persistence.fetchedIdentityPublicKeys
+import org.dashfoundation.dashsdk.persistence.mergeFetchedPublicKeys
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.VotingKeyAssignment
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyAddress
@@ -81,6 +85,8 @@ import org.dashfoundation.example.util.toHex
  * type, `isLocal` and `lastUpdated` change, in one targeted update of the current row, so a
  * wallet link, key identifiers and DPNS names survive a reload, as do writes made while the
  * fetch was in flight. A row stored for another network is not touched: the load is refused.
+ * The fetched public keys are stored with the row of an identity no wallet holds
+ * ([mergeFetchedPublicKeys]); an answer whose keys cannot all be read stores nothing.
  * The type picker starts from the stored row's type once the typed id names one, and a type
  * the user did not pick never overwrites the stored one.
  *
@@ -93,8 +99,8 @@ import org.dashfoundation.example.util.toHex
  * the row already names writes the entry again from the entered bytes, which repairs an
  * unreadable one. A different key already stored for the identity is kept until the user
  * confirms replacing it, and the replacement happens only while the row still names the key
- * the question showed. Owner and payout keys and identity private keys are not imported:
- * nothing in this app signs with them.
+ * the question showed. Owner and payout keys are not imported: nothing in this app signs with
+ * them. An identity private key is added on the key's own screen ([AddPrivateKeySection]).
  *
  * A masternode or evonode is loaded through Rust's rule (`Voting.loadMasternodeForVoting`,
  * #6099): its owner identity, or, for a masternode without one (a shared masternode), its voter
@@ -386,6 +392,9 @@ fun LoadIdentityScreen(navController: NavHostController) {
                             return@launch
                         }
                         val balance = fetchedIdentityLong(json, "balance")
+                        // Read before anything is written: keys that cannot all be read stop
+                        // the load with the reason.
+                        val publicKeys = fetchedIdentityPublicKeys(json, rowId)
 
                         val entries = StoredVotingKeyEntries(keys, container.database)
                         // The voting key was checked against Platform with the load; Rust
@@ -420,12 +429,13 @@ fun LoadIdentityScreen(navController: NavHostController) {
                         }
 
                         val result = saveLoadedIdentity(
-                            dao = container.database.identityDao(),
+                            database = container.database,
                             entries = entries,
                             identityId = rowId,
                             networkRaw = activeNetwork.ffiValue,
                             balance = balance,
                             revision = fetchedIdentityLong(json, "revision"),
+                            publicKeys = publicKeys,
                             alias = trimmedAlias,
                             pickedType = type,
                             typePicked = typePicked,
@@ -462,7 +472,8 @@ fun LoadIdentityScreen(navController: NavHostController) {
             }
 
             Text(
-                "Loaded identities are read-only: no identity keys are imported. For a " +
+                "Loading stores the identity and its public keys, no identity private keys: " +
+                    "add one on the key's own screen, under Keys. For a " +
                     "masternode or evonode, the voting private key you enter is stored on " +
                     "this device so the identity can cast masternode votes; owner and payout " +
                     "keys are not imported.",
@@ -1026,6 +1037,8 @@ private fun withVotingKeyNote(result: LoadSaveResult, lead: String, note: String
  *
  * The row is inserted when absent; otherwise only the fields a load owns change on the
  * current row, which must be on [networkRaw]; neither touches the voting key association.
+ * [publicKeys], the fetched keys, are merged into the stored ones in the same transaction
+ * ([mergeFetchedPublicKeys]), unless a wallet holds the identity: its persister writes them.
  * A voting key is then stored and recorded by [MasternodeVotingKeyStore.assignToIdentity]
  * against the identifier the row names now, so a write made meanwhile is never overwritten:
  * the load reports the change instead. After a successful save, any other voting entry of
@@ -1044,11 +1057,12 @@ private fun withVotingKeyNote(result: LoadSaveResult, lead: String, note: String
  * saying what happens next.
  */
 internal suspend fun saveLoadedIdentity(
-    dao: IdentityDao,
+    database: DashDatabase,
     entries: VotingKeyEntries,
     identityId: ByteArray,
     networkRaw: Int,
     balance: Long,
+    publicKeys: List<PublicKeyEntity>,
     alias: String?,
     pickedType: LoadIdentityType,
     typePicked: Boolean,
@@ -1060,12 +1074,18 @@ internal suspend fun saveLoadedIdentity(
     nowMillis: Long = System.currentTimeMillis(),
     revision: Long = 0,
 ): LoadSaveResult {
-    saveLoadedFields(
-        dao, identityId, networkRaw, balance, alias, pickedType, typePicked, masternodeProTxHash,
-        masternodeRole, newRowType, nowMillis,
-    )
-        ?.let { return it }
-    dao.raiseRevision(identityId, networkRaw, revision, nowMillis)
+    val dao = database.identityDao()
+    database.withTransaction {
+        val failure = saveLoadedFields(
+            dao, identityId, networkRaw, balance, alias, pickedType, typePicked, masternodeProTxHash,
+            masternodeRole, newRowType, nowMillis,
+        )
+        if (failure == null) {
+            dao.raiseRevision(identityId, networkRaw, revision, nowMillis)
+            database.mergeFetchedPublicKeys(identityId, networkRaw, publicKeys)
+        }
+        failure
+    }?.let { return it }
     if (votingKey == null) {
         return savedAfterCleanup(entries, identityId, STALE_VOTING_KEY_NOT_REMOVED_MESSAGE)
     }
