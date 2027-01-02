@@ -1553,6 +1553,12 @@ pub enum PlatformWalletFFIResultCode {
     /// meanwhile. An earlier lock the check finds used refuses the call once
     /// with [`Self::ErrorAssetLockAlreadyConsumed`] (24) instead.
     ///
+    /// Below protocol version 16 no check can find out whether a lock was used.
+    /// There a lock that pays someone else's address or identity refuses a new
+    /// payment until it is resumed, and no longer once a resume returned 24.
+    /// That is not stored: after the wallet is loaded again the lock refuses
+    /// until its next resume.
+    ///
     /// Returned by `platform_wallet_register_identity_with_funding_signer`,
     /// `platform_wallet_top_up_identity_with_funding_signer`,
     /// `platform_wallet_top_up_external_identity_with_funding_signer` and the

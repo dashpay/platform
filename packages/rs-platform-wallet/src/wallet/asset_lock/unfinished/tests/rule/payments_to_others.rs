@@ -157,8 +157,8 @@ async fn should_refuse_a_payment_to_someone_else_once_when_its_lock_is_proved_us
     }
 }
 
-/// On such a network nothing says whether the lock was used. One sent from this device takes the
-/// recovered status when its use is not known, and it still records who it pays.
+/// On such a network nothing says whether the lock was used. A recovered one was buried by a
+/// ChainLock before its proof was stored: it was never submitted, and its resume pays.
 #[tokio::test]
 async fn should_count_a_payment_to_someone_else_on_a_network_that_does_not_serve_the_read() {
     let recipients = paying(&[PAYEE], 1_000_000, CHANGE);
@@ -175,6 +175,46 @@ async fn should_count_a_payment_to_someone_else_on_a_network_that_does_not_serve
             .assert_refused_beside(repeated(&recipients), &[out_point()])
             .await;
     }
+}
+
+/// No later resume says more than the first, which told the user that the payment may have gone
+/// through. Without this they could never pay the address again there.
+#[tokio::test]
+async fn should_not_count_a_payment_reported_used_on_a_network_that_does_not_serve_the_read() {
+    let recipients = paying(&[PAYEE], 1_000_000, CHANGE);
+    let payment = repeated(&recipients);
+    let mut tracking = unfinished_payment(test_sdks::sdk_pinned_at(15), ChainLocked).await;
+    tracking
+        .assert_refused_beside(payment, &[out_point()])
+        .await;
+
+    tracking.report_used().await;
+
+    tracking.assert_passes(payment).await;
+    let another = other_out_point(0x90);
+    tracking.also_track(another, None).await;
+    tracking.assert_refused_beside(payment, &[another]).await;
+
+    // Nothing stored tells it from a lock that was never submitted.
+    tracking.load_again().await;
+    tracking
+        .assert_refused_beside(payment, &[out_point()])
+        .await;
+    tracking.report_used().await;
+    tracking.assert_passes(payment).await;
+}
+
+/// The network can prove the report right or wrong, so a read that fails decides nothing.
+#[tokio::test]
+async fn should_count_a_payment_reported_used_while_its_state_cannot_be_read() {
+    let recipients = paying(&[PAYEE], 1_000_000, CHANGE);
+    let tracking = unfinished_payment(mock_sdk(), ChainLocked).await;
+
+    tracking.report_used().await;
+
+    tracking
+        .assert_refused_beside(repeated(&recipients), &[out_point()])
+        .await;
 }
 
 #[tokio::test]

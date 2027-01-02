@@ -39,6 +39,10 @@ The contracts are on the types they bind. These rules span more than one type:
   wallet knows only from the chain, as after a restore, refuses nothing. The
   stored row of a bound top-up whose lock a node reported used without a proof
   looks the same, so that one refuses nothing once the wallet is loaded again.
+  Below protocol version 16 no check can settle a lock. There an unbound top-up
+  or a payment to someone else refuses a new payment until it is resumed, and
+  stops when a node answers the resume with "already used". That answer is kept
+  in memory only, so after a load the lock refuses again until its next resume.
   Resumes, invitations, wallet drains that are resumed, payments to the wallet's
   own addresses and the lock builds of `AssetLockManager` are not refused.
 - **A payment from Platform addresses counts from the first step of its call.**

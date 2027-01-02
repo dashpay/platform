@@ -157,14 +157,20 @@ impl IdentityWallet {
     /// a wallet loaded again lets a payment after it pass.
     ///
     /// With `key_seed` the identity a used registration lock created is taken in; without it such a
-    /// lock blocks, and its resume returns that identity. A lock that gave no answer blocks too,
-    /// with one exception: a recovered lock of a bound top-up on a network that does not serve the
-    /// read. Nothing could settle the past top-ups of a restored wallet there. One sent from this
-    /// device and interrupted before its proof looks the same, so until the network serves the read
-    /// it does not block either.
-    /// The other kinds need no exception: a used registration lock is settled by its identity,
-    /// which every network serves, and an unbound top-up or a payment to someone else rebuilt from
-    /// the chain does not say who it pays.
+    /// lock blocks, and its resume returns that identity. A lock that gave no answer blocks too.
+    /// Where the network does not serve the read nothing can settle a lock, so two kinds do not
+    /// block there:
+    /// - A recovered lock of a bound top-up: a restored wallet holds one for every past top-up. One
+    ///   sent from this device and interrupted before its proof looks the same.
+    /// - An unbound top-up or a payment to someone else whose resume a node answered with "already
+    ///   used". The user was told so, and no later resume says more. When the node was wrong, both
+    ///   pay. Only this process knows of the answer, so once the wallet is loaded again the lock
+    ///   blocks until its next resume.
+    ///
+    /// Any other recovered lock of the second kind blocks there as well. A ChainLock buried it
+    /// before its proof was stored, so it was never submitted, and its resume pays. One rebuilt from
+    /// the chain does not say who it pays and stands against nothing. A registration lock needs no
+    /// exception: a used one is settled by its identity, which every network serves.
     ///
     /// A lock the user acknowledged ([`Self::acknowledge_unfinished_lock`]) is neither asked about
     /// nor counted.
@@ -246,16 +252,25 @@ impl IdentityWallet {
                 && lock.funding_type != AssetLockFundingType::IdentityTopUpNotBound
                 && !reported_used.contains(&lock.out_point)
         };
+        let is_used_as_far_as_can_be_known = |out_point: &OutPoint| {
+            reported_used.contains(out_point) && not_served.contains(out_point)
+        };
         match payment {
             NewLockPayment::Registration | NewLockPayment::TopUp { .. } => Ok(self
                 .unfinished_locks_of(info)?
                 .iter()
                 .filter(|lock| {
-                    lock.is_for(payment)
-                        && !lock.acknowledged
-                        && !(lock.funding_type == AssetLockFundingType::IdentityTopUp
-                            && lock.status == AssetLockStatus::RecoveredFromChain
-                            && not_served.contains(&lock.out_point))
+                    let passes_without_the_read = match lock.funding_type {
+                        AssetLockFundingType::IdentityTopUp => {
+                            lock.status == AssetLockStatus::RecoveredFromChain
+                                && not_served.contains(&lock.out_point)
+                        }
+                        AssetLockFundingType::IdentityTopUpNotBound => {
+                            is_used_as_far_as_can_be_known(&lock.out_point)
+                        }
+                        _ => false,
+                    };
+                    lock.is_for(payment) && !lock.acknowledged && !passes_without_the_read
                 })
                 .map(|lock| BlockingLock {
                     lock: lock.into(),
@@ -272,6 +287,7 @@ impl IdentityWallet {
                         is_unfinished_payment_to_an_address(lock)
                             && payment.pays_a_recipient_of(lock)
                             && !acknowledged.contains(&lock.out_point)
+                            && !is_used_as_far_as_can_be_known(&lock.out_point)
                     })
                     .map(|lock| BlockingLock {
                         lock: LockToReconcile {

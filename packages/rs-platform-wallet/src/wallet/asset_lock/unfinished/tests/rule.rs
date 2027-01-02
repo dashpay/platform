@@ -1,7 +1,6 @@
 use super::*;
 use crate::error::PaymentDelivery;
 use crate::wallet::asset_lock::unfinished::rule::NewLockPayment;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use NewLockPayment::{Registration, TopUp};
 
 mod payments_to_others;
@@ -494,8 +493,9 @@ async fn should_not_count_a_recovered_bound_top_up_on_a_network_that_does_not_se
 }
 
 /// A lock sent from this device takes the recovered status when a ChainLock buries it before its
-/// proof is stored. A past one does not get here: its identity settles a registration, and an
-/// unbound top-up rebuilt from the chain records no recipient.
+/// proof is stored: it was never submitted, and its resume pays. A past one does not get here: its
+/// identity settles a registration, and an unbound top-up rebuilt from the chain records no
+/// recipient.
 #[tokio::test]
 async fn should_count_a_recovered_registration_or_unbound_top_up_on_a_network_without_the_read() {
     for (funding_type, payment) in [
@@ -513,6 +513,33 @@ async fn should_count_a_recovered_registration_or_unbound_top_up_on_a_network_wi
         assert_eq!(
             tracking.refusal_of(payment).await,
             not_sent_beside(out_point()),
+            "{funding_type:?}"
+        );
+    }
+}
+
+/// See [`payments_to_others`] for why. The identity of a registration settles its lock there, so a
+/// report alone does not.
+#[tokio::test]
+async fn should_not_count_an_unbound_top_up_reported_used_on_a_network_without_the_read() {
+    for (funding_type, payment, refused) in [
+        (IdentityTopUpNotBound, top_up_of(&another_identity()), None),
+        (
+            IdentityRegistration,
+            Registration,
+            not_sent_beside(out_point()),
+        ),
+    ] {
+        let tracking =
+            Tracking::lock_on(test_sdks::sdk_pinned_at(15), funding_type, ChainLocked).await;
+        tracking.record_recipient(another_identity().id()).await;
+        assert!(tracking.refusal_of(payment).await.is_some());
+
+        tracking.report_used().await;
+
+        assert_eq!(
+            tracking.refusal_of(payment).await,
+            refused,
             "{funding_type:?}"
         );
     }
@@ -606,24 +633,8 @@ async fn should_let_a_payment_pass_beside_an_acknowledged_lock_until_another_is_
 async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_again() {
     let mut tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
     tracking.acknowledge_for(Registration).await;
-    let row = tracking.row().await;
 
-    tracking
-        .manager
-        .remove_wallet(&tracking.wallet.wallet_id())
-        .await
-        .unwrap();
-    tracking.wallet = tracking
-        .manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &wallet_seed().unwrap(),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
-    tracking.put_row(row).await;
+    tracking.load_again().await;
 
     assert_not_named(tracking.acknowledge(out_point()).await);
     assert!(!tracking.listed().await[0].acknowledged);

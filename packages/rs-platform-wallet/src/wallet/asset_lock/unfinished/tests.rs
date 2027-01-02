@@ -27,6 +27,8 @@ use dash_sdk::query_types::IdentityBalance;
 use dash_sdk::RequestSettings;
 use dashcore::Txid;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
+use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
+use dpp::consensus::ConsensusError;
 use dpp::identity::accessors::IdentitySettersV0;
 use std::convert::Infallible;
 use std::future::{ready, Ready};
@@ -167,7 +169,9 @@ impl Tracking {
         funding_type: AssetLockFundingType,
         status: AssetLockStatus,
     ) -> Self {
-        Self::lock_in(sdk, RecordingPersister::new(), funding_type, status).await
+        let persister =
+            RecordingPersister::new().attesting(PersistenceCapabilities::ASSET_LOCK_RECONCILIATION);
+        Self::lock_in(sdk, persister, funding_type, status).await
     }
 
     async fn lock_in(
@@ -214,6 +218,53 @@ impl Tracking {
             .info_mut(&self.wallet.wallet_id())
             .tracked_asset_locks
             .insert(row.out_point, row);
+    }
+
+    /// A node answers the resume of the lock that it is used, without a proof.
+    async fn report_used(&self) {
+        let used = out_point();
+        let report = IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
+            used.txid,
+            used.vout as usize,
+        );
+        let told = self
+            .wallet
+            .identity()
+            .asset_locks
+            .reconcile_asset_lock_submit_result::<()>(
+                Err(dash_sdk::Error::Protocol(
+                    ConsensusError::from(report).into(),
+                )),
+                &used,
+                &chain_proof(),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(told, Err(PlatformWalletError::AssetLockAlreadyConsumed(lock)) if lock == used),
+            "{told:?}"
+        );
+        assert_eq!(self.row().await.status, RecoveredFromChain);
+    }
+
+    /// Load the wallet again, with the row of its lock as it is.
+    async fn load_again(&mut self) {
+        let row = self.row().await;
+        self.manager
+            .remove_wallet(&self.wallet.wallet_id())
+            .await
+            .unwrap();
+        self.wallet = self
+            .manager
+            .create_wallet_from_seed_bytes(
+                Network::Testnet,
+                &wallet_seed().unwrap(),
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .unwrap();
+        self.put_row(row).await;
     }
 
     fn persister_of_the_wallet(&self) -> WalletPersister {
