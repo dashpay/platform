@@ -1679,7 +1679,6 @@ mod tests {
         use rand::SeedableRng;
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
-        use std::sync::mpsc;
         use std::time::{Duration, Instant};
 
         /// The code of `IdentityNotFoundError`.
@@ -1869,83 +1868,56 @@ mod tests {
                 assert_eq!(code, IDENTITY_NOT_FOUND, "{check_tx_type:?}");
             }
 
-            std::thread::scope(|scope| {
-                let (answer, answers) = mpsc::channel();
-                let checks = TYPES.map(|check_tx_type| {
-                    let (begin, begun) = mpsc::channel::<()>();
-                    let (answer, platform) = (answer.clone(), &platform.platform);
-                    let transaction = transaction.as_slice();
-                    scope.spawn(move || {
-                        begun.recv().expect("the block is about to be committed");
-                        let checked = check(platform, transaction, check_tx_type);
-                        answer.send((check_tx_type, checked)).expect("sent");
-                    });
-                    begin
-                });
-                drop(answer);
-                let app = HeldCommitApplication {
-                    app: FullAbciApplication::new(&platform.platform),
-                    before_commit: || {
-                        assert_eq!(platform.state.load().last_committed_block_height(), 1);
-                        for begin in &checks {
-                            begin.send(()).expect("a check waits");
-                        }
-                        let answered = answers.recv_timeout(Duration::from_millis(50));
-                        assert!(answered.is_err(), "answered too early: {answered:?}");
-                    },
-                };
-                app.start_transaction();
-                {
-                    let guard = app.transaction().read().unwrap();
-                    platform
-                        .drive
-                        .add_to_system_credits(
-                            sender.identity.balance(),
-                            guard.as_ref(),
-                            platform_version,
-                        )
-                        .expect("expected to add to system credits");
-                    platform
-                        .drive
-                        .add_new_identity(
-                            sender.identity.clone(),
-                            false,
-                            &BlockInfo::default(),
-                            true,
-                            guard.as_ref(),
-                            platform_version,
-                        )
-                        .expect("expected to add the identity");
-                }
-                let state = PlatformState::clone(&platform.state.load());
-                let quorum_hash = state.current_validator_set_quorum_hash().into();
-                let block_time_ms = block_times_around_a_checkpoint_interval()[0];
-                app.block_execution_context()
-                    .write()
-                    .unwrap()
-                    .replace(block_execution_context(state, 1, block_time_ms, None));
-                let chain_id = platform.config.abci.chain_id.clone();
-                let request = finalize_block_request(chain_id, quorum_hash, 1, block_time_ms);
-                finalize_block::<_, MockCoreRPCLike>(&app, request)
-                    .expect("the block must finalize");
-
-                for _ in TYPES {
-                    // A slow machine may take longer to commit than a check waits
-                    match answers.recv().expect("an answer") {
-                        (_, Ok(0)) => {}
-                        (check_tx_type, Err(error)) => assert!(
+            // Both checks run here, before the commit, so they can find no state of a committed block
+            let app = HeldCommitApplication {
+                app: FullAbciApplication::new(&platform.platform),
+                before_commit: || {
+                    assert_eq!(platform.state.load().last_committed_block_height(), 1);
+                    for check_tx_type in TYPES {
+                        let answer = check(&platform, &transaction, check_tx_type);
+                        assert!(
                             matches!(
-                                error,
-                                Error::Execution(ExecutionError::CheckTxStateNotCommitted)
+                                answer,
+                                Err(Error::Execution(ExecutionError::CheckTxStateNotCommitted))
                             ),
-                            "{check_tx_type:?}: {error}"
-                        ),
-                        (check_tx_type, Ok(code)) => {
-                            panic!("{check_tx_type:?}: refused with {code}")
-                        }
+                            "{check_tx_type:?}: {answer:?}"
+                        );
                     }
-                }
-            });
+                },
+            };
+            app.start_transaction();
+            {
+                let guard = app.transaction().read().unwrap();
+                platform
+                    .drive
+                    .add_to_system_credits(
+                        sender.identity.balance(),
+                        guard.as_ref(),
+                        platform_version,
+                    )
+                    .expect("expected to add to system credits");
+                platform
+                    .drive
+                    .add_new_identity(
+                        sender.identity.clone(),
+                        false,
+                        &BlockInfo::default(),
+                        true,
+                        guard.as_ref(),
+                        platform_version,
+                    )
+                    .expect("expected to add the identity");
+            }
+            let state = PlatformState::clone(&platform.state.load());
+            let quorum_hash = state.current_validator_set_quorum_hash().into();
+            let block_time_ms = block_times_around_a_checkpoint_interval()[0];
+            app.block_execution_context()
+                .write()
+                .unwrap()
+                .replace(block_execution_context(state, 1, block_time_ms, None));
+            let chain_id = platform.config.abci.chain_id.clone();
+            let request = finalize_block_request(chain_id, quorum_hash, 1, block_time_ms);
+            finalize_block::<_, MockCoreRPCLike>(&app, request).expect("the block must finalize");
 
             for check_tx_type in TYPES {
                 let code = check(&platform, &transaction, check_tx_type).expect("an answer");

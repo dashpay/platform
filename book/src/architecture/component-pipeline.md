@@ -147,9 +147,11 @@ transaction -- it reads committed state only.
 Finalizing a block publishes the new platform state a moment before the GroveDB
 commit. A check therefore waits until both are of the same block, as queries do,
 and runs again when a block was committed while it ran
-(`Platform::read_committed_state`). If that takes longer than a quarter of a
-second, the node answers that it is busy. That is an error and not a refusal:
-the client can send the same transaction again.
+(`Platform::read_committed_state`). The node answers that it is busy when its
+waits for the commit add up to a quarter of a second, not counting the time of
+the check itself. It answers the same when a block was committed during each of
+three runs. That is an error and not a refusal: the client can send the same
+transaction again.
 
 ### 2. prepare_proposal -- The Proposer Builds a Block
 

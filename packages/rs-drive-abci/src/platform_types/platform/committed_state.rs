@@ -40,10 +40,19 @@ impl<C> Platform<C> {
     pub(crate) fn read_committed_state<T>(
         &self,
         wait: CommittedStateWait,
+        read: impl FnMut(&PlatformState) -> T,
+    ) -> Result<T, StateNotCommitted> {
+        self.read_committed_state_with_pauses(wait.max_waits, || sleep(wait.interval), read)
+    }
+
+    fn read_committed_state_with_pauses<T>(
+        &self,
+        max_pauses: usize,
+        mut pause: impl FnMut(),
         mut read: impl FnMut(&PlatformState) -> T,
     ) -> Result<T, StateNotCommitted> {
         let committed_height = || self.committed_block_height_guard.load(Ordering::Acquire);
-        let mut waits = 0;
+        let mut pauses = 0;
         for _ in 0..MAX_READS {
             // The loaded state may be the outdated one, so it is loaded again after each wait
             let state = loop {
@@ -53,14 +62,14 @@ impl<C> Platform<C> {
                 if state_block_height == committed_block_height {
                     break state;
                 }
-                if waits >= wait.max_waits {
+                if pauses >= max_pauses {
                     return Err(StateNotCommitted::Apart {
                         state_block_height,
                         committed_block_height,
                     });
                 }
-                waits += 1;
-                sleep(wait.interval);
+                pauses += 1;
+                pause();
             };
             let result = read(&state);
             let state_after = self.state.load();
@@ -123,6 +132,28 @@ mod tests {
                 committed_block_height: 0,
             })
         );
+    }
+
+    #[test]
+    fn should_read_once_the_block_is_committed() {
+        let platform = TestPlatformBuilder::new().build_with_mock_rpc();
+        publish_state(&platform, 1);
+        let mut pauses = 0;
+        let mut heights = Vec::new();
+
+        let read = platform.read_committed_state_with_pauses(
+            3,
+            || {
+                pauses += 1;
+                if pauses == 2 {
+                    commit(&platform, 1);
+                }
+            },
+            |state| heights.push(state.last_committed_block_height()),
+        );
+
+        assert_eq!(read, Ok(()));
+        assert_eq!((pauses, heights), (2, vec![1]));
     }
 
     #[test]
