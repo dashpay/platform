@@ -2094,7 +2094,7 @@ fn catch_plan_panic(
 ///   gone (definite rejection) or kept and resumable.
 /// - `PendingOperationInProgress` -> `ErrorPendingOperationInProgress` (101):
 ///   a shield this lock paid for was sent and its outcome is not known yet.
-///   `EarlierOperationUnattributed` -> 99, once, when that one is closed with
+///   `EarlierOperationUnattributed` -> 134, once, when that one is closed with
 ///   nothing to show whether it executed; `EarlierOperationExecuted` -> 102
 ///   and `PendingOperationStore` -> 103, as the other recorded calls report
 ///   them.
@@ -2137,7 +2137,7 @@ pub(crate) fn map_asset_lock_funding_result(
         // Refused while a shielded transfer of unknown outcome pays the same
         // recipient: code 133, as the transfer calls report it.
         PlatformWalletError::ShieldedTransferUnresolved => e.into(),
-        // The shield is a pending operation: codes 101, 102, 103 and 99, as
+        // The shield is a pending operation: codes 101, 102, 103 and 134, as
         // every other call that records one reports them.
         PlatformWalletError::PendingOperationInProgress { .. }
         | PlatformWalletError::EarlierOperationExecuted { .. }
@@ -10127,7 +10127,7 @@ mod tests {
                 PlatformWalletError::EarlierOperationUnattributed {
                     operation: operation(),
                 },
-                PlatformWalletFFIResultCode::ErrorUnknown,
+                PlatformWalletFFIResultCode::ErrorEarlierOperationUnattributed,
             ),
         ] {
             let held = map_asset_lock_funding_result(
