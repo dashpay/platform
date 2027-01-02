@@ -341,9 +341,17 @@ struct AddressFundFromAssetLockProgressView: View {
     /// Runs when the funding completes while this view is on screen, or when
     /// the view appears for one that already completed.
     private let onCompleted: () -> Void
+    /// Runs when Rust refused the funding beside unfinished locks, with those
+    /// locks (`PaymentFailure.unfinishedLocks`).
+    private let onRefusedBeside: ([String]) -> Void
 
-    init(controller: AddressFundFromAssetLockController, onCompleted: @escaping () -> Void = {}) {
+    init(
+        controller: AddressFundFromAssetLockController,
+        onRefusedBeside: @escaping ([String]) -> Void = { _ in },
+        onCompleted: @escaping () -> Void = {}
+    ) {
         self.controller = controller
+        self.onRefusedBeside = onRefusedBeside
         self.onCompleted = onCompleted
     }
 
@@ -356,6 +364,9 @@ struct AddressFundFromAssetLockProgressView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: controller.phase, initial: true) { _, newPhase in
             if case .completed = newPhase { onCompleted() }
+            if case .failed(let failure) = newPhase, !failure.unfinishedLocks.isEmpty {
+                onRefusedBeside(failure.unfinishedLocks)
+            }
         }
     }
 
