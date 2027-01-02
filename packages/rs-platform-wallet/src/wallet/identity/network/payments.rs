@@ -1308,7 +1308,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Derives the next payment address from the contact's `DashpayExternalAccount` address pool,
     /// builds and broadcasts the transaction via the injected broadcaster, and records the
-    /// [`PaymentEntry`] on the sender's [`ManagedIdentity`].
+    /// [`PaymentEntry`] on the sender's [`ManagedIdentity`], also when the payment only may have
+    /// been sent ([`PlatformWalletError::TransactionBroadcastUnconfirmed`]) and the wallet has its
+    /// transaction.
     ///
     /// # Prerequisite
     ///
@@ -1576,7 +1578,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 other
             }
         };
-        let txid = broadcast_result?;
+        let broadcast = broadcast_result.map_err(PlatformWalletError::from);
+        let entry = crate::wallet::identity::types::dashpay::payment::PaymentEntry::new_sent(
+            *to_contact_id,
+            amount_duffs,
+            memo,
+        );
+        let entry = self
+            .record_sent_payment(
+                self.core.ledger(),
+                from_identity_id,
+                tx.txid(),
+                entry,
+                &broadcast,
+            )
+            .await;
+        let txid = broadcast?;
 
         tracing::info!(
             from_identity = %from_identity_id,
@@ -1586,37 +1603,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             payment_address = %payment_address,
             "DashPay payment broadcast"
         );
-
-        let entry = crate::wallet::identity::types::dashpay::payment::PaymentEntry::new_sent(
-            *to_contact_id,
-            amount_duffs,
-            memo,
-        );
-        {
-            let mut state = self.core.ledger().write().await;
-            // Bound to the funding generation: a wallet re-created meanwhile
-            // must not receive this payment.
-            let recorded = match state
-                .as_mut()
-                .ok()
-                .and_then(|info| info.identity_manager.managed_identity_mut(from_identity_id))
-            {
-                Some(managed) => managed
-                    .record_sent_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
-                    .map_err(|e| e.to_string()),
-                None => Err(
-                    "sender identity not found, or the wallet was removed or re-created"
-                        .to_string(),
-                ),
-            };
-            if let Err(e) = recorded {
-                tracing::error!(
-                    %txid,
-                    error = %e,
-                    "DashPay payment broadcast but not recorded locally"
-                );
-            }
-        }
 
         Ok((txid, entry, fee))
     }

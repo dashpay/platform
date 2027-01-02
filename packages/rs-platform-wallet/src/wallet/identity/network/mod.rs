@@ -223,6 +223,7 @@ mod payments;
 pub(crate) use payments::{record_incoming_dashpay_payments, sent_payment_status_for_record};
 mod prepared_payment;
 pub use prepared_payment::PreparedDashPayPayment;
+mod sent_payment_entry;
 #[cfg(feature = "shielded")]
 pub(crate) use tokens::write_step::TokenPoolWrite;
 pub use tokens::TokenConfigUpdateOutcome;

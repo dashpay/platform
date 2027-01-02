@@ -270,8 +270,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // the host may call back into the wallet.
         self.read_recorded_payments(&mut recorded, sent, next_index);
         if recorded.watched_through() < next_index {
-            // A payment whose broadcast outcome was unknown, and one of a wallet restored from its
-            // phrase, can lack a payment entry.
+            // A payment whose send was cut off, and one of a wallet restored from its phrase, can
+            // lack a payment entry.
             let listed = self.persister.list_wallet_core_txids().unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "could not list the transactions that may pay a contact");
                 None

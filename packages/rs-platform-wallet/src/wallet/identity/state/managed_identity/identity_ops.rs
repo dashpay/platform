@@ -203,15 +203,24 @@ impl ManagedIdentity {
         Ok(())
     }
 
-    /// [`Self::record_dashpay_payment`] for a payment already on the wire, whose memo exists
-    /// nowhere else: one the store refuses for now is kept in memory and stored later
+    /// [`Self::record_dashpay_payment`] for a payment this wallet sent or may have sent, whose memo
+    /// exists nowhere else: one the store refuses for now is kept in memory and stored later
     /// ([`WalletPersister::store_or_owe`]).
+    ///
+    /// A `Sent` entry under `tx_id` keeps its `status`. Its `counterparty_id`, `amount_duffs` and
+    /// `memo` are replaced by those of `entry`. A sync can rebuild the entry from the transaction
+    /// while the send waits for its answer, without the memo, and the chain can settle it.
     pub(crate) fn record_sent_dashpay_payment(
         &mut self,
         tx_id: String,
-        entry: crate::wallet::identity::PaymentEntry,
+        mut entry: crate::wallet::identity::PaymentEntry,
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
+        if let Some(rebuilt) = self.dashpay.payments.get(&tx_id) {
+            if rebuilt.direction == entry.direction {
+                entry.status = rebuilt.status;
+            }
+        }
         let mut stored = true;
         self.record_payment(tx_id, entry, |changeset| {
             match persister.store_or_owe(changeset) {
