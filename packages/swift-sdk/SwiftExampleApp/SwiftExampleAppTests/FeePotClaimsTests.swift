@@ -93,7 +93,7 @@ final class FeePotClaimsTests: XCTestCase {
         try pick("first", in: &claims)
         try read([("first", 0), ("second", 1)], into: &claims)
         XCTAssertEqual(claims.errorText, "refused")
-        XCTAssertEqual(claims.sentAs, second, "the error is not the newly picked identity's")
+        XCTAssertEqual(claims.attemptedAs, second, "the error is not the newly picked identity's")
 
         let proved = try XCTUnwrap(claims.begin(second))
         XCTAssertNil(claims.errorText)
@@ -114,11 +114,23 @@ final class FeePotClaimsTests: XCTestCase {
             claims.show(other)
             XCTAssertNil(claims.claimant(of: .owner))
             XCTAssertNil(claims.result)
-            XCTAssertNil(claims.sentAs)
+            XCTAssertNil(claims.attemptedAs)
             let question = try XCTUnwrap(claims.ask(about: other))
             claims.answer(question, eligibility(owners: [("first", 0), ("second", 1)]))
             XCTAssertEqual(claims.claimant(of: .owner)?.identityIdBase58, "first")
         }
+    }
+
+    /// A claim that was never sent names its identity beside the error too.
+    func testShouldNameTheIdentityOfAClaimThatCouldNotBeSent() throws {
+        var claims = try secondPicked()
+        let second = try XCTUnwrap(claims.claimant(of: .owner))
+        claims.refuse(second, "no wallet")
+        try pick("first", in: &claims)
+
+        XCTAssertNil(claims.sending)
+        XCTAssertEqual(claims.errorText, "no wallet")
+        XCTAssertEqual(claims.attemptedAs, second)
     }
 
     /// A replaced SDK clears the screen while a read and a claim still run.

@@ -57,9 +57,9 @@ struct FeePotClaims {
     private var picked: [ContractFeePot: String] = [:]
     /// The claimant whose claim is being sent, as it was when it was tapped.
     private(set) var sending: FeePotClaimant?
-    /// Who the last claim was made as: another one may be picked while its
-    /// result or error is still shown.
-    private(set) var sentAs: FeePotClaimant?
+    /// Who the last claim was tried as, sent or not: another one may be picked
+    /// while its result or error is still shown.
+    private(set) var attemptedAs: FeePotClaimant?
     private(set) var result: ClaimedContractFees?
     private(set) var errorText: String?
     /// The newest question and the newest claim: what an older one brings
@@ -79,7 +79,7 @@ struct FeePotClaims {
         eligibility = FeePotEligibility()
         picked = [:]
         sending = nil
-        sentAs = nil
+        attemptedAs = nil
         result = nil
         errorText = nil
         question += 1
@@ -136,7 +136,7 @@ struct FeePotClaims {
         guard sending == nil else { return nil }
         claim += 1
         sending = claimant
-        sentAs = claimant
+        attemptedAs = claimant
         result = nil
         errorText = nil
         return claim
@@ -155,7 +155,7 @@ struct FeePotClaims {
     /// Show `errorText` for `claimant`'s claim, which could not be sent.
     mutating func refuse(_ claimant: FeePotClaimant, _ errorText: String) {
         guard sending == nil else { return }
-        sentAs = claimant
+        attemptedAs = claimant
         result = nil
         self.errorText = errorText
     }

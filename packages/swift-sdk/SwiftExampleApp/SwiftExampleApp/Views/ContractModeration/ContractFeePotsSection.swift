@@ -69,12 +69,12 @@ struct ContractFeePotsSection: View {
                     identifier: "contractModeration.feePots.eligibilityError"
                 )
             }
-            if let sentAs = claims.sentAs {
+            if let attemptedAs = claims.attemptedAs {
                 ModerationFieldRow(
-                    label: "Last claim sent",
-                    value: "\(sentAs.pot.title) as \(claimantLabel(sentAs, among: claims.claimants(of: sentAs.pot)))"
+                    label: "Last claim attempted",
+                    value: "\(attemptedAs.pot.title) as \(claimantLabel(attemptedAs, among: claims.claimants(of: attemptedAs.pot)))"
                 )
-                .accessibilityIdentifier("contractModeration.feePots.sentAs")
+                .accessibilityIdentifier("contractModeration.feePots.attemptedAs")
             }
             if let claimError = claims.errorText {
                 ModerationMessageRow(
