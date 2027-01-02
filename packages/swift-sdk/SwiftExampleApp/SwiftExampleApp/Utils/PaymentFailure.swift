@@ -5,8 +5,8 @@ import SwiftUI
 /// How the app presents a failed payment: the text to show and the one
 /// action Rust's class allows. Every payment screen builds its failed state
 /// from this, so none of them decides "retry", "resume" or "wait" from an
-/// error's case, code or text. One refusal has a way on that no class names,
-/// and is known by its case: `unfinishedLocks`.
+/// error's case, code or text. Two things no class names are known by the
+/// error's case: `unfinishedLocks` and `settlesByItself`.
 ///
 /// The class is the error's `payment` (delivery, `isRetryable`, the held
 /// lock), read through `Recovery`. The SDK only carries the class; this
@@ -114,21 +114,33 @@ struct PaymentFailure: Equatable {
     let platformRefusal: Bool
     /// The unfinished asset locks (`<txid>:<vout>`) beside which Rust refused
     /// the payment (`PlatformWalletError.unfinishedAssetLocks`), else empty.
-    /// The one thing read from the error's case: the class cannot say it, and
-    /// the way on is a warning (`UnfinishedLockWarningView`), not the class's
-    /// action. The class still decides whether the failure holds its slot.
+    /// Read from the error's case: the class cannot say it, and the way on is
+    /// a warning (`UnfinishedLockWarningView`), not the class's action. The
+    /// class still decides whether the failure holds its slot.
     let unfinishedLocks: [String]
+    /// Whether the payment was refused because a pending operation already
+    /// spends its held lock (`PlatformWalletError.pendingOperationInProgress`).
+    /// Read from the error's case, for the text alone: the wallet looks for
+    /// that operation's outcome itself, so a resume is refused until it has.
+    let settlesByItself: Bool
 
     init(_ error: Error, invitationVoucher: Bool = false) {
         var unfinishedLocks: [String] = []
         if case PlatformWalletError.unfinishedAssetLocks(let outPoints, _) = error {
             unfinishedLocks = outPoints
         }
+        let settlesByItself: Bool
+        switch error {
+        case PlatformWalletError.pendingOperationInProgress: settlesByItself = true
+        case let drain as WalletDrainAttemptError: settlesByItself = drain.settlesByItself
+        default: settlesByItself = false
+        }
         self.init(
             payment: Self.paymentClass(of: error),
             detail: PlatformRefusalText.detail(for: error),
             invitationVoucher: invitationVoucher,
-            unfinishedLocks: unfinishedLocks
+            unfinishedLocks: unfinishedLocks,
+            settlesByItself: settlesByItself
         )
     }
 
@@ -136,12 +148,14 @@ struct PaymentFailure: Equatable {
         payment: PlatformPaymentClass?,
         detail: String,
         invitationVoucher: Bool = false,
-        unfinishedLocks: [String] = []
+        unfinishedLocks: [String] = [],
+        settlesByItself: Bool = false
     ) {
         self.recovery = Recovery(payment)
         self.detail = detail
         self.invitationVoucher = invitationVoucher
         self.unfinishedLocks = unfinishedLocks
+        self.settlesByItself = settlesByItself
         self.platformRefusal = payment?.isPlatformRefusal ?? false
     }
 
@@ -220,6 +234,13 @@ struct PaymentFailure: Equatable {
         }
     }
 
+    /// What a payment refused for a pending operation that already spends its
+    /// held lock says, in place of the class's "Resume that lock to finish".
+    static let settlesByItselfNote =
+        "The funds are held in an asset lock, and an operation that spends it was already sent. "
+        + "The wallet finds its outcome by itself and lists it under Pending Operations; do not "
+        + "start a new payment. If the lock is still listed once that operation is settled, resume it."
+
     /// The class's text (or `PlatformRefusalText.platformRefusalNote` for a
     /// failure marked as Platform's refusal), the held lock when there is
     /// one, then the detail. Beside unfinished locks the detail alone, which
@@ -229,6 +250,9 @@ struct PaymentFailure: Equatable {
         if let heldLock, invitationVoucher {
             return "\(recovery.invitationVoucherSuggestion) Voucher lock \(heldLock.outPointHex) is "
                 + "listed under Sent invitations. \(detail)"
+        }
+        if let heldLock, settlesByItself {
+            return "\(Self.settlesByItselfNote) Asset lock \(heldLock.outPointHex). \(detail)"
         }
         if let heldLock {
             return "\(recovery.suggestion) Asset lock \(heldLock.outPointHex) is listed with the "
@@ -273,9 +297,12 @@ struct PaymentFailure: Equatable {
     /// offered (a failure that releases its slot), else the action that is.
     func progressFooter(dismissText: String) -> String {
         guard holdsSlot else { return dismissText }
-        return heldLock != nil
-            ? "Resume the held asset lock to finish this payment."
-            : "Check the payment in the history before releasing this entry."
+        guard heldLock != nil else {
+            return "Check the payment in the history before releasing this entry."
+        }
+        return settlesByItself
+            ? "The wallet finds the outcome of this payment by itself."
+            : "Resume the held asset lock to finish this payment."
     }
 }
 

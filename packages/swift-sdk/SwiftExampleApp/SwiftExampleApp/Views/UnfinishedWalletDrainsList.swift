@@ -32,6 +32,13 @@ struct UnfinishedWalletDrainsList: View {
         .sheet(item: $presented) { item in
             NavigationStack {
                 ShieldedFundFromAssetLockProgressView(controller: item.controller)
+                    .toolbar {
+                        // A failure that holds its slot offers no Dismiss.
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { presented = nil }
+                                .accessibilityIdentifier("walletDetail.unfinishedMaxTransfer.closeProgress")
+                        }
+                    }
             }
         }
         .alert(item: $resumeError) { err in

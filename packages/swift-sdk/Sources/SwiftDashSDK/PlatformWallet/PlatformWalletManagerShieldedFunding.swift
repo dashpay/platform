@@ -178,6 +178,14 @@ extension PlatformWalletManager {
     /// step's ``WaitEvidence/executionProved`` says which. When the
     /// transition was submitted again with a ChainLock proof, it holds the
     /// wait of that submission.
+    ///
+    /// Where the wait returned no verified result and proved reads then showed
+    /// the shield executed, the step carries the reason and no wait:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block holds
+    /// the transition this call sent, with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where only its effect
+    /// is proved: the pool records the nullifiers of its bundle as spent, or
+    /// the block holds an attempt that an earlier call may have sent.
     public func shieldedFundFromAssetLockWithWaitResult(
         walletId: Data,
         fundingAccountIndex: UInt32,
@@ -328,6 +336,14 @@ extension PlatformWalletManager {
     /// step's ``WaitEvidence/executionProved`` says which. When the
     /// transition was submitted again with a ChainLock proof, it holds the
     /// wait of that submission.
+    ///
+    /// Where the wait returned no verified result and proved reads then showed
+    /// the shield executed, the step carries the reason and no wait:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block holds
+    /// the transition this call sent, with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where only its effect
+    /// is proved: the pool records the nullifiers of its bundle as spent, or
+    /// the block holds an attempt that an earlier call may have sent.
     public func shieldedFundFromCoinJoinDrainWithWaitResult(
         walletId: Data,
         coinJoinAccountIndex: UInt32 = 0,
@@ -462,18 +478,19 @@ extension PlatformWalletManager {
     /// transition was submitted again with a ChainLock proof, it holds the
     /// wait of that submission.
     ///
-    /// A drain's lock can be done with no wait of this call, and the step
-    /// then carries the reason and no wait.
-    /// ``WalletWriteAbsentWait/earlierResultAdopted``: before anything was
-    /// priced, proved or sent, Platform proved the lock consumed by an
-    /// earlier attempt; this call sent nothing.
-    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``: this call
-    /// submitted the transition, a node refused it as spending a lock that
-    /// is already consumed, and a proved read made afterwards showed the
-    /// lock consumed. That read proves the effect, the lock consumed. It
-    /// does not say which submission consumed it, this call's or an earlier
-    /// attempt's, so the step never carries
-    /// ``WalletWriteAbsentWait/provedByLaterRead``.
+    /// It can succeed with no wait of this call, and the step then carries the
+    /// reason and no wait. ``WalletWriteAbsentWait/earlierResultAdopted``: this
+    /// call sent nothing, because a shield the wallet sent before with this
+    /// lock is proved executed, or because Platform proved the lock of a drain
+    /// consumed. When this call sent the shield, its wait returned no verified
+    /// result and proved reads then showed it executed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block holds
+    /// the transition this call sent, with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where only its effect
+    /// is proved: the pool records the nullifiers of its bundle as spent, or
+    /// the block holds an attempt that an earlier call may have sent.
+    /// For a drain the second can also mean only that its lock is proved
+    /// consumed, which does not tell what consumed it.
     public func shieldedResumeFundFromAssetLockWithWaitResult(
         walletId: Data,
         outPointTxid: Data,

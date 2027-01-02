@@ -443,6 +443,18 @@ struct WalletDetailView: View {
                 walletIds: [wallet.walletId]
             )
         }
+        .onChange(of: walletManager.lastResolvedPendingOperation) { _, resolved in
+            // A Max whose shield the wallet settled by itself is finished.
+            guard let resolved, resolved.kind == .shieldFromAssetLock,
+                  resolved.walletId == wallet.walletId else { return }
+            Task {
+                await walletManager.walletDrainCoordinator.reconcile(
+                    walletManager: walletManager,
+                    networkRaw: platformState.currentNetwork.rawValue,
+                    walletIds: [resolved.walletId]
+                )
+            }
+        }
     }
 }
 

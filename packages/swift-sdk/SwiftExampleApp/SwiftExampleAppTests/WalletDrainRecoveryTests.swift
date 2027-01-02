@@ -265,7 +265,8 @@ final class WalletDrainRecoveryTests: XCTestCase {
         XCTAssertEqual(pending, .unfinished)
         XCTAssertEqual(
             pending.text,
-            "Unfinished: resume to finish it. A new Max cannot start until it does."
+            "Unfinished. If it was already sent, it finishes by itself. If it stays here, "
+                + "resume it. A new Max cannot start until it is finished."
         )
         for phase in idlePhases {
             XCTAssertEqual(
@@ -850,9 +851,12 @@ final class WalletDrainRecoveryTests: XCTestCase {
         XCTAssertFalse(offered(status: 0, operationId: bytes(id), marked: [id]))
     }
 
-    func testShouldHideAnOrdinaryBuiltShieldedLock() {
-        XCTAssertFalse(offered(status: 0, operationId: nil))
-        XCTAssertFalse(offered(status: 0, operationId: Data(repeating: 0x01, count: 15)))
+    /// The lock of a fixed amount, which the list of Max transfers does not
+    /// show: closed right after the lock was stored or sent, the app has no
+    /// other place to resume it.
+    func testShouldOfferAnOrdinaryBuiltShieldedLock() {
+        XCTAssertTrue(offered(status: 0, operationId: nil))
+        XCTAssertTrue(offered(status: 0, operationId: nil, marked: [UUID()]))
     }
 
     func testShouldOfferABuiltAddressTopUpEvenWithAnOperationId() {
@@ -1276,6 +1280,22 @@ final class WalletDrainRecoveryTests: XCTestCase {
         )
         XCTAssertNil(unclassified.payment)
         XCTAssertTrue(PaymentFailure(unclassified).holdsSlot)
+    }
+
+    /// The shield of an unfinished Max was sent and its outcome is not known:
+    /// the wallet settles it, so the text does not ask for a resume.
+    func testShouldSayThatASentDrainFinishesByItself() throws {
+        let operationId = Data(repeating: 0xAB, count: 16)
+        let sent = try XCTUnwrap(WalletDrainCoordinator.attemptError(for: WalletDrainOutcome(
+            state: .pending, outpoint: outpoint,
+            error: .pendingOperationInProgress(operationId: operationId, payment: lockHeld(heldLock))
+        )))
+
+        XCTAssertTrue(sent.message.contains("finishes by itself"), sent.message)
+        XCTAssertFalse(sent.message.contains("resume it"), sent.message)
+        let failure = PaymentFailure(sent)
+        XCTAssertTrue(failure.message.hasPrefix(PaymentFailure.settlesByItselfNote), failure.message)
+        XCTAssertEqual(failure.heldLock, heldLock)
     }
 
     func testShouldKeepRustsClassWhenAResumeFindsNoTrackedLock() throws {

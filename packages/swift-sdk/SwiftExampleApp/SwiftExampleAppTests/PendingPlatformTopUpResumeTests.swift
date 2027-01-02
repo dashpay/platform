@@ -82,25 +82,29 @@ final class PendingPlatformTopUpResumeTests: XCTestCase {
 
     // MARK: - status axis
 
-    func testShouldOfferBuiltAddressTopUpsButHideConsumedLocks() {
+    func testShouldOfferBuiltTopUpsButHideConsumedLocks() {
         for fundingType in [4, 5] {
-            XCTAssertEqual(
-                PendingPlatformFundFromAssetLocksList.isResumableTopUp(row(status: 0, fundingType: fundingType)),
-                fundingType == 4)
+            XCTAssertTrue(
+                PendingPlatformFundFromAssetLocksList.isResumableTopUp(row(status: 0, fundingType: fundingType)))
             XCTAssertFalse(
                 PendingPlatformFundFromAssetLocksList.isResumableTopUp(row(status: 4, fundingType: fundingType)))
         }
     }
 
     /// The row is stored before the lock is sent, so a payment to someone else
-    /// interrupted there is a Built (0) lock and must be offered: it appears on
-    /// no other screen.
-    func testShouldOfferABuiltAddressLockThroughTheWholeRowDecision() {
-        for (status, offered) in [(0, true), (1, true), (2, true), (3, true), (4, false), (5, true), (6, false), (7, false)] {
-            XCTAssertEqual(
-                PendingPlatformFundFromAssetLocksList.isOfferedForResume(
-                    fundingTypeRaw: 4, statusRaw: status, operationId: nil, markedOperationIds: []),
-                offered, "status \(status)")
+    /// or a shield interrupted there, or right after the lock was sent, is a
+    /// Built (0) lock and must be offered: no other screen can resume it, and
+    /// the wallet does not finish it by itself.
+    func testShouldOfferABuiltLockThroughTheWholeRowDecision() {
+        for fundingType in [4, 5] {
+            for (status, offered) in [
+                (0, true), (1, true), (2, true), (3, true), (4, false), (5, true), (6, false), (7, false),
+            ] {
+                XCTAssertEqual(
+                    PendingPlatformFundFromAssetLocksList.isOfferedForResume(
+                        fundingTypeRaw: fundingType, statusRaw: status, operationId: nil, markedOperationIds: []),
+                    offered, "funding type \(fundingType), status \(status)")
+            }
         }
     }
 

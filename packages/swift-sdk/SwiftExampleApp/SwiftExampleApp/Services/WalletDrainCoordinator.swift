@@ -9,10 +9,15 @@ struct WalletDrainAttemptError: LocalizedError, Equatable {
     /// `PlatformWalletError`'s: the class of the error Rust returned with it,
     /// `nil` when it may have run and Rust gave none.
     let payment: PlatformPaymentClass?
+    /// Whether an operation that spends the transfer's lock was already sent
+    /// and the wallet looks for its outcome itself
+    /// (`PaymentFailure.settlesByItself`).
+    let settlesByItself: Bool
 
-    init(message: String, payment: PlatformPaymentClass? = nil) {
+    init(message: String, payment: PlatformPaymentClass? = nil, settlesByItself: Bool = false) {
         self.message = message
         self.payment = payment
+        self.settlesByItself = settlesByItself
     }
 
     var errorDescription: String? { message }
@@ -77,7 +82,9 @@ final class WalletDrainCoordinator: ObservableObject {
     enum RowStatus: Equatable {
         /// An attempt for this operation is running.
         case inProgress
-        /// Rust reported `pending` with the lock to resume.
+        /// Rust reported `pending` with the lock to resume. The report does
+        /// not say whether the shield from that lock was already sent, so the
+        /// text holds for both.
         case unfinished
         /// Rust reported `pending` without naming a lock.
         case unfinishedLockUnknown
@@ -101,7 +108,8 @@ final class WalletDrainCoordinator: ObservableObject {
             case .inProgress:
                 return "In progress."
             case .unfinished:
-                return "Unfinished: resume to finish it. A new Max cannot start until it does."
+                return "Unfinished. If it was already sent, it finishes by itself. If it stays "
+                    + "here, resume it. A new Max cannot start until it is finished."
             case .unfinishedLockUnknown:
                 return "Unfinished, but the status named no asset lock yet: check again."
             case .checking:
@@ -321,8 +329,14 @@ final class WalletDrainCoordinator: ObservableObject {
             return nil
         }
         let rustText = outcome.error?.localizedDescription
-        let notice = "This transfer is not finished: resume it from the wallet screen "
-            + "and do not start a new Max."
+        var settlesByItself = false
+        if case .pendingOperationInProgress? = outcome.error {
+            settlesByItself = true
+        }
+        let notice = settlesByItself
+            ? "This transfer finishes by itself: do not start a new Max."
+            : "This transfer is not finished: resume it from the wallet screen "
+                + "and do not start a new Max."
         let unfinishedMessage = rustText.map { "\($0) \(notice)" } ?? notice
         switch outcome.state {
         case .notSent:
@@ -332,7 +346,11 @@ final class WalletDrainCoordinator: ObservableObject {
                     ?? PlatformPaymentClass(delivery: .notSent, isRetryable: false)
             )
         case .pending:
-            return WalletDrainAttemptError(message: unfinishedMessage, payment: outcome.error?.payment)
+            return WalletDrainAttemptError(
+                message: unfinishedMessage,
+                payment: outcome.error?.payment,
+                settlesByItself: settlesByItself
+            )
         case .completed:
             // Lands here only if the rule call itself failed: shown as
             // unfinished with no class, the fail-closed reading.

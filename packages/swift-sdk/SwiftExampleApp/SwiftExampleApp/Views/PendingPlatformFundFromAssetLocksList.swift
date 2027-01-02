@@ -10,11 +10,11 @@
 //   2. Orphaned `PersistentAssetLock` rows on either top-up funding type —
 //      `AssetLockAddressTopUp` (4) or `AssetLockShieldedAddressTopUp` (5) —
 //      at a recoverable status (`isVisibleAsResumable`, i.e.
-//      `[1, 3] ∪ {5}`): the crash-recovery case where the user killed the
-//      app between asset-lock broadcast and ST submission. Built (0)
-//      address top-ups can resume by exact outpoint too. A wallet
-//      drain's Built (0) checkpoint with no Max-transfer marker is also
-//      listed (`isOfferedForResume`).
+//      `[1, 3] ∪ {5}`) or Built (0): the crash-recovery case where the
+//      user killed the app between storing the asset lock and ST
+//      submission. The wallet does not finish one by itself. A wallet
+//      drain's Built (0) checkpoint is listed only with no Max-transfer
+//      marker (`isOfferedForResume`).
 //
 // Both top-up funding types belong here because neither has any other
 // recovery home: the identity-side surfaces admit only funding types
@@ -217,7 +217,7 @@ struct PendingPlatformFundFromAssetLocksList: View {
     /// checkpoint is offered even at Built, because Rust resumes it by exact
     /// outpoint by rebroadcasting its transaction. A funding type or status
     /// Rust does not know is not offered. Everything else follows
-    /// `isResumableTopUp`, which offers Built address top-ups by exact outpoint.
+    /// `isResumableTopUp`, which offers Built top-ups of both types too.
     /// The wallet-wide active funding guard prevents concurrent resumes.
     nonisolated static func isOfferedForResume(
         fundingTypeRaw: Int,
@@ -276,7 +276,10 @@ struct PendingPlatformFundFromAssetLocksList: View {
     /// in the app — real recoverable value with no way to reach it. The
     /// status half is delegated to `isVisibleAsResumable`, which excludes
     /// the terminal Consumed (`4`) by name while keeping
-    /// RecoveredFromChain (`5`).
+    /// RecoveredFromChain (`5`), and adds Built (`0`): the row is stored
+    /// before the lock is sent and can keep that status after it was mined.
+    /// Rust resumes it by exact outpoint, and sends the same transaction
+    /// again only if the wallet has no proof of it.
     ///
     /// Identity-family types are rejected fail-closed: they have their own
     /// resume surface, and dispatching one here would offer a resume flow
@@ -287,9 +290,7 @@ struct PendingPlatformFundFromAssetLocksList: View {
 
     nonisolated static func isResumableTopUp(fundingTypeRaw: Int, statusRaw: Int) -> Bool {
         guard fundingTypeRaw == 4 || fundingTypeRaw == 5 else { return false }
-        // Rust can rebroadcast the original transaction after an interrupted top-up.
-        if fundingTypeRaw == 4 && statusRaw == 0 { return true }
-        return PersistentAssetLock.isVisibleAsResumable(statusRaw: statusRaw)
+        return statusRaw == 0 || PersistentAssetLock.isVisibleAsResumable(statusRaw: statusRaw)
     }
 }
 
@@ -498,8 +499,8 @@ struct ResumablePlatformFundFromAssetLockRow: View {
         } else {
             // Nothing is driving a fund on this wallet, so every visible row
             // (statusRaw 1/2/3/5, per the list's `isVisibleAsResumable`
-            // filter, plus a Built address top-up or markerless drain at 0, which Rust
-            // rebroadcasts) is a genuinely-resumable orphan with no driver: a
+            // filter, plus Built (0), which Rust rebroadcasts if it has no
+            // proof yet) is a genuinely-resumable orphan with no driver: a
             // proof-ready (`canFundIdentity`, statusRaw 2/3/5) lock submits
             // as soon as a recipient is picked; a Broadcast (statusRaw 1)
             // lock re-enters the finality wait via `resume_asset_lock`.

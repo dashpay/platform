@@ -204,6 +204,37 @@ final class PaymentFailureTests: XCTestCase {
         XCTAssertEqual(voucher?.invitationVoucher, true)
     }
 
+    /// While a pending operation spends the held lock, a resume of it is
+    /// refused: the text says to wait, and the class still decides the rest.
+    func testShouldSayThatAPendingOperationOnTheHeldLockSettlesByItself() {
+        let operationId = Data(repeating: 0xAB, count: 16)
+        let open = PaymentFailure(PlatformWalletError.pendingOperationInProgress(
+            operationId: operationId, payment: Self.lockHeld))
+
+        XCTAssertTrue(open.message.hasPrefix(PaymentFailure.settlesByItselfNote), open.message)
+        XCTAssertFalse(open.message.contains("Resume that lock to finish"), open.message)
+        XCTAssertTrue(open.message.contains(Self.held.outPointHex), open.message)
+        XCTAssertTrue(open.message.contains(operationId.toHexString()), open.message)
+        XCTAssertEqual(open.action, .resume(Self.held))
+        XCTAssertTrue(open.holdsSlot)
+        XCTAssertEqual(
+            open.progressFooter(dismissText: "d"),
+            "The wallet finds the outcome of this payment by itself.")
+
+        // With no lock behind it, and after any other error of the lock, the class's own text.
+        let noLock = PaymentFailure(PlatformWalletError.pendingOperationInProgress(
+            operationId: operationId, payment: Self.blocked))
+        XCTAssertTrue(noLock.message.hasPrefix(PaymentFailure.Recovery.wait.suggestion), noLock.message)
+        let notRecorded = PaymentFailure(
+            PlatformWalletError.pendingOperationStore("disk full", payment: Self.lockHeld))
+        XCTAssertTrue(
+            notRecorded.message.hasPrefix(PaymentFailure.Recovery.resume(Self.held).suggestion),
+            notRecorded.message)
+        XCTAssertEqual(
+            notRecorded.progressFooter(dismissText: "d"),
+            "Resume the held asset lock to finish this payment.")
+    }
+
     /// A failed invitation create holding its voucher lock tells the user to
     /// reclaim the voucher, not to resume the lock: the operation says it is
     /// a voucher, the class is unchanged.
