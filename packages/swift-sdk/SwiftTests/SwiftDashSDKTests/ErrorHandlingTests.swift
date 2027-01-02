@@ -466,7 +466,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...133)
+        known.formUnion(109...134)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
