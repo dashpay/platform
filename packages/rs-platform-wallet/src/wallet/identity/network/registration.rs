@@ -530,7 +530,9 @@ impl IdentityWallet {
     ///    `IdentityManager`. Return `IdentityNotFound` if missing. For a new
     ///    lock, refuse while an unfinished lock of this wallet pays the same
     ///    identity ([`PlatformWalletError::UnfinishedAssetLocks`]): resume
-    ///    that one, or acknowledge it to pay again.
+    ///    that one, or acknowledge it to pay again. One that this look
+    ///    proves used refuses the call once, with the identity's balance
+    ///    read again ([`PlatformWalletError::EarlierAssetLocksUsed`]).
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof. An
     ///    invitation taken back is then refused, with its lock held, while a
     ///    registration from the same lock may still execute
@@ -649,7 +651,9 @@ impl IdentityWallet {
     ///    [`PlatformWalletError::IdentityLookupFailed`]; nothing is built.
     ///    Nor is a new lock while an unfinished lock of this wallet pays the
     ///    same identity ([`PlatformWalletError::UnfinishedAssetLocks`]):
-    ///    resume that one, or acknowledge it to pay again.
+    ///    resume that one, or acknowledge it to pay again. One that this look
+    ///    proves used refuses the call once
+    ///    ([`PlatformWalletError::EarlierAssetLocksUsed`]).
     /// 2. Fund the lock from the wallet's unbound top-up account
     ///    (`IdentityTopUpNotBound`, DIP-9), which needs no registration
     ///    index. The lock's row records `identity_id` and is stored before

@@ -385,7 +385,9 @@ impl PlatformWalletError {
                 ..
             }
             // Only the acknowledgement is refused: the lock itself can still be resumed.
-            | Self::UnfinishedAssetLockNotNamed(_) => ErrorClass::not_sent(),
+            | Self::UnfinishedAssetLockNotNamed(_)
+            // The same call goes ahead once the user has looked, so it is theirs to make again.
+            | Self::EarlierAssetLocksUsed { .. } => ErrorClass::not_sent(),
             Self::AssetLockNotChainLocked {
                 after_broadcast: false,
                 ..

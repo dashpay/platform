@@ -1286,6 +1286,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// The one-shot output cannot be reused. This may come from a retained
     /// local tombstone or an unauthenticated Platform report, so it does not
     /// prove that the requested operation completed.
+    ///
+    /// A new registration or top-up throws it once, with the class `.notSent`,
+    /// when Platform proved an earlier lock for the same purpose used: that
+    /// payment has most likely gone through, as the message says.
     case assetLockAlreadyConsumed(String, payment: PlatformPaymentClass? = nil)
     case assetLockFundingMismatch(String, payment: PlatformPaymentClass? = nil)
     /// Asset-lock coin selection could not cover the requested funding over

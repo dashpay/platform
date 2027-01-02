@@ -5,6 +5,10 @@
 //! names the earlier locks: the user resumes one, or acknowledges them and pays with a new one
 //! knowingly.
 //!
+//! When the rule itself finds out that an earlier lock was used, that payment went through and the
+//! user, who pays again, does not know it. So this one payment is refused too, and the next one
+//! passes.
+//!
 //! What the rule counts is the list a host shows ([`IdentityWallet::unfinished_locks`]), so every
 //! lock a refusal names is one the user sees there.
 
@@ -15,6 +19,7 @@ use dashcore::OutPoint;
 use dpp::prelude::Identifier;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use super::identity_id_of;
 use super::list::{UnfinishedLock, UnfinishedLockAction};
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
@@ -118,12 +123,21 @@ impl IdentityWallet {
     /// invitation is a new voucher each time.
     ///
     /// Asks Platform about those locks first and writes what it proves, so a lock already used does
-    /// not block. With `key_seed` the identity a used registration lock created is taken in; without
-    /// it such a lock blocks, and its resume returns that identity. A lock that gave no answer
-    /// blocks too, with one exception: a
-    /// [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) lock of a bound top-up on a
-    /// network that does not serve the read. A wallet restored from its seed holds one for every
-    /// past top-up of that kind, and nothing could settle any of them there. One sent from this
+    /// not block the payments after this one. This one is refused, once, with
+    /// [`PlatformWalletError::EarlierAssetLocksUsed`]: the user may be repeating the payment that
+    /// went through. For a top-up the balance of the identity is read again first, so that the user
+    /// sees it. Two used locks are no news, and the payment passes: a registration lock whose
+    /// identity the wallet held already, and one
+    /// [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) that was not submitted here. A
+    /// wallet restored from its seed holds a recovered lock for every past payment, and the user
+    /// repeats none of them. A bound top-up submitted here takes that status as well when a node
+    /// reports its lock used without a proof. Only this process knows that one from the others, so
+    /// a wallet loaded again lets a payment after it pass.
+    ///
+    /// With `key_seed` the identity a used registration lock created is taken in; without it such a
+    /// lock blocks, and its resume returns that identity. A lock that gave no answer blocks too,
+    /// with one exception: a recovered lock of a bound top-up on a network that does not serve the
+    /// read. Nothing could settle the past top-ups of a restored wallet there. One sent from this
     /// device and interrupted before its proof looks the same, so until the network serves the read
     /// it does not block either.
     /// The other kinds need no exception: a used registration lock is settled by its identity,
@@ -144,14 +158,57 @@ impl IdentityWallet {
             payment,
             not_served: BTreeSet::new(),
         };
-        let candidates = {
+        let (candidates, mut outcome_not_shown) = {
             let info = self.core.ledger().read().await?;
-            self.locks_against(&info, payment, &admission.not_served)?
+            let candidates = self.locks_against(&info, payment, &admission.not_served)?;
+            let holds_its_identity = |lock: &UnfinishedLock| {
+                lock.funding_type == AssetLockFundingType::IdentityRegistration
+                    && info.identity_manager.is_done_with_its_lock(
+                        &self.core.wallet_id,
+                        &identity_id_of(&lock.out_point),
+                    )
+            };
+            let reported_used = self.reported_used();
+            // A row takes the recovered status from the chain only before it holds a proof, so
+            // before its lock can be submitted here. Such a lock that was used is a past payment
+            // of a restored wallet, or one of another device. A lock submitted here takes the
+            // status too when a node reports it used. An unbound top-up that counts here names its
+            // identity, which nothing on the chain does, so it is never a past payment.
+            let is_past_payment = |lock: &UnfinishedLock| {
+                lock.status == AssetLockStatus::RecoveredFromChain
+                    && lock.funding_type != AssetLockFundingType::IdentityTopUpNotBound
+                    && !reported_used.contains(&lock.out_point)
+            };
+            let outcome_not_shown: Vec<_> = candidates
+                .iter()
+                .filter(|lock| !is_past_payment(lock) && !holds_its_identity(lock))
+                .map(|lock| lock.out_point)
+                .collect();
+            (candidates, outcome_not_shown)
         };
         if candidates.is_empty() {
             return Ok(admission);
         }
         admission.not_served = self.reconcile_locks(&candidates, key_seed).await.not_served;
+        {
+            let info = self.core.ledger().read().await?;
+            outcome_not_shown.retain(|out_point| {
+                info.tracked_asset_locks
+                    .get(out_point)
+                    .is_some_and(|lock| lock.status.is_consumed())
+            });
+        }
+        // Before the locks that still block: those are refused again by the next call, and only
+        // this one can tell that these were used.
+        if !outcome_not_shown.is_empty() {
+            if let NewLockPayment::TopUp { identity_id } = payment {
+                self.refresh_balance_after_operation(&identity_id, true)
+                    .await;
+            }
+            return Err(PlatformWalletError::EarlierAssetLocksUsed {
+                out_points: outcome_not_shown,
+            });
+        }
         // Read again: a reconciliation settled some, and a lock built meanwhile counts too.
         let info = self.core.ledger().read().await?;
         admission.refuse_beside_a_lock_built_since(&info)?;
@@ -238,6 +295,14 @@ impl IdentityWallet {
         self.asset_locks
             .operations
             .refused_beside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reported_used(&self) -> MutexGuard<'_, BTreeSet<OutPoint>> {
+        self.asset_locks
+            .operations
+            .reported_used
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }

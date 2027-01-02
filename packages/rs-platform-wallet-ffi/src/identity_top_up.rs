@@ -534,6 +534,11 @@ unsafe fn funding_rows(
 /// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`] and call
 /// again: a new payment.
 ///
+/// Refused once with `ErrorAssetLockAlreadyConsumed` (24, `NotSent`) when that
+/// check finds that Platform has used an earlier lock that paid this identity:
+/// the user may be repeating a top-up that went through. The identity's balance
+/// is read again first. Show the message; the same call made again goes ahead.
+///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
 /// - `identity_id` must point at a 32-byte identity id buffer for the
@@ -716,6 +721,11 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 /// user agreed to a warning that names those locks, pass each to
 /// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`]. A new call
 /// then pays the identity a second time when the earlier top-up executes too.
+///
+/// `ErrorAssetLockAlreadyConsumed` (24) with an outpoint that is all zero is
+/// made once: that check found an earlier lock for this identity used, so the
+/// top-up it was built for has most likely gone through. A new call goes ahead
+/// and pays again.
 ///
 /// `out_asset_lock_outpoint` receives the outpoint of the lock this call
 /// built, on success and on failure alike (a panic included), and is all zero

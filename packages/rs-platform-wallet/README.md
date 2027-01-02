@@ -30,8 +30,13 @@ The contracts are on the types they bind. These rules span more than one type:
   all; the host then passes each to `IdentityWallet::acknowledge_unfinished_lock`
   and starts a new payment. An agreement lasts until the wallet is loaded again.
   A refused registration has given its slot back, so the new one provisions a
-  slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
-  not refused.
+  slot first. When the check itself finds that an earlier lock was used, it
+  refuses the payment once (`EarlierAssetLocksUsed`), because the user may be
+  repeating a payment that went through; the next one passes. A used lock the
+  wallet knows only from the chain, as after a restore, refuses nothing. The
+  stored row of a bound top-up whose lock a node reported used without a proof
+  looks the same, so that one refuses nothing once the wallet is loaded again.
+  Resumes, invitations and the lock builds of `AssetLockManager` are not refused.
 - **A payment from Platform addresses counts from the first step of its call.**
   A transfer, a withdrawal to Core, a top-up of an identity and a shield from
   addresses are begun before anything is awaited for them, the host's recovery
