@@ -90,13 +90,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     }
 
     async fn has_recorded(&self, txid: &Txid) -> bool {
-        self.ledger().read().await.is_ok_and(|info| {
-            info.core_wallet
-                .accounts
-                .all_accounts()
-                .iter()
-                .any(|account| account.has_transaction(txid))
-        })
+        self.ledger()
+            .read()
+            .await
+            .is_ok_and(|info| info.has_recorded(txid))
     }
 }
 

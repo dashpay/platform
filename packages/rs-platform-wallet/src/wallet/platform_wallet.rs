@@ -586,6 +586,13 @@ impl PlatformWalletInfo {
         }
     }
 
+    /// Whether the wallet has the transaction `txid`, also when it dropped the record of it after a
+    /// ChainLock.
+    pub(crate) fn has_recorded(&self, txid: &Txid) -> bool {
+        let accounts = self.core_wallet.accounts.all_accounts();
+        accounts.iter().any(|account| account.has_transaction(txid))
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(core_wallet: ManagedWalletInfo) -> Self {
         Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))

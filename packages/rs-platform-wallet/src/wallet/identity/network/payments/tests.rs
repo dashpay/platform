@@ -10731,7 +10731,7 @@ async fn should_pay_a_contact_from_the_spare_coin_and_never_the_masternode_colla
 enum StoredAs {
     /// A payment this wallet sent, with its payment entry.
     Sent,
-    /// A payment this wallet sent, without a payment entry: its broadcast outcome was unknown.
+    /// A payment this wallet sent, without a payment entry: the send was cut off.
     SentWithoutEntry,
 }
 
@@ -11313,3 +11313,5 @@ async fn should_not_let_a_fork_come_between_reading_the_payments_and_storing_the
     refresh.await.unwrap().unwrap();
     assert_eq!(stored_statuses(&store, txid), [PaymentStatus::Pending]);
 }
+
+mod sent_entry_tests;

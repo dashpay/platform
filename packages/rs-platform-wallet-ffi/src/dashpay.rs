@@ -1366,6 +1366,11 @@ pub unsafe extern "C" fn platform_wallet_reserve_dashpay_payment_address(
 /// The wallet seed is never made resident; every signature is produced
 /// inside the signer's atomic derive-and-sign step.
 ///
+/// The payment is in the contact's payment history with its `memo` after a
+/// success, and as pending after an unconfirmed outcome
+/// (`ErrorTransactionBroadcastUnconfirmed`) if the wallet has the
+/// transaction.
+///
 /// # Seed binding
 ///
 /// The send begins by draining any deferred contact-crypto build for this
@@ -1648,7 +1653,9 @@ pub unsafe extern "C" fn platform_wallet_prepare_dashpay_payment(
 /// stale handle (`ErrorStaleReservationToken`, 34) paid nothing: the inputs are
 /// released, and the contact address is left or returned available unless
 /// the wallet has since seen it paid. An unconfirmed outcome may have
-/// reached the network and keeps both. A payment whose contact address
+/// reached the network and keeps both, and the payment is in the contact's
+/// payment history as pending, with its memo, if the wallet has the
+/// transaction. A payment whose contact address
 /// another payment took while it waited is refused with the same
 /// `ErrorStaleReservationToken` (34), nothing sent, inputs released: prepare
 /// again. `wallet_handle` must name the wallet the payment
