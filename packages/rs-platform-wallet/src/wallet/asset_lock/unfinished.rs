@@ -218,6 +218,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(if consumed {
             LockReconciliation::Consumed { identity: None }
         } else {
+            self.told_used().remove(out_point);
             LockReconciliation::Unconsumed
         })
     }

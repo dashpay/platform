@@ -233,6 +233,30 @@ async fn should_count_a_payment_whose_used_report_could_not_be_stored() {
     tracking.assert_passes(payment).await;
 }
 
+/// A node that lacks the query answers as a network that does not serve it, also after another
+/// node proved the report wrong.
+#[tokio::test]
+async fn should_count_a_payment_reported_used_once_a_proof_contradicts_the_report() {
+    let recipients = paying(&[PAYEE], 1_000_000, CHANGE);
+    let payment = repeated(&recipients);
+    let tracking = unfinished_payment(test_sdks::sdk_pinned_at(15), ChainLocked).await;
+    tracking.report_used().await;
+    tracking.assert_passes(payment).await;
+
+    tracking
+        .wallet
+        .identity()
+        .asset_locks
+        .settle_proved_state(&out_point(), &StoredAssetLockInfo::NotPresent)
+        .await
+        .unwrap();
+
+    assert_eq!(tracking.row().await.status, ChainLocked);
+    tracking
+        .assert_refused_beside(payment, &[out_point()])
+        .await;
+}
+
 /// The network can prove the report right or wrong, so a read that fails decides nothing.
 #[tokio::test]
 async fn should_count_a_payment_reported_used_while_its_state_cannot_be_read() {

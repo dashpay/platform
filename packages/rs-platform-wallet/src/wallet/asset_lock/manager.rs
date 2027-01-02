@@ -64,6 +64,9 @@ pub(super) struct AssetLockOperations {
     /// [`RecoveredFromChain`](super::AssetLockStatus::RecoveredFromChain) since, as those of locks
     /// rebuilt from the chain are, and nothing stored tells the two apart. In memory only.
     pub(super) reported_used: std::sync::Mutex<BTreeSet<OutPoint>>,
+    /// Those of [`Self::reported_used`] whose report is stored, so that the resume told the user of
+    /// it, and that no proof contradicted since. In memory only.
+    pub(super) told_used: std::sync::Mutex<BTreeSet<OutPoint>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,
     /// Outpoints whose resume gave up on the broadcast transport and now has a readiness-deferred

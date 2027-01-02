@@ -163,9 +163,9 @@ impl IdentityWallet {
     /// - A recovered lock of a bound top-up: a restored wallet holds one for every past top-up. One
     ///   sent from this device and interrupted before its proof looks the same.
     /// - An unbound top-up or a payment to someone else whose resume a node answered with "already
-    ///   used". The user was told so, and no later resume says more. When the node was wrong, both
-    ///   pay. Only this process knows of the answer, so once the wallet is loaded again the lock
-    ///   blocks until its next resume.
+    ///   used", as long as no proof says otherwise. The user was told so, and no later resume says
+    ///   more. When the node was wrong, both pay. Only this process knows of the answer, so once the
+    ///   wallet is loaded again the lock blocks until its next resume.
     ///
     /// Any other recovered lock of the second kind blocks there as well. A ChainLock buried it
     /// before its proof was stored, so it was never submitted, and its resume pays. One rebuilt from
@@ -243,6 +243,7 @@ impl IdentityWallet {
         not_served: &BTreeSet<OutPoint>,
     ) -> WalletResult<Vec<BlockingLock>> {
         let reported_used = self.reported_used();
+        let told_used = self.asset_locks.told_used();
         // A row takes the recovered status from the chain only before it holds a proof, so before
         // its lock can be submitted here. A lock submitted here takes it too, when a node reports
         // the lock used. An unbound top-up that counts here names its identity, which nothing on
@@ -252,9 +253,8 @@ impl IdentityWallet {
                 && lock.funding_type != AssetLockFundingType::IdentityTopUpNotBound
                 && !reported_used.contains(&lock.out_point)
         };
-        let is_used_as_far_as_can_be_known = |out_point: &OutPoint| {
-            reported_used.contains(out_point) && not_served.contains(out_point)
-        };
+        let is_used_as_far_as_can_be_known =
+            |out_point: &OutPoint| told_used.contains(out_point) && not_served.contains(out_point);
         match payment {
             NewLockPayment::Registration | NewLockPayment::TopUp { .. } => Ok(self
                 .unfinished_locks_of(info)?
