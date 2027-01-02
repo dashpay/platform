@@ -35,7 +35,8 @@ type Turn = Arc<Mutex<()>>;
 /// anything later of that wallet, so an older state never lands over a newer one and a sync
 /// position never lands before owed rows it covers. A change the backend refuses for good, at once
 /// or when it is written again, is dropped: the same call would keep failing, and would block
-/// everything after it.
+/// everything after it. Only what a registration must store first is kept, and does block it
+/// ([`CommitQueue::register_owing`]).
 ///
 /// What is owed is in memory only; a restart forgets it, as it forgets the positions that would
 /// have covered it.
@@ -64,6 +65,9 @@ pub(crate) struct WalletCommits {
 /// A write a wallet owes its backend.
 enum Owed {
     Changes(Box<PlatformWalletChangeSet>),
+    /// What nothing later of the wallet may be stored without ([`CommitQueue::register_owing`]).
+    /// Stays owed after every refusal, also one for good.
+    First(Box<PlatformWalletChangeSet>),
     /// Kept apart from the changes, which could not be merged across it.
     Truncation(ChainTruncation),
 }
@@ -102,7 +106,27 @@ impl CommitQueue {
     /// The commits of a wallet as it is registered under `wallet_id`: called where the wallet
     /// manager takes the wallet in, under the same lock, as [`Self::retire`] is where it goes out.
     pub(crate) fn register(&self, wallet_id: WalletId) -> Arc<WalletCommits> {
-        let commits = Arc::new(self.unregistered(wallet_id));
+        self.register_owing(wallet_id, PlatformWalletChangeSet::default())
+    }
+
+    /// [`Self::register`] a wallet that stores nothing until `first` is on disk, because something
+    /// stored before it would do harm. Writes nothing itself.
+    ///
+    /// For as long as the backend refuses `first`, every other write of the wallet fails as
+    /// [`PersistenceErrorKind::Transient`], which is what it is for that write, and the ones that
+    /// can be owed are. Nothing bounds those, as nothing does while a backend answers every write
+    /// that way: they are dropped with the process or the wallet. A wallet that is removed
+    /// meanwhile forgets `first` too, so whoever registers the wallet next has to find it again.
+    pub(crate) fn register_owing(
+        &self,
+        wallet_id: WalletId,
+        first: PlatformWalletChangeSet,
+    ) -> Arc<WalletCommits> {
+        let commits = self.unregistered(wallet_id);
+        if !first.is_empty() {
+            locked(&commits.owed).push_back(Owed::First(Box::new(first)));
+        }
+        let commits = Arc::new(commits);
         locked(&self.wallets).insert(wallet_id, Arc::clone(&commits));
         commits
     }
@@ -432,11 +456,11 @@ impl WalletCommits {
     fn write_owed(&self, owed: &mut VecDeque<Owed>) -> Result<(), PersistenceError> {
         // Taken out while it is written, so one whose store panics is not tried again.
         while let Some(write) = owed.pop_front() {
-            if self.is_retired() && matches!(write, Owed::Changes(_)) {
+            if self.is_retired() && !matches!(write, Owed::Truncation(_)) {
                 continue;
             }
             let written = self.lost_if_it_panics(|| match &write {
-                Owed::Changes(changeset) => {
+                Owed::Changes(changeset) | Owed::First(changeset) => {
                     self.backend.store(self.wallet_id, (**changeset).clone())
                 }
                 Owed::Truncation(truncation) => self.store_truncation(truncation).map(|_| {
@@ -450,6 +474,18 @@ impl WalletCommits {
             });
             match written {
                 Ok(()) => {}
+                Err(error) if matches!(write, Owed::First(_)) => {
+                    owed.push_front(write);
+                    // The caller's own change was not offered: nothing of it is stored, whatever
+                    // became of this one, and it is not refused for good.
+                    return Err(PersistenceError::backend_with_kind(
+                        PersistenceErrorKind::Transient,
+                        format!(
+                            "the stored copy of an earlier payment could not be deleted, and the \
+                             wallet stores nothing new before that: {error}"
+                        ),
+                    ));
+                }
                 Err(error) if error.is_reissuable() => {
                     owed.push_front(write);
                     return Err(error);

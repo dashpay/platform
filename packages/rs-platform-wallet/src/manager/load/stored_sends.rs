@@ -9,6 +9,14 @@
 //! then the next load does it. The record takes the time of the row, so the age of the payment goes
 //! on from there.
 //!
+//! The row of a payment that misses a coin is deleted before the wallet stores anything else. The
+//! user sees such a payment as gone and may pay again, and the coin can still come: with the coin
+//! in the store and the row still there, a later load would send the first payment too.
+//!
+//! A wallet that is registered without a load, by an import of its phrase, starts with no coins and
+//! no history, so it sends nothing of an earlier registration and deletes its rows in the same way.
+//! The chain brings back what the network has.
+//!
 //! The store is not asked whether it has a record of the transaction. The record would have taken
 //! the row with it, and a host keeps one record for all its wallets: the one it has can be that of
 //! another wallet, which the payment went to. The coins tell: a payment this wallet has recorded
@@ -48,6 +56,8 @@ pub(super) struct StoredSends {
 pub(super) struct FoundRows {
     /// Every row, for the store to delete.
     pub(super) all: BTreeSet<Txid>,
+    /// Those of payments that miss a coin.
+    skipped: BTreeSet<Txid>,
     /// Those applied to the wallet, for the store to record, with the time of the row. A parent
     /// comes before its child.
     applied: Vec<(Txid, u64)>,
@@ -158,14 +168,56 @@ impl StoredSends {
                  deleted and not sent: the payment is recorded already, the coin went to another \
                  transaction, or the store never got the coin"
             );
+            replayed.rows.skipped.insert(row.transaction.txid());
         }
         replayed
     }
 }
 
+impl FoundRows {
+    /// What the wallet has to store before anything else: the deletion of every row whose payment
+    /// misses a coin.
+    pub(super) fn to_store_first(&self) -> PlatformWalletChangeSet {
+        deletion_of(&self.skipped)
+    }
+}
+
+/// What a wallet that is registered without a load has to store before anything else: the deletion
+/// of every row an earlier registration of it left.
+pub(in crate::manager) async fn forget_stored_sends<P: PlatformWalletPersistence + 'static>(
+    persister: &Arc<P>,
+    wallet_id: WalletId,
+) -> Result<PlatformWalletChangeSet, PersistenceError> {
+    let rows = StoredSends::read(persister, wallet_id).await?.rows.all;
+    if !rows.is_empty() {
+        tracing::warn!(
+            wallet_id = %hex::encode(wallet_id),
+            ?rows,
+            "registration: payments stored before the wallet was registered anew are not sent; \
+             their rows are deleted"
+        );
+    }
+    Ok(deletion_of(&rows))
+}
+
+/// Empty for no rows.
+fn deletion_of(rows: &BTreeSet<Txid>) -> PlatformWalletChangeSet {
+    if rows.is_empty() {
+        return PlatformWalletChangeSet::default();
+    }
+    PlatformWalletChangeSet {
+        core: Some(CoreChangeSet {
+            pending_broadcasts: rows.iter().map(|txid| (*txid, None)).collect(),
+            ..CoreChangeSet::default()
+        }),
+        ..PlatformWalletChangeSet::default()
+    }
+}
+
 /// Delete every row in `rows`, and have the record of an applied transaction stored with that,
 /// unless the wallet does not hold it any more. Reads the record and stores it under the wallets'
-/// lock, so nothing the wallet learns later is overwritten.
+/// lock, so nothing the wallet learns later is overwritten. The registration owes the deletions of
+/// [`FoundRows::to_store_first`] already; they are written here too.
 ///
 /// The rows come with the commits of the registration that replayed them. One that was removed
 /// since keeps its rows, also when the wallet is registered again: that registration did not read
@@ -174,10 +226,27 @@ pub(super) fn replace_rows_with_records(
     wallets: &WalletManager<PlatformWalletInfo>,
     rows: Vec<(Arc<WalletCommits>, FoundRows)>,
 ) {
-    for (commits, FoundRows { mut all, applied }) in rows {
+    for (commits, found) in rows {
+        let FoundRows {
+            mut all,
+            skipped,
+            applied,
+        } = found;
         if commits.is_retired() {
             continue;
         }
+        if !skipped.is_empty() {
+            if let Err(error) = commits.settle() {
+                tracing::warn!(
+                    wallet_id = %hex::encode(commits.wallet_id()),
+                    ?skipped,
+                    %error,
+                    "load: the wallet could not store everything it has to; the rows of payments \
+                     that miss a coin may still be there"
+                );
+            }
+        }
+        all.retain(|txid| !skipped.contains(txid));
         let Some(info) = wallets.get_wallet_info(&commits.wallet_id()) else {
             continue;
         };

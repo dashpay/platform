@@ -1,5 +1,6 @@
 //! Wallet creation, registration, and removal on [`PlatformWalletManager`].
 
+use crate::manager::load::stored_sends::forget_stored_sends;
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -130,7 +131,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     #[allow(clippy::type_complexity)]
-    async fn register_wallet(
+    pub(super) async fn register_wallet(
         &self,
         mut wallet: Wallet,
         birth_height_override: Option<u32>,
@@ -338,6 +339,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 }
             };
 
+        let store_first = forget_stored_sends(&self.persister, registration_wallet_id)
+            .await
+            .map_err(PlatformWalletError::from_load_failure)?;
+
         // Lock cursors before the manager. Seed and settle backfill before publishing to SPV. A
         // predecessor may have committed after the snapshot: its durable cursor wins even if the
         // snapshot has no row. Carry a lower in-memory cursor as a reset in the inherited epoch.
@@ -392,7 +397,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         other
                     )),
                 })?;
-            let commits = self.commits.register(wallet_id);
+            let commits = self.commits.register_owing(wallet_id, store_first);
             let host_cursor = durable_cursors
                 .get(&wallet_id)
                 .map(|entry| entry.height)

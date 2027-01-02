@@ -26,7 +26,10 @@ The contracts are on the types they bind. These rules span more than one type:
   `CoreWallet::send_stored`. The row goes with the record of its transaction, or
   once the transaction was not sent or has lost; a load records and sends what
   is left, but for a row older than a send is replayed for
-  (`is_past_replay_limit`). "Not sent" is answered only once the row is gone,
+  (`is_past_replay_limit`), or whose payment misses a coin. That last row is
+  deleted before the wallet stores anything else (`CommitQueue::register_owing`),
+  as the coin may still come, and so are all rows when the wallet is registered
+  without a load. "Not sent" is answered only once the row is gone,
   so that a payment the user makes again is not joined by the first one. A
   payment that could not be stored is not sent. Without
   `PersistenceCapabilities::DURABLE_SENDS` nothing is stored, and a process

@@ -120,6 +120,35 @@ async fn should_send_nothing_of_a_removed_wallet() {
     process.end().await;
 }
 
+/// A wait for peers lasts up to 90 seconds, and the wallet can go meanwhile. The peers it then
+/// finds get nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_nothing_of_a_wallet_removed_while_the_pass_waits_for_peers() {
+    let (phone, _) = phone_with_a_stored_payment().await;
+    let process = phone.process([]);
+    let search = process.network.hold_peer_search().await;
+    process.manager.load_from_persistor().await.unwrap();
+    eventually("the pass waits for peers", async || {
+        process.resends().is_resending()
+    })
+    .await;
+    process
+        .manager
+        .remove_wallet(&phone.wallet_id())
+        .await
+        .unwrap();
+    assert_eq!(process.resends().waiting(), 1);
+
+    drop(search);
+
+    eventually("the wallet is forgotten", async || {
+        process.resends().waiting() == 0
+    })
+    .await;
+    assert!(process.network.handed().is_empty());
+    process.end().await;
+}
+
 /// The app was started in time and then waited for a network for days.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_not_send_a_payment_that_became_too_old_while_it_waited() {

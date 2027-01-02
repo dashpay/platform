@@ -347,6 +347,47 @@ final class PendingBroadcastPersistenceTests: XCTestCase {
         }
     }
 
+    /// Rust keeps a wallet from storing anything until such a deletion is taken,
+    /// so "never" must not be the answer for a row that a load hands back.
+    func testShouldNeverRefuseForGoodToDeleteARowItHandsBack() throws {
+        let gone = [Change.delete(txid: pending(0x11).txid)]
+        let (container, handler) = try makeHandler()
+        try round(handler, [.store(pending(0x11))])
+        XCTAssertEqual(deliver(handler, gone), Answers(rows: 0, end: 0))
+        XCTAssertTrue(try storedRows(container).isEmpty)
+        XCTAssertEqual(deliver(handler, gone), Answers(rows: 0, end: 0), "no such row")
+
+        // Refused for good only where no row is handed back either.
+        let unknown = try DashModelContainer.createInMemory()
+        let context = ModelContext(unknown)
+        context.insert(PersistentWallet(walletId: walletId))
+        context.insert(PersistentPendingBroadcast(
+            networkRaw: Network.testnet.rawValue, walletId: walletId, txid: pending(0x11).txid,
+            transactionData: Data([1]), storedAtMs: 1))
+        try context.save()
+        let noNetwork = PlatformWalletPersistenceHandler(modelContainer: unknown)
+        XCTAssertEqual(
+            deliver(noNetwork, gone), Answers(rows: PlatformWalletPersistRC.constraint, end: 0))
+        XCTAssertEqual(try loaded(noNetwork), [])
+    }
+
+    /// A row whose deletion cannot be saved is still read, and other rows are
+    /// still saved: Rust may not take the failure for "it cannot come back".
+    func testShouldStillHandBackARowWhoseDeletionCannotBeSaved() throws {
+        try withStoreFile { url, handler in
+            try round(handler, [.store(pending(0x11))])
+            try refuse("DELETE", at: url)
+            let answers = deliver(handler, [.delete(txid: pending(0x11).txid)])
+            XCTAssertEqual(answers, Answers(rows: 0, end: 1))
+
+            let next = PlatformWalletPersistenceHandler(
+                modelContainer: try DashModelContainer.create(url: url), network: .testnet)
+            XCTAssertEqual(try loaded(next), [pending(0x11)])
+            XCTAssertEqual(deliver(next, [.store(pending(0x22))]), Answers(rows: 0, end: 0))
+            XCTAssertEqual(try loaded(next), [pending(0x11), pending(0x22)])
+        }
+    }
+
     /// No answer is not the same as no payments.
     func testShouldFailTheLoadWhenTheStoreCannotBeRead() throws {
         let (container, handler) = try makeHandler()
