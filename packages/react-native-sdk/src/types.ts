@@ -723,9 +723,10 @@ export interface PrivateContactSyncReport {
  * What a {@link PendingOperation} does. Branch on `kind`, with a default: a
  * later version can name kinds that are `unknown` here.
  *
- * `unknown` is a kind the SDK has no case for, by the number `tag` the wallet
- * keeps it under. On both platforms that is an identity registration paid by an
- * asset lock (3), and a kind a newer version of the wallet recorded.
+ * `unknown` is a kind the SDK or this package has no case for, by the number
+ * `tag` the wallet keeps it under. On both platforms that is an identity
+ * registration paid by an asset lock (3), and a kind a newer version of the
+ * wallet recorded.
  *
  * With `tag` 0 and the status `unreadable`, the wallet cannot read the record at
  * all, on both platforms: see {@link PendingOperationStatus}.
