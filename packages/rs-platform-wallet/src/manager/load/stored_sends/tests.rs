@@ -348,6 +348,14 @@ async fn recorded_payment(phone: &mut Phone, value: u64, first_seen: u64) -> Tra
     payment
 }
 
+/// The first changeset after the `stored_before` ones of earlier processes only deletes rows.
+fn assert_deletes_rows_first(process: &Process, stored_before: usize) {
+    let committed = process.persister().committed(&process.wallet_id());
+    let first = committed[stored_before].core.as_ref().unwrap();
+    assert!(first.has_only_pending_broadcasts(), "{first:?}");
+    assert!(first.pending_broadcasts.values().all(Option::is_none));
+}
+
 /// The record and the row can both be in the store. What the record says about the payment holds for
 /// the row too: one is as old as the other, and a lost coin is missing for both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -364,11 +372,13 @@ async fn should_not_send_from_its_row_a_payment_that_was_given_up() {
         assert_eq!(given_up.input.len(), 2);
         phone.left_unfinished(&[(&given_up, stored_at_ms)]);
         if lost_a_coin {
-            phone.lose_coin(given_up.input[0].previous_output, outside(9).txid);
+            phone.lose_coin(given_up.input[0].previous_output, Some(outside(9).txid));
         }
+        let stored_before = phone.store().committed(&phone.wallet_id()).len();
 
         let process = phone.launch([]).await;
 
+        assert_deletes_rows_first(&process, stored_before);
         assert_eq!(process.coins().await, phone.coins(), "its coins are free");
         assert!(!process.has_recorded(&given_up.txid()).await);
         assert!(process.rows().is_empty());
@@ -376,6 +386,29 @@ async fn should_not_send_from_its_row_a_payment_that_was_given_up() {
         assert!(process.network.handed().is_empty());
         process.end().await;
     }
+}
+
+/// Nothing says that the payment lost the coin, so its record is replayed. Its row finds the other
+/// coin taken by that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_a_recorded_payment_once_though_the_store_lacks_one_of_its_coins() {
+    let mut phone = Phone::with_coins(&[COIN, COIN]).await;
+    let now = now_ms();
+    let recorded = recorded_payment(&mut phone, COIN + PAYMENT, now / 1000).await;
+    phone.left_unfinished(&[(&recorded, now)]);
+    phone.lose_coin(recorded.input[0].previous_output, None);
+    let stored_before = phone.store().committed(&phone.wallet_id()).len();
+
+    let process = phone.launch([]).await;
+
+    assert_deletes_rows_first(&process, stored_before);
+    assert!(process.rows().is_empty());
+    handed(&process, &[recorded.txid()]).await;
+    assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
+    let coins = process.coins().await;
+    assert_eq!(coins.len(), 1, "only its change");
+    assert_eq!(coins[0].txid, recorded.txid());
+    process.end().await;
 }
 
 /// The user paid again once the first payment was given up, and the app was killed before the record

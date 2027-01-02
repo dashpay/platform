@@ -169,12 +169,15 @@ impl Phone {
         self.recorded_at.insert(txid, first_seen);
     }
 
-    /// The transaction `by` is in a block and spent `coin`.
-    pub(crate) fn lose_coin(&mut self, coin: OutPoint, by: Txid) {
+    /// The store has `coin` no more: the transaction `by`, which is in a block, spent it. Without
+    /// `by` the store never got the coin.
+    pub(crate) fn lose_coin(&mut self, coin: OutPoint, by: Option<Txid>) {
         let account = self.managed.first_bip44_managed_account_mut().unwrap();
         account.utxos.remove(&coin).unwrap();
         self.managed.update_balance();
-        self.taken.insert(coin, by);
+        if let Some(by) = by {
+            self.taken.insert(coin, by);
+        }
     }
 
     /// The rows an earlier process left for `transactions`, each with the time it was stored at.
@@ -294,6 +297,10 @@ pub(crate) struct Process {
 impl Process {
     pub(crate) fn persister(&self) -> &RecordingPersister {
         &self.manager.persister
+    }
+
+    pub(crate) fn wallet_id(&self) -> WalletId {
+        self.wallet_id
     }
 
     pub(crate) async fn wallet(&self) -> Arc<PlatformWallet> {

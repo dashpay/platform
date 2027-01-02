@@ -811,7 +811,8 @@ pub struct WalletRestoreEntryFFI {
     /// The wallet's other unconfirmed transactions whose bytes the host has,
     /// in any order: received ones, sends no unspent coin names any more and
     /// the funding transactions of asset locks. They are never replayed. The
-    /// load reads them to find those that can never confirm.
+    /// load reads them to find those that can never confirm, and those it gave
+    /// up before their coins were used again.
     /// Same ownership as `unconfirmed_outgoing_tx_records`; `null` / `0` when
     /// there are none.
     pub unconfirmed_related_tx_records: *const UnconfirmedOutgoingTxRecordFFI,

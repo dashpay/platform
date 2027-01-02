@@ -7310,14 +7310,15 @@ fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut Client
             ),
         )
     };
-    let related: Vec<_> = decode_unconfirmed_records(entry, related)
+    let related_txs: Vec<_> = decode_unconfirmed_records(entry, related)
         .into_iter()
         .map(|(_, tx)| tx)
         .collect();
     let coins: Vec<StoredInputCoin> = coins.iter().map(stored_input_coin).collect();
     let first_seen = sends
         .iter()
-        .map(|send| (dashcore::Txid::from_byte_array(send.txid), send.first_seen))
+        .chain(related)
+        .map(|row| (dashcore::Txid::from_byte_array(row.txid), row.first_seen))
         .collect();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -7326,7 +7327,7 @@ fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut Client
     let offered = sends.len();
     let unreadable = offered - state.unconfirmed_outgoing_txs.len();
     let left_out =
-        leave_out_transactions_that_cannot_confirm(state, &related, &coins, &first_seen, now);
+        leave_out_transactions_that_cannot_confirm(state, &related_txs, &coins, &first_seen, now);
     let cannot_confirm = left_out.cannot_confirm.len();
     if offered == 0 && cannot_confirm == 0 {
         return;
@@ -17797,18 +17798,20 @@ mod tests {
         let forgotten = spending(&[funding(8)]);
         // As old, but its change is confirmed, so only its own row is behind.
         let settled = spending(&[funding(10)]);
+        // As old, and its coin went to a payment that is not final yet.
+        let replaced = spending(&[funding(11)]);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("a clock after 1970")
             .as_secs();
         let transactions = [
-            &newer, &older, &lost, &child, &forgotten, &settled, &related,
+            &newer, &older, &lost, &child, &forgotten, &settled, &related, &replaced,
         ];
         let mut bodies = transactions.map(serialize);
         let records: Vec<_> = transactions
             .iter()
             .zip(&mut bodies)
-            .zip([now, 1, 2, 3, 4, 5, 0])
+            .zip([now, 1, 2, 3, 4, 5, 0, 6])
             .map(|((tx, body), first_seen)| UnconfirmedOutgoingTxRecordFFI {
                 txid: *tx.txid().as_byte_array(),
                 tx_bytes: body.as_mut_ptr(),
@@ -17830,6 +17833,7 @@ mod tests {
             claim(funding(5), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
             claim(funding(8), *forgotten.txid().as_byte_array(), 0),
             claim(funding(10), *settled.txid().as_byte_array(), 0),
+            claim(funding(11), [8; 32], 0),
         ];
 
         let coin = |(txid, vout): (Txid, u32), value_duffs, is_confirmed| UtxoRestoreEntryFFI {
@@ -17863,6 +17867,7 @@ mod tests {
             coin((lost.txid(), 1), 100_000, true),
             coin((forgotten.txid(), 0), 1_000_000, false),
             coin((settled.txid(), 0), 10_000_000, true),
+            coin((replaced.txid(), 0), 100_000_000, false),
         ];
         let mut entry = WalletRestoreEntryFFI {
             wallet_id: wallet.wallet_id,
@@ -17896,7 +17901,7 @@ mod tests {
                     settled.clone(),
                     newer.clone()
                 ],
-                (10_100_001, 1_011_110)
+                (10_100_001, 101_011_110)
             )
         );
 
