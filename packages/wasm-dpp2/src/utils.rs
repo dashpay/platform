@@ -334,6 +334,16 @@ pub fn try_from_options_mut<T: RefMutFromWasmAbi<Abi = u32>>(
     Ok(unsafe { T::ref_mut_from_abi(ptr) })
 }
 
+/// Borrow mutably the wrapper behind a JS value that was already read from its options, where
+/// reading the property again could give another object.
+pub fn try_to_wasm_mut<T: RefMutFromWasmAbi<Abi = u32>>(
+    value: &JsValue,
+    class_name: &str,
+) -> WasmDppResult<T::Anchor> {
+    let ptr = wasm_ptr_of_js_val(value, class_name)?;
+    Ok(unsafe { T::ref_mut_from_abi(ptr) })
+}
+
 /// [`try_from_options_mut`] for an optional property: `Ok(None)` when it is undefined or null.
 ///
 /// The property is read once, so the object borrowed is the one checked, and an error reading

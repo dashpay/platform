@@ -183,8 +183,11 @@ console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.execut
 console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
 ```
 
-Use a document with its original entropy for a create. Supply a `TokenTransition`
-with nonce `0n` for automatic assignment. Rust reserves the nonce ranges and signs.
+Use a document with its original entropy for a create. Building the batch gives that
+`Document` the id it is created with, which commits to a nonce reserved then, so read
+`document.id` after `build()`. Give each create its own `Document`: one object holds one id.
+Supply a `TokenTransition` with nonce `0n` for automatic assignment. Rust reserves the
+nonce ranges and signs.
 Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
 call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
 settle reservations against proved state: it returns `'stillPending'` while no proof

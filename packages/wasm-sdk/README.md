@@ -320,6 +320,10 @@ console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.execut
 console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
 ```
 
+`buildBatch` gives the `Document` of each `documentCreate` the id it is created
+with, which commits to a nonce reserved then, so read `document.id` after it.
+Give each create its own `Document`: one object holds one id.
+
 Use `0n` for an automatically assigned token nonce. A fee share action is an
 item too, `{ type: 'share', transition }` with a `ShareTransition`, numbered
 the same way (see [Fee shares](#fee-shares)). This binding supplies an
