@@ -1,7 +1,10 @@
 package org.dashfoundation.example.ui.identity
 
-import org.dashfoundation.dashsdk.persistence.dao.IdentityDao
+import androidx.room.withTransaction
+import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.fetchedIdentityPublicKeys
+import org.dashfoundation.dashsdk.persistence.mergeFetchedPublicKeys
 
 /**
  * Read [identity] from Platform again and store what changed (← Swift
@@ -9,17 +12,20 @@ import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
  *
  * An identity a wallet holds goes through [refreshInWallet], the wallet's own proved refresh:
  * Rust takes in the balance, revision and keys, and its persister writes the rows. Null when
- * that wallet is not loaded. Any other identity is read with [fetch], whose JSON's balance and
- * revision are stored here.
+ * that wallet is not loaded. Any other identity is read with [fetch], whose JSON's balance,
+ * revision and keys are stored here, together or not at all.
  *
  * @param fetchNetworkRaw the network [fetch] and [refreshInWallet] ask. The screen stays open
  *   over a network switch, and the same id can be another identity's state there.
- * @throws IllegalStateException when nothing can be asked; its message is for the person.
+ * @throws IllegalStateException when nothing can be asked, or a wallet took the identity over
+ *   while it was fetched; its message is for the person.
+ * @throws org.dashfoundation.dashsdk.errors.DashSdkError.SerializationError when the fetched
+ *   keys cannot all be read; nothing is stored then.
  */
 internal suspend fun refreshIdentityRow(
     identity: IdentityEntity,
     fetchNetworkRaw: Int,
-    dao: IdentityDao,
+    database: DashDatabase,
     refreshInWallet: (suspend () -> Unit)?,
     fetch: suspend () -> String?,
     nowMillis: Long = System.currentTimeMillis(),
@@ -34,8 +40,15 @@ internal suspend fun refreshIdentityRow(
         return
     }
     val json = fetch() ?: return
-    dao.updateFetchedBalance(
-        identity.identityId, fetchNetworkRaw, fetchedIdentityLong(json, "balance"), nowMillis,
-    )
-    dao.raiseRevision(identity.identityId, fetchNetworkRaw, fetchedIdentityLong(json, "revision"), nowMillis)
+    val id = identity.identityId
+    val keys = fetchedIdentityPublicKeys(json, id)
+    database.withTransaction {
+        val dao = database.identityDao()
+        check(dao.getByIdentityId(id)?.walletId == null) {
+            "A wallet took over this identity during the refresh. Refresh it again."
+        }
+        dao.updateFetchedBalance(id, fetchNetworkRaw, fetchedIdentityLong(json, "balance"), nowMillis)
+        dao.raiseRevision(id, fetchNetworkRaw, fetchedIdentityLong(json, "revision"), nowMillis)
+        database.mergeFetchedPublicKeys(id, fetchNetworkRaw, keys)
+    }
 }

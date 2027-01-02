@@ -9,7 +9,9 @@ import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.dao.IdentityDao
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
+import org.dashfoundation.dashsdk.persistence.fetchedIdentityPublicKeys
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.VotingKeyAssignment
 import org.dashfoundation.dashsdk.voting.MasternodeRecordedVotingKey
@@ -23,6 +25,7 @@ import org.dashfoundation.dashsdk.voting.MasternodeVotingKeySlot
 import org.dashfoundation.dashsdk.voting.isVotingOnlyIdentity
 import org.dashfoundation.dashsdk.voting.MasternodeVotingLoadedIdentity
 import org.dashfoundation.dashsdk.voting.recordedVotingKey
+import org.dashfoundation.example.util.Base58
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,7 +139,7 @@ class LoadIdentityVotingKeyTest {
 
         // ...and a save of an unseen id with that stale, unpicked type still writes User.
         val stale = saveLoadedIdentity(
-            dao, entries, unseenId, testnet, 1L, null,
+            db, entries, unseenId, testnet, 1L, emptyList(), null,
             pickedType = inferredForKnown, typePicked = false, votingKey = null,
         )
         assertEquals(LoadSaveResult.Saved, stale)
@@ -194,6 +197,41 @@ class LoadIdentityVotingKeyTest {
         save(pickedType = LoadIdentityType.USER, typePicked = false, revision = 5)
 
         assertEquals(1L, dao.getByIdentityId(identityId)!!.revision)
+    }
+
+    private fun fetchedKeys(extra: String = "") = fetchedIdentityPublicKeys(
+        """{"publicKeys":[{"id":4,"purpose":0,"securityLevel":2,"contractBounds":null,"type":0,""" +
+            """"readOnly":false,"data":"AgICAg=="$extra}]}""",
+        identityId,
+    )
+
+    private suspend fun storedKeys() = db.publicKeyDao().getByIdentityId(Base58.encode(identityId))
+
+    @Test
+    fun shouldStoreTheFetchedKeysAndKeepAPrivateKeyOnTheNextLoad() = runBlocking {
+        save(pickedType = LoadIdentityType.USER, typePicked = false, publicKeys = fetchedKeys())
+        assertEquals(listOf(4), storedKeys().map { it.keyId })
+        db.publicKeyDao().update(storedKeys().single().copy(privateKeyKeychainIdentifier = "privkey.ab"))
+
+        save(
+            pickedType = LoadIdentityType.USER, typePicked = false,
+            publicKeys = fetchedKeys(extra = ""","totalBudget":9"""),
+        )
+
+        val key = storedKeys().single()
+        assertEquals(9L to "privkey.ab", key.totalBudget to key.privateKeyKeychainIdentifier)
+    }
+
+    /** The wallet's persister writes the keys of an identity a wallet holds. */
+    @Test
+    fun shouldLeaveTheKeysOfAWalletsIdentityAlone() = runBlocking {
+        val walletId = ByteArray(32) { 9 }
+        db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = testnet))
+        dao.upsert(row(type = "User").copy(walletId = walletId))
+
+        save(pickedType = LoadIdentityType.USER, typePicked = false, publicKeys = fetchedKeys())
+
+        assertTrue(storedKeys().isEmpty())
     }
 
     @Test
@@ -553,12 +591,14 @@ class LoadIdentityVotingKeyTest {
         masternodeRole: MasternodeVotingLoadedIdentity.Role? = null,
         newRowType: LoadIdentityType? = null,
         revision: Long = 0,
+        publicKeys: List<PublicKeyEntity> = emptyList(),
     ): LoadSaveResult = saveLoadedIdentity(
-        dao = dao,
+        database = db,
         entries = entries,
         identityId = identityId,
         networkRaw = testnet,
         balance = 42L,
+        publicKeys = publicKeys,
         alias = alias,
         pickedType = pickedType,
         typePicked = typePicked,
@@ -1009,11 +1049,12 @@ class LoadIdentityVotingKeyTest {
         val proTxHash = ByteArray(32) { 0x5a }
 
         val result = saveLoadedIdentity(
-            dao = dao,
+            database = db,
             entries = entries,
             identityId = identityId,
             networkRaw = testnet,
             balance = 1L,
+            publicKeys = emptyList(),
             alias = null,
             pickedType = LoadIdentityType.MASTERNODE,
             typePicked = true,
