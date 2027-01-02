@@ -21,6 +21,13 @@ class DocumentDeleteByValuesTest {
         assertEquals("o", documentOwner(found))
     }
 
+    /** A search result names every system field, null for one the document does not have. */
+    @Test
+    fun `should leave out a creation time the document does not have`() {
+        val found = """{"${'$'}id":"d","${'$'}ownerId":"o","${'$'}createdAt":null,"postId":"p"}"""
+        assertEquals(parse("""{"postId":"p"}"""), indexOnlyDeleteValues(parse(found)))
+    }
+
     @Test
     fun `should carry every property, also one named like a wrapper or a system field`() {
         val found = """{"${'$'}id":"d","${'$'}ownerId":"o","data":{"x":1},"postId":"p","id":"i","ownerId":"w"}"""
