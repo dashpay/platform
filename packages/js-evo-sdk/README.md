@@ -187,7 +187,13 @@ Use a document with its original entropy for a create. Supply a `TokenTransition
 with nonce `0n` for automatic assignment. Rust reserves the nonce ranges and signs.
 Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
 call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
-settle reservations against proved state and `free()` when finished with the intent.
+settle reservations against proved state: it returns `'stillPending'` while no proof
+ends the batch, and `'included'` (executed, or refused with a fee) or
+`'firstNonceConsumed'` once one does. The last does not say that the batch never executed:
+call `resolveByHash()`. A missing receipt proves nothing, since the node asked may not have
+it: keep the intent, and sign the items again only once you know that the batch did not
+execute. Call `free()` when finished with the intent, also after a refusal: a batch every
+node refused on arrival holds its nonces until then.
 
 All four full-transition waits and `BatchIntent.wait()` return a
 `StateTransitionWaitResult`. Read the payload through `wait.result`, including

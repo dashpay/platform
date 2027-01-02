@@ -68,6 +68,7 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::v0_metho
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0;
+use dpp::state_transition::batch_transition::TokenMintToPoolTransition;
 use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
@@ -270,13 +271,13 @@ async fn should_release_only_proved_usable_holes_after_the_first_nonce() {
         .reserve_range(&sdk, pair(CONTRACT), 4)
         .await
         .unwrap();
-    a.expose();
+    a.expose([61; 32]);
     let mut b = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 2)
         .await
         .unwrap();
-    b.expose();
+    b.expose([62; 32]);
     // Tip 26. The bitmap marks 2, 3 and 5 missing. 2 expired, 4 was spent,
     // and a concurrent intent still owns 5.
     let stored = 26 | (1 << 63) | (1 << 62) | (1 << 60);
@@ -292,15 +293,15 @@ async fn should_release_only_proved_usable_holes_after_the_first_nonce() {
         )
         .await
         .unwrap();
-    assert!(a.reconcile_paid_refusal(&sdk, 43, true).await.is_err());
-    a.reconcile_paid_refusal(&sdk, 42, true).await.unwrap();
+    assert!(a.reconcile_after(&sdk, 43, true).await.is_err());
+    a.reconcile_after(&sdk, 42, true).await.unwrap();
     let next = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 1)
         .await
         .unwrap();
     assert_eq!(next.nonces, 3..=3);
-    a.reconcile_paid_refusal(&sdk, 42, true).await.unwrap();
+    a.reconcile_after(&sdk, 42, true).await.unwrap();
     let fresh = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 1)
@@ -1141,7 +1142,7 @@ async fn should_keep_the_newer_contract_window_when_proofs_arrive_out_of_order()
         .reserve_range(&sdk, pair(CONTRACT), 1)
         .await
         .unwrap();
-    first.expose();
+    first.expose([63; 32]);
     sdk.mock().set_response_height(41);
     assert!(
         sdk.mock()
@@ -1417,6 +1418,14 @@ async fn should_fall_back_for_a_plain_group_confirmation() {
     assert_eq!(intent.resolution().unwrap().0, legacy.attempts()[0].id());
 }
 
+/// A fallback proves its bundle again: another proof of the same length.
+fn proof_byte(form: StateTransitionForm) -> u8 {
+    match form {
+        StateTransitionForm::Split => 5,
+        StateTransitionForm::Legacy => 7,
+    }
+}
+
 #[derive(Default)]
 struct Wallet(Mutex<Vec<bool>>);
 impl BatchBundleSigner for Wallet {
@@ -1424,9 +1433,9 @@ impl BatchBundleSigner for Wallet {
         &self,
         _: &BatchTransitionV1,
         _: usize,
-        _: StateTransitionForm,
+        form: StateTransitionForm,
     ) -> Result<Vec<u8>, Error> {
-        Ok(vec![7; 4992])
+        Ok(vec![proof_byte(form); 4992])
     }
     fn sign(
         &self,
@@ -1495,6 +1504,7 @@ async fn should_keep_a_split_pool_confirmation_on_its_original_form() {
 #[tokio::test]
 async fn should_resign_the_shielded_bundle_on_fallback() {
     let original = sdk(0).await;
+    let later = sdk(0).await;
     let sdk = sdk(0).await;
     let version = version();
     let (key, signer) = signer();
@@ -1568,6 +1578,32 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
     );
     assert_eq!(*wallet.0.lock().unwrap(), [true, false]);
     assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+
+    // Its proof, signatures and action id differ from the split form's, and it is the same
+    // batch: an intent of the same items takes it over.
+    let proof = |attempt: &BatchAttempt| {
+        let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition().transition()
+        else {
+            panic!()
+        };
+        let BatchedTransition::Token(TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
+            mint,
+        ))) = &batch.transitions[0]
+        else {
+            panic!()
+        };
+        mint.proof.clone()
+    };
+    assert_ne!(proof(&intent.attempts()[0]), proof(&intent.attempts()[1]));
+    let mut again = builder()
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&later, &key, &signer, Some(&wallet), &version)
+        .await
+        .unwrap();
+    again
+        .adopt_attempts(&[legacy.attempts()[0].raw().clone()])
+        .unwrap();
+    assert_eq!(again.attempts()[1].id(), legacy.attempts()[0].id());
 }
 
 fn snapshot() -> VerifiedBatchFinalState {
@@ -3749,3 +3785,5 @@ async fn should_fail_a_batch_intents_wait_when_the_pair_of_its_refusal_does_not_
     );
     assert!(intent.resolution().is_none());
 }
+
+mod refused_batches;

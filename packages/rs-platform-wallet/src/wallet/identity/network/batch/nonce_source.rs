@@ -37,11 +37,7 @@ impl PersistedBatchNonceSource for StoreBatchNonces {
         Ok(batches
             .into_iter()
             .filter(|batch| !batch.is_resolved())
-            .map(|batch| PersistedBatchNonces {
-                intent_id: batch.intent_id,
-                identity_id: batch.identity_id,
-                ranges: batch.nonce_ranges(),
-            })
+            .map(|batch| batch.persisted_nonces())
             .collect())
     }
 }

@@ -87,6 +87,7 @@ fn record(state: PendingBatchState) -> PendingBatch {
             last: 2,
         }],
         notes_spent_elsewhere: vec![[9; 32]],
+        refused_on_arrival: false,
         state,
     }
 }
@@ -452,6 +453,16 @@ impl PendingBatchStore for DurableStore {
 
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
         self.records.store_pending_batch(batch).await
+    }
+
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        self.records
+            .set_refused_on_arrival(intent_id, refused_on_arrival)
+            .await
     }
 
     async fn pending_batches(

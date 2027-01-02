@@ -2,11 +2,10 @@
 //! manager configured for all its wallets, and the order between replacing the wallet's store
 //! and writing a batch's record into the store it replaces.
 
-#[cfg(feature = "shielded")]
-use std::sync::Weak;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{OwnedMutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::{PendingBatch, PendingBatchStore};
 use crate::error::PlatformWalletError;
@@ -25,10 +24,13 @@ use crate::error::PlatformWalletError;
 pub(crate) struct AttachedBatchStore {
     store: Mutex<Option<Arc<dyn PendingBatchStore>>>,
     gate: RwLock<()>,
+    /// One lock per batch being sent or written ([`Self::sending`]), by intent id, while
+    /// someone holds or awaits it.
+    sends: Mutex<BTreeMap<[u8; 32], Weak<tokio::sync::Mutex<()>>>>,
 }
 
-/// Every change under these locks is a single assignment, so a holder that panicked left the
-/// value whole and its lock is taken over.
+/// Every change under these locks leaves the value whole at each step, so the lock of a holder
+/// that panicked is taken over.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -161,6 +163,38 @@ impl AttachedBatchStore {
         lock(&self.store)
             .as_ref()
             .is_some_and(|attached| !std::ptr::addr_eq(Arc::as_ptr(attached), store))
+    }
+
+    /// The one lock of the batch `intent_id` in this wallet, over its live handle and its kept
+    /// record. The record in the store is the batch's only one: a handle, or a caller, holds a
+    /// copy that may be old. So every step that writes the record takes this lock, reads the
+    /// record from the store, changes that and writes it, and one that finds no record left,
+    /// because a proof settled the batch, does not write it again. Only signing a batch for
+    /// the first time adds one.
+    ///
+    /// What the record says of the batch's sends ([`PendingBatch::refused_on_arrival`])
+    /// follows two more rules, so that it never says that every send was refused while one is
+    /// under way or after one a node may have admitted:
+    ///
+    /// - before anything is sent the record is written as one a node may hold, always: no
+    ///   answer held in memory, in the record or in the SDK, makes that write unneeded;
+    /// - any other write takes the SDK's answer at that moment, not one read before an await.
+    ///
+    /// Taken before the gate.
+    pub(crate) async fn sending(&self, intent_id: [u8; 32]) -> OwnedMutexGuard<()> {
+        let of_batch = {
+            let mut sends = lock(&self.sends);
+            sends.retain(|_, of_batch| of_batch.strong_count() > 0);
+            match sends.get(&intent_id).and_then(Weak::upgrade) {
+                Some(of_batch) => of_batch,
+                None => {
+                    let of_batch = Arc::default();
+                    sends.insert(intent_id, Arc::downgrade(&of_batch));
+                    of_batch
+                }
+            }
+        };
+        of_batch.lock_owned().await
     }
 
     /// Admit a write of `record` into `store`, returning the guard to hold across it. An

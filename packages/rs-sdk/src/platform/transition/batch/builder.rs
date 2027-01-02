@@ -197,7 +197,7 @@ impl<'a> BatchBuilder<'a> {
         }
         let attempt = plan.sign(form, signer, bundle).await?;
         for range in ranges.values_mut() {
-            range.expose();
+            range.expose(attempt.id());
         }
         Ok(BatchIntent::new(
             sdk,

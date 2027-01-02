@@ -1151,9 +1151,10 @@ export interface BatchOtherValue {
  * - `unresolved`: nothing proves what became of it: it may still execute.
  * - `included`: a block holds the attempt `attemptId`, with the receipt that
  *   proves its result code.
- * - `firstNonceConsumed`: no attempt can be included any more; whether this
- *   batch or another transition of the signer consumed the nonce is not
- *   proved.
+ * - `firstNonceConsumed`: the batch's first nonce on at least one of its
+ *   contracts is proved consumed, so no attempt can be included any more;
+ *   whether this batch or another transition of the signer consumed it is not
+ *   proved, so the batch may have executed before.
  */
 export type BatchIntentState =
   | { type: 'unresolved' }

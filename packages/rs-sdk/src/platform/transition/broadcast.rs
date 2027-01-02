@@ -1393,7 +1393,7 @@ fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
 
 /// A cancelled dispatch leaves the signed bytes live. A later refusal
 /// describes only that node and cannot authorize a replacement signature.
-pub(super) async fn track_admission<T>(
+pub(crate) async fn track_admission<T>(
     possibly_admitted: &mut bool,
     dispatch: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {

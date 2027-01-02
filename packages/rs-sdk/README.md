@@ -76,11 +76,26 @@ authenticates inclusion and the result code. Without one, retain the intent and 
 or use `resolve_by_hash`. It checks the retained transaction bytes against a proved block
 even when the split witness has been pruned. Local preflight takes the item index from the
 DPP error. Treat remote refusal messages and item indices as unverified node hints.
-Call `reconcile_nonces` after a paid refusal or an inconclusive wait.
-If a proved contract window shows the first nonce is permanently unavailable, neither attempt
-can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
+Call `reconcile_nonces` after a paid refusal or an inconclusive wait. It returns what is now
+proved: `StillPending` returned nothing, and the batch keeps every nonce.
+If a proved contract window shows the batch's first nonce on one of its contracts is
+permanently unavailable, neither attempt can land from then on. In that case `is_resolved()`
+is true even if `resolution()` has no receipt: the batch may itself have used that nonce, so
+call `resolve_by_hash`. A missing receipt proves nothing, since the node asked may not have
+it: sign the items again only once you know that the batch did not execute.
 Only proved usable holes at or after the refusal or nonce barrier return to the cache.
-An admission refusal or a spent nullifier alone releases nothing.
+An admission refusal or a spent nullifier alone releases nothing: a node saw the bytes, so
+the batch may still execute. Drop an intent whose batch nodes refused and that will not be
+sent again. Once it is dropped, and every send ended in a node's definite refusal on arrival
+(`refused_on_arrival()`), or there was none and no kept record holds the batch, the SDK lends the batch's first nonce on each contract to the identity's next
+transition there, a single one or the start of a batch. Platform takes one transition per
+nonce, so at most one of the two ever executes: once either used the shared nonce, the other
+can no longer be included, and a proved read ends the refused batch and returns what is
+usable of its ranges. That does not rule out that a block refused the batch with a fee
+before: this uses the nonce of its first item only, so a write that borrowed on a later
+contract can still execute after it. Refused batches therefore do not
+use up the 24 nonces Platform takes ahead. Sending the batch again from a kept record ends the loan, and once a
+node may have admitted any send of it, nothing of it is lent again.
 
 ### Signed bytes, retries and activation
 
@@ -117,7 +132,7 @@ The wallet stores batch attempts before dispatch. After restart use
 `IdentityWallet::retry_pending_batch` with the original intent ID and store.
 It has no signer. If a restored split attempt has no legacy fallback and witnesses
 are refused, the error leaves the batch pinned. Retry once witnesses are accepted
-or call `resolve_pending_batch` to prove inclusion or consumption of the first nonce.
+or call `resolve_pending_batch` to prove inclusion or consumption of a first nonce.
 `Sdk::verified_transition_receipt` checks the original transaction bytes against
 the proved block even after its witness has been pruned.
 

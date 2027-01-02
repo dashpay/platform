@@ -2721,6 +2721,18 @@ impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
         super::pending_batches::store(&mut conn, batch)
     }
 
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::set_refused_on_arrival(&conn, &intent_id, refused_on_arrival)
+    }
+
     async fn pending_batches(
         &self,
         wallet_id: WalletId,

@@ -16,7 +16,8 @@ use dash_sdk::dpp::state_transition::batch_transition::batched_transition::{
 use dash_sdk::dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::platform::transition::batch::{
-    BatchBuilder, BatchError, BatchIntent, BatchItem, DocumentAction, VerifiedTransactionReceipt,
+    BatchBuilder, BatchError, BatchIntent, BatchItem, BatchNonceResolution, DocumentAction,
+    VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -243,7 +244,7 @@ enum Command {
     Attempts(Reply<Vec<RawStateTransitionWasm>>),
     Wait(Reply<StateTransitionWaitResult>),
     Resolve(Reply<Option<VerifiedTransactionReceipt>>),
-    Reconcile(Reply<()>),
+    Reconcile(Reply<BatchNonceResolution>),
 }
 
 /// Retain this handle after a timeout or an unproved refusal. Reusing it sends
@@ -324,9 +325,26 @@ impl BatchIntentWasm {
         Ok(self.request(Command::Resolve).await?.map(Into::into))
     }
 
-    #[wasm_bindgen(js_name = reconcileNonces)]
-    pub async fn reconcile_nonces(&self) -> Result<(), BatchErrorWasm> {
-        self.request(Command::Reconcile).await
+    /// Settle the batch's reserved nonces against proved state, and say what is now proved.
+    /// `'stillPending'`: no proof ends the batch, so it keeps every nonce and nothing went
+    /// back, whatever a node answered. `'included'`: a proved block holds the batch, which
+    /// executed or was refused with a fee: the receipt of `wait()` or `resolveByHash()` says
+    /// which. `'firstNonceConsumed'`: a first nonce of the batch is proved used, so it can not
+    /// be included from now on. That does not say that it never was: the batch may itself have
+    /// used the nonce, so call `resolveByHash()`. A missing receipt proves nothing: sign its
+    /// items again only once it is known that the batch did not execute. In the last
+    /// two the nonces proved usable went back to the SDK.
+    #[wasm_bindgen(
+        js_name = reconcileNonces,
+        unchecked_return_type = "'stillPending' | 'included' | 'firstNonceConsumed'"
+    )]
+    pub async fn reconcile_nonces(&self) -> Result<String, BatchErrorWasm> {
+        let resolution = match self.request(Command::Reconcile).await? {
+            BatchNonceResolution::StillPending => "stillPending",
+            BatchNonceResolution::Included => "included",
+            BatchNonceResolution::FirstNonceConsumed => "firstNonceConsumed",
+        };
+        Ok(resolution.to_string())
     }
 }
 

@@ -760,6 +760,7 @@ fn batch_holding(
             last,
         }],
         notes_spent_elsewhere: vec![],
+        refused_on_arrival: false,
         state,
     }
 }

@@ -91,6 +91,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "shielded")]
 mod configured_store;
+mod refused_on_arrival;
 
 const OWNER: Identifier = Identifier::new([2; 32]);
 const CONTRACT: Identifier = Identifier::new([3; 32]);
@@ -1322,6 +1323,19 @@ impl PendingBatchStore for ProbeStore {
         self.inner.store_pending_batch(batch).await
     }
 
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        if self.refuse_updates.load(Ordering::SeqCst) {
+            return Err(PlatformWalletError::ShieldedStoreError("refused".into()));
+        }
+        self.inner
+            .set_refused_on_arrival(intent_id, refused_on_arrival)
+            .await
+    }
+
     async fn pending_batches(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
@@ -1647,6 +1661,16 @@ impl PendingBatchStore for DurableStore {
             ));
         }
         self.held.store_pending_batch(batch).await
+    }
+
+    async fn set_refused_on_arrival(
+        &self,
+        intent_id: [u8; 32],
+        refused_on_arrival: bool,
+    ) -> Result<bool, PlatformWalletError> {
+        self.held
+            .set_refused_on_arrival(intent_id, refused_on_arrival)
+            .await
     }
 
     async fn pending_batches(
