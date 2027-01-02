@@ -17,6 +17,8 @@ use dpp::consensus::basic::state_transition::{
 };
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
+use dpp::consensus::ConsensusError;
 use dpp::fee::SignedCredits;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
@@ -37,9 +39,6 @@ const COMMITTED_STATE_WAIT: CommittedStateWait = CommittedStateWait {
     interval: Duration::from_millis(1),
     max_waits: 250,
 };
-
-/// The code of `InvalidShieldedProofError`.
-const INVALID_SHIELDED_PROOF: u32 = 40902;
 
 /// Checks a transaction with the state of one committed block, as queries read it. A node that has
 /// no such state in time answers with an error and not with a refusal, so that the transaction can
@@ -72,18 +71,28 @@ fn with_committed_state<C>(
     platform: &Platform<C>,
     mut check: impl FnMut(&PlatformState) -> Result<proto::ResponseCheckTx, Error>,
 ) -> Result<proto::ResponseCheckTx, Error> {
-    // No block makes such a proof valid, and it would not be verified again for a while
-    let mut invalid_proof = None;
+    let invalid_proof = invalid_shielded_proof_code();
+    let mut refusal: Option<proto::ResponseCheckTx> = None;
     platform
         .read_committed_state(COMMITTED_STATE_WAIT, |platform_state| {
-            if let Some(refusal) = &invalid_proof {
-                return Ok(proto::ResponseCheckTx::clone(refusal));
+            let checked = check(platform_state);
+            match (&checked, &refusal) {
+                // An invalid proof that an identity nonce names is not verified again for a while,
+                // so the run that found it has the answer. A pool that held too little has the
+                // same code, and its sender gets the old refusal if the node is busy by then.
+                (
+                    Err(Error::Execution(
+                        ExecutionError::CheckTxProofVerificationBusy
+                        | ExecutionError::CheckTxIdentityNonceCooldown { .. },
+                    )),
+                    Some(refusal),
+                ) => Ok(refusal.clone()),
+                (Ok(response), _) => {
+                    refusal = (response.code == invalid_proof).then(|| response.clone());
+                    checked
+                }
+                _ => checked,
             }
-            let checked = check(platform_state)?;
-            if checked.code == INVALID_SHIELDED_PROOF {
-                invalid_proof = Some(checked.clone());
-            }
-            Ok(checked)
         })
         .map_err(|error| {
             tracing::debug!(
@@ -92,6 +101,10 @@ fn with_committed_state<C>(
             );
             Error::Execution(ExecutionError::CheckTxStateNotCommitted)
         })?
+}
+
+fn invalid_shielded_proof_code() -> u32 {
+    ConsensusError::from(InvalidShieldedProofError::new(String::new())).code()
 }
 
 fn check_tx_with_state<C>(
@@ -780,14 +793,42 @@ mod tests {
             checks += 1;
             let checked =
                 check_tx_with_state(&platform.platform, platform_state, &core_rpc, &raw, 0);
-            let height = platform_state.last_committed_block_height() + 1;
-            fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+            if checks == 1 {
+                let height = platform_state.last_committed_block_height() + 1;
+                fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+            }
             checked
         })
         .expect("a refusal");
 
-        assert_eq!(response.code, INVALID_SHIELDED_PROOF);
-        assert_eq!(checks, 1);
+        assert_eq!(response.code, invalid_shielded_proof_code());
+        assert_eq!(checks, 2);
+    }
+
+    /// A pool that holds too little is refused with the code of an invalid proof.
+    #[test]
+    fn should_check_again_what_a_block_may_have_made_valid() {
+        let platform = setup_platform();
+        let invalid = Some(invalid_shielded_proof_code());
+        // Each run but the last ends after another block, and one without a code finds the node busy
+        let answer = |runs: &[Option<u32>]| {
+            let mut runs = runs.iter();
+            with_committed_state(&platform.platform, |platform_state| {
+                let code = runs.next().expect("another run");
+                if runs.len() > 0 {
+                    let height = platform_state.last_committed_block_height() + 1;
+                    fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+                }
+                let busy = Error::Execution(ExecutionError::CheckTxProofVerificationBusy);
+                code.ok_or(busy).map(|code| proto::ResponseCheckTx {
+                    code,
+                    ..Default::default()
+                })
+            })
+        };
+
+        assert_eq!(answer(&[invalid, Some(0)]).expect("an answer").code, 0);
+        assert!(answer(&[invalid, Some(0), None]).is_err());
     }
 
     #[test]
