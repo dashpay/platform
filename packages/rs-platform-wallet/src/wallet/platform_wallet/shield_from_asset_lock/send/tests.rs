@@ -1229,14 +1229,16 @@ async fn should_complete_a_drain_whatever_used_its_lock() {
 #[tokio::test(flavor = "multi_thread")]
 async fn should_sign_only_the_shield_that_was_priced_and_confirmed() {
     let latest = latest();
-    let pinned = || {
+    let pinned = |version| {
         dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
-            .with_version(PlatformVersion::get(latest - 1).unwrap())
+            .with_version(PlatformVersion::get(version).unwrap())
             .build()
             .unwrap()
     };
     // The SDK, whether it moves too, the network's version at the price, and who moved from what.
+    // An SDK and a network at two versions price a shield only where both charge the same, as
+    // versions 14 and 15 do.
     for (sdk, refreshes, network, whose, from, to) in [
         (
             fixtures::sdk_behind_its_network(latest - 1, latest).await,
@@ -1246,24 +1248,25 @@ async fn should_sign_only_the_shield_that_was_priced_and_confirmed() {
             latest - 1,
             latest,
         ),
-        (pinned(), false, latest - 1, "network", latest - 1, latest),
         (
-            pinned(),
+            pinned(latest - 1),
             false,
-            latest - 2,
+            latest - 1,
             "network",
-            latest - 2,
             latest - 1,
+            latest,
         ),
+        (pinned(15), false, 14, "network", 14, 15),
         (
-            fixtures::sdk_behind_its_network(latest - 2, latest - 1).await,
+            fixtures::sdk_behind_its_network(14, 15).await,
             true,
-            latest - 1,
+            15,
             "SDK",
-            latest - 2,
-            latest - 1,
+            14,
+            15,
         ),
     ] {
+        let sdk_version = sdk.protocol_version_number();
         sdk.mock_verified_protocol_version(network).unwrap();
         let fixture = Fixture::on(sdk.clone(), Arc::default()).await;
         fixture.instant_send_lock().await;
@@ -1307,7 +1310,7 @@ async fn should_sign_only_the_shield_that_was_priced_and_confirmed() {
         if refreshes {
             assert_eq!(sdk.refresh_protocol_version().await.unwrap(), to);
         } else {
-            assert_eq!(sdk.protocol_version_number(), latest - 1);
+            assert_eq!(sdk.protocol_version_number(), sdk_version);
         }
         let (refused, signed_at) = sign(Unproved::default()).await;
         let (refused, moved) = (
