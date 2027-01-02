@@ -132,9 +132,11 @@ where
     C: CoreRPCLike,
 {
     // ...
-    with_committed_state(platform, |platform_state| {
+    let checked = with_committed_state(platform, |platform_state| {
         check_tx_with_state(platform, platform_state, core_rpc, &raw, r#type)
-    })
+    })?;
+    // ...
+    Ok(checked.response)
 }
 ```
 
