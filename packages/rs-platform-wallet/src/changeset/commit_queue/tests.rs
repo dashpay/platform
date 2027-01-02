@@ -316,9 +316,10 @@ fn should_store_nothing_before_what_a_wallet_has_to_store_first() {
         let commits = queue.register_owing(WALLET, at(1));
         backend.refuse_stores(Some(refusal));
 
-        // Not refused for good themselves, so what can be owed is.
-        assert!(commits.commit(at(2)).unwrap_err().is_reissuable());
-        assert!(commits.commit_or_owe(at(3)).unwrap_err().is_reissuable());
+        // They were not offered, so nothing of them is stored, and what can be owed is.
+        let transient = Some(PersistenceErrorKind::Transient);
+        assert_eq!(commits.commit(at(2)).unwrap_err().kind(), transient);
+        assert_eq!(commits.commit_or_owe(at(3)).unwrap_err().kind(), transient);
         assert_eq!(commits.try_settle(), Settlement::Owed, "{refusal:?}");
         assert!(heights(&backend, &WALLET).is_empty(), "{refusal:?}");
 

@@ -497,8 +497,10 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// The signed transactions of `wallet_id` that were stored before they were sent
     /// (`CoreChangeSet::pending_broadcasts`) and whose row is still there.
     ///
-    /// Read once for every wallet a load brings back. The wallet decides what becomes of each row
-    /// and deletes it through [`store`](Self::store); the backend keeps and returns all of them,
+    /// Read once for every wallet a load brings back, and for one that is created or imported,
+    /// before anything of it is stored: for a wallet the backend does not know, the answer is the
+    /// rows it has under that id, or none, and not an error. The wallet decides what becomes of each
+    /// row and deletes it through [`store`](Self::store); the backend keeps and returns all of them,
     /// the unreadable ones by their txid. They go with the wallet when its rows are deleted.
     ///
     /// Required of a backend that attests [`PersistenceCapabilities::PENDING_BROADCASTS`]: the

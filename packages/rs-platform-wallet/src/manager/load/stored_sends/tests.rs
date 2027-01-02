@@ -469,7 +469,8 @@ async fn should_not_send_a_payment_from_before_the_wallet_was_imported_again() {
     assert!(process.rows().is_empty(), "the import left the row");
     process.end().await;
     let next = phone.launch([]).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!next.has_recorded(&earlier.txid()).await);
+    assert_eq!(next.manager.pending_resends_manager.waiting(), 0);
     assert!(next.network.handed().is_empty());
     next.end().await;
 }
@@ -504,32 +505,40 @@ async fn should_not_hold_the_store_back_for_a_payment_that_is_too_old() {
     let _ = process.manager.shutdown().await;
 }
 
-/// Nothing of the new payment was offered to the store, so it is not sent and holds no coin.
+/// Nothing of the new payment was offered to the store, so it is not sent and holds no coin, however
+/// the store refuses to delete the earlier one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_say_why_nothing_is_sent_while_the_row_of_an_earlier_payment_is_left() {
-    let phone = Phone::with_coins(&[COIN]).await;
-    let lost = payment(&phone, &[phone.coins()[0], outside(9)], 8_000_000);
-    phone.left_unfinished(&[(&lost, now_ms())]);
-    let process = phone.process([]);
-    process
-        .persister()
-        .refuse_stores(Some(PersistenceErrorKind::Fatal));
-    process.manager.load_from_persistor().await.unwrap();
+    for refusal in [
+        PersistenceErrorKind::Transient,
+        PersistenceErrorKind::Unsettled,
+        PersistenceErrorKind::Constraint,
+        PersistenceErrorKind::Fatal,
+    ] {
+        let phone = Phone::with_coins(&[COIN]).await;
+        let lost = payment(&phone, &[phone.coins()[0], outside(9)], 8_000_000);
+        phone.left_unfinished(&[(&lost, now_ms())]);
+        let process = phone.process([]);
+        process.persister().refuse_stores(Some(refusal));
+        process.manager.load_from_persistor().await.unwrap();
 
-    let signed = process.sign(PAYMENT).await.unwrap();
-    let error = process.send(&signed).await.unwrap_err();
-    assert_matches!(
-        error,
-        PlatformWalletError::TransactionBroadcast(reason)
-            if reason.contains("the stored copy of an earlier payment could not be deleted")
-    );
-    assert!(process.network.handed().is_empty());
+        let signed = process.sign(PAYMENT).await.unwrap();
+        let error = process.send(&signed).await.unwrap_err();
+        assert_matches!(
+            error,
+            PlatformWalletError::TransactionBroadcast(reason)
+                if reason.contains("the stored copy of an earlier payment could not be deleted"),
+            "{refusal:?}"
+        );
+        assert!(process.network.handed().is_empty(), "{refusal:?}");
 
-    process.persister().refuse_stores(None);
-    let again = process.sign(PAYMENT).await.unwrap();
-    process.send(&again).await.unwrap();
-    assert_eq!(process.network.handed(), [again.transaction().txid()]);
-    process.end().await;
+        // Signed while the store still refuses: the only coin is free.
+        let again = process.sign(PAYMENT).await.unwrap();
+        process.persister().refuse_stores(None);
+        process.send(&again).await.unwrap();
+        assert_eq!(process.network.handed(), [again.transaction().txid()]);
+        process.end().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -474,13 +474,10 @@ impl WalletCommits {
             });
             match written {
                 Ok(()) => {}
-                Err(error) if error.is_reissuable() => {
-                    owed.push_front(write);
-                    return Err(error);
-                }
                 Err(error) if matches!(write, Owed::First(_)) => {
                     owed.push_front(write);
-                    // The caller's own change was not offered, so it is not refused for good.
+                    // The caller's own change was not offered: nothing of it is stored, whatever
+                    // became of this one, and it is not refused for good.
                     return Err(PersistenceError::backend_with_kind(
                         PersistenceErrorKind::Transient,
                         format!(
@@ -488,6 +485,10 @@ impl WalletCommits {
                              wallet stores nothing new before that: {error}"
                         ),
                     ));
+                }
+                Err(error) if error.is_reissuable() => {
+                    owed.push_front(write);
+                    return Err(error);
                 }
                 Err(error) => {
                     self.lost.store(true, Ordering::SeqCst);

@@ -31,7 +31,13 @@ pub struct PendingBroadcastFFI {
 /// round's begin/end bracket, after the round's other core callbacks, only on
 /// rounds that carry such a change. The deletion of a row comes in the round
 /// that brings the record of its transaction, so both commit together or not
-/// at all. A non-zero return fails the round like any other per-kind callback,
+/// at all. It comes without a record for a payment that is not sent any more:
+/// after a send that failed, after a load, and for a wallet that is created or
+/// imported while rows of an earlier one are left, before the host is given
+/// the wallet itself. Where the wallet may store nothing beside a row, a round
+/// of its own deletes it first: a loaded wallet repeats that round until the
+/// host takes it, and a refusal fails the creation or the import.
+/// A non-zero return fails the round like any other per-kind callback,
 /// and the wallet does not send a transaction whose row was refused. Return
 /// `PLATFORM_WALLET_PERSIST_RC_TRANSIENT` when the store could not be read, and
 /// `PLATFORM_WALLET_PERSIST_RC_CONSTRAINT` for a row it can never keep: both
@@ -49,8 +55,11 @@ pub type PersistWalletChangesetPendingBroadcastsFn = unsafe extern "C" fn(
 /// Return every row the host keeps for `wallet_id`, in any order, as it was
 /// stored. The host allocates the array and the bytes its entries point to,
 /// and keeps them valid until Rust hands the array back through the matching
-/// free callback. Called for every wallet of a load. A non-zero return fails
-/// the load, classified like that of any other load callback.
+/// free callback. Called for every wallet of a load, and for a wallet that is
+/// created or imported, before the host is given it: for one the host does not
+/// know, return the rows it has under that id, or none, and success. A
+/// non-zero return fails the load or the registration, classified like that of
+/// any other load callback.
 pub type LoadWalletPendingBroadcastsFn = unsafe extern "C" fn(
     context: *mut c_void,
     wallet_id: *const u8,

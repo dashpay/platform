@@ -241,8 +241,8 @@ pub(super) fn replace_rows_with_records(
                     wallet_id = %hex::encode(commits.wallet_id()),
                     ?skipped,
                     %error,
-                    "load: the rows of payments that miss a coin are not deleted yet; the wallet \
-                     stores nothing else until they are"
+                    "load: the wallet could not store everything it has to; the rows of payments \
+                     that miss a coin may still be there"
                 );
             }
         }
