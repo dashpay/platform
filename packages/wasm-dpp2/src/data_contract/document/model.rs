@@ -7,7 +7,7 @@ use crate::impl_wasm_type_info;
 use crate::serialization;
 use crate::utils::{
     ToSerdeJSONExt, try_from_options, try_from_options_optional, try_from_options_optional_with,
-    try_from_options_with, try_to_u64, try_vec_to_fixed_bytes,
+    try_from_options_with, try_to_u64, try_vec_to_fixed_bytes, wasm_ptr_of_js_val,
 };
 use crate::version::{PlatformVersionLikeJs, PlatformVersionWasm};
 use dpp::document::serialization_traits::{
@@ -29,6 +29,7 @@ use dpp::util::entropy_generator::EntropyGenerator;
 use dpp::version::PlatformVersion;
 use serde::Deserialize;
 use wasm_bindgen::JsValue;
+use wasm_bindgen::convert::RefMutFromWasmAbi;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 /// TypeScript interface for Document constructor options
@@ -200,6 +201,18 @@ impl DocumentWasm {
     /// Mutable access to the inner document
     pub fn inner_mut(&mut self) -> &mut Document {
         &mut self.document
+    }
+
+    /// Borrow mutably the `Document` behind a JS value that was already read from its options,
+    /// where reading the property again could give another object. Errors for a value that is
+    /// not a `Document`, or one that has been freed.
+    pub fn try_from_js_mut(
+        value: &JsValue,
+    ) -> WasmDppResult<<DocumentWasm as RefMutFromWasmAbi>::Anchor> {
+        let ptr = wasm_ptr_of_js_val(value, &DocumentWasm::struct_name())?;
+        // SAFETY: the pointer is the one of a live instance of the `Document` class, which
+        // is the class of `DocumentWasm`.
+        Ok(unsafe { <DocumentWasm as RefMutFromWasmAbi>::ref_mut_from_abi(ptr) })
     }
 
     pub fn set_data_contract_id(&mut self, data_contract_id: &IdentifierWasm) {

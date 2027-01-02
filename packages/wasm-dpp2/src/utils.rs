@@ -127,7 +127,7 @@ pub fn generic_of_js_val<T: RefFromWasmAbi<Abi = u32>>(
 
 /// The internal wasm pointer of a JS object, once it is confirmed to be an
 /// instance of the expected wasm class.
-fn wasm_ptr_of_js_val(js_value: &JsValue, class_name: &str) -> WasmDppResult<u32> {
+pub(crate) fn wasm_ptr_of_js_val(js_value: &JsValue, class_name: &str) -> WasmDppResult<u32> {
     if !js_value.is_object() {
         return Err(WasmDppError::invalid_argument(format!(
             "Value supplied as {} is not an object",

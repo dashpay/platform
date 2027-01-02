@@ -5,7 +5,7 @@ use super::*;
 use crate::context_provider::WasmTrustedContext;
 use dash_sdk::dpp::dashcore::{Network, PrivateKey};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Setters;
-use dash_sdk::dpp::document::DocumentV0;
+use dash_sdk::dpp::document::{Document, DocumentV0};
 use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::{
@@ -15,11 +15,15 @@ use dash_sdk::dpp::state_transition::batch_transition::batched_transition::{
     document_update_price_transition::v0::v0_methods::DocumentUpdatePriceTransitionV0Methods,
     BatchedTransition,
 };
+use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v2::v2_methods::DocumentBaseTransitionV2Methods;
+use dash_sdk::dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+use dash_sdk::dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
 use dash_sdk::dpp::state_transition::batch_transition::BatchTransition;
 use dash_sdk::dpp::state_transition::split_form::StateTransitionForm;
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dash_sdk::dpp::tokens::calculate_token_id;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::SdkBuilder;
 use drive_proof_verifier::types::IdentityContractNonceFetcher;
@@ -245,6 +249,157 @@ async fn should_build_signed_document_actions_from_js_options() {
             _ => panic!("wrong action for {kind}"),
         }
     }
+}
+
+fn document_of(item: &JsValue) -> JsValue {
+    Reflect::get(item, &"document".into()).unwrap()
+}
+
+fn id_of(document: &JsValue) -> Identifier {
+    DocumentWasm::try_from(document).unwrap().id().into()
+}
+
+/// The id of the create signed at `position` of the batch.
+fn signed_create_id(intent: &BatchIntentWasm, position: usize) -> Identifier {
+    let StateTransition::Batch(batch) = (&intent.transition()).into() else {
+        panic!("expected a signed batch")
+    };
+    match batch.transitions_iter().nth(position) {
+        Some(BatchedTransitionRef::Document(create @ DocumentTransition::Create(_))) => {
+            create.base().id()
+        }
+        _ => panic!("expected a document create at {position}"),
+    }
+}
+
+fn token_item() -> JsValue {
+    let transition = TokenTransitionWasm::from(TokenTransition::Mint(
+        TokenMintTransitionV0 {
+            base: TokenBaseTransitionV0 {
+                identity_contract_nonce: 0,
+                token_contract_position: 0,
+                data_contract_id: CONTRACT,
+                token_id: calculate_token_id(CONTRACT.as_bytes(), 0).into(),
+                using_group_info: None,
+            }
+            .into(),
+            issued_to_identity_id: Some(OWNER),
+            amount: 100,
+            public_note: None,
+        }
+        .into(),
+    ));
+    object(&[("type", "token".into()), ("transition", transition.into())])
+}
+
+/// A new document's id commits to the nonce the batch reserves, so building the
+/// batch is where the caller's `Document` learns it.
+#[wasm_bindgen_test]
+async fn should_give_each_created_document_the_id_it_is_signed_with() {
+    let version = PlatformVersion::latest();
+    let sdk = sdk_at(version).await;
+    let [first_entropy, second_entropy] = [[17; 32], [19; 32]];
+    let first = item("documentCreate", Some(first_entropy));
+    let second = item("documentCreate", Some(second_entropy));
+    let replace = item("documentReplace", None);
+    let batch_options = options(token_item());
+    Reflect::set(
+        &batch_options,
+        &"items".into(),
+        &Array::of4(&token_item(), &first, &replace, &second),
+    )
+    .unwrap();
+
+    let intent = sdk
+        .build_batch(batch_options)
+        .await
+        .unwrap_or_else(|error| panic!("{:?}", Reflect::get(&error, &"message".into()).unwrap()));
+
+    let StateTransition::Batch(BatchTransition::V1(batch)) = (&intent.transition()).into() else {
+        panic!("expected a signed batch")
+    };
+    for (position, item, entropy) in [(1, &first, first_entropy), (3, &second, second_entropy)] {
+        let BatchedTransition::Document(create) = &batch.transitions[position] else {
+            panic!("expected a document create")
+        };
+        let derived = Document::generate_document_id(
+            &CONTRACT,
+            &OWNER,
+            "profile",
+            &entropy,
+            create.identity_contract_nonce(),
+            version,
+        )
+        .unwrap();
+        assert_eq!(create.base().id(), derived);
+        assert_eq!(id_of(&document_of(item)), derived);
+    }
+    assert_eq!(id_of(&document_of(&replace)), Identifier::new([5; 32]));
+}
+
+/// The id goes to the `Document` the item was read from, whatever the caller does
+/// with the item while the batch is built.
+#[wasm_bindgen_test]
+async fn should_give_the_id_to_the_document_the_batch_was_built_from() {
+    let sdk = sdk_at(PlatformVersion::latest()).await;
+    let create = item("documentCreate", Some([17; 32]));
+    let built_from = document_of(&create);
+    let replacement = document_of(&item("documentCreate", Some([19; 32])));
+
+    let (intent, _) = futures::join!(sdk.build_batch(options(create.clone())), async {
+        Reflect::set(&create, &"document".into(), &replacement).unwrap()
+    });
+    let signed_id = signed_create_id(&intent.unwrap(), 0);
+
+    assert_ne!(signed_id, Identifier::new([5; 32]));
+    assert_eq!(id_of(&built_from), signed_id);
+    assert_eq!(id_of(&replacement), Identifier::new([5; 32]));
+}
+
+/// Protocol version 15 signs the batch in the legacy form, and takes one item.
+#[wasm_bindgen_test]
+async fn should_give_a_created_document_its_id_in_a_legacy_batch() {
+    let sdk = sdk_at(PlatformVersion::get(15).unwrap()).await;
+    let create = item("documentCreate", Some([17; 32]));
+    let document = document_of(&create);
+
+    let intent = sdk.build_batch(options(create)).await.unwrap();
+
+    let attempts = intent.attempts().await.ok().unwrap();
+    assert_eq!(
+        attempts.last().unwrap().as_ref().form(),
+        StateTransitionForm::Legacy
+    );
+    let signed_id = signed_create_id(&intent, 0);
+    assert_ne!(signed_id, Identifier::new([5; 32]));
+    assert_eq!(id_of(&document), signed_id);
+}
+
+#[wasm_bindgen_test]
+async fn should_build_a_batch_whose_document_the_caller_freed_meanwhile() {
+    let sdk = sdk_at(PlatformVersion::latest()).await;
+    let create = item("documentCreate", Some([17; 32]));
+    let document = document_of(&create);
+
+    let (intent, _) = futures::join!(sdk.build_batch(options(create)), async {
+        let free: js_sys::Function = Reflect::get(&document, &"free".into())
+            .unwrap()
+            .unchecked_into();
+        free.call0(&document).unwrap()
+    });
+
+    assert!(intent.is_ok());
+}
+
+#[wasm_bindgen_test]
+async fn should_leave_the_document_id_alone_when_the_build_is_refused() {
+    let sdk = sdk_at(PlatformVersion::latest()).await;
+    let create = item("documentCreate", Some([17; 32]));
+    let batch_options = options(create.clone());
+    Reflect::set(&batch_options, &"balance".into(), &1u64.into()).unwrap();
+
+    assert!(sdk.build_batch(batch_options).await.is_err());
+    assert_eq!(id_of(&document_of(&create)), Identifier::new([5; 32]));
 }
 
 #[wasm_bindgen_test]

@@ -8,12 +8,18 @@ use super::wait_result::{
 use crate::settings::PutSettingsInput;
 use crate::{sdk::WasmSdk, WasmSdkError};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::document::DocumentV0Setters;
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
+use dash_sdk::dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::{
-    ShareTransition, TokenTransition,
+    document_transition::DocumentTransition,
+    BatchedTransitionRef, ShareTransition, TokenTransition,
 };
+use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::document_base_transition_trait::DocumentBaseTransitionAccessors;
+use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dash_sdk::dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::platform::transition::batch::{
     BatchBuilder, BatchError, BatchIntent, BatchItem, BatchNonceResolution, DocumentAction,
@@ -50,6 +56,10 @@ export interface BatchDocumentOptions {
 }
 
 /**
+ * Building the batch gives the `Document` of each `documentCreate` the id it is created with:
+ * the id commits to a nonce reserved then, so read `document.id` only afterwards. Give each
+ * create its own `Document`: one object holds one id.
+ *
  * A token transition and a fee share transition with nonce 0 request automatic nonce
  * assignment. A batch carrying a fee share transition (protocol version 16) takes a CRITICAL
  * key, and its result is the final state of the keys every item names, not evidence that an
@@ -84,6 +94,8 @@ extern "C" {
 struct DocumentInput {
     action: DocumentAction,
     document: DocumentWasm,
+    /// The caller's `Document` object that `document` was read from.
+    source: JsValue,
     payment: Option<TokenPaymentInfo>,
     options: StateTransitionCreationOptions,
 }
@@ -107,7 +119,9 @@ impl ItemInput {
                 try_from_options::<ShareTransitionWasm>(item, "transition")?.into(),
             )));
         }
-        let document = DocumentWasm::try_from_options(item, "document")?;
+        let (source, document) = try_from_options_with(item, "document", |value| {
+            DocumentWasm::try_from(value).map(|document| (value.clone(), document))
+        })?;
         let price = || try_from_options_with(item, "price", |v| try_to_u64(v, "price"));
         let action = match kind.as_str() {
             "documentCreate" => DocumentAction::Create {
@@ -155,9 +169,17 @@ impl ItemInput {
         Ok(Self::Document(Box::new(DocumentInput {
             action,
             document,
+            source,
             payment,
             options,
         })))
+    }
+
+    fn source_document(&self) -> Option<JsValue> {
+        match self {
+            Self::Document(doc) => Some(doc.source.clone()),
+            Self::Token(_) | Self::Share(_) => None,
+        }
     }
 
     fn into_item(
@@ -230,6 +252,31 @@ impl Input {
             .map_err(BatchErrorWasm::from)?;
         Ok((intent, self.signer))
     }
+}
+
+/// A new document's id can commit to the identity contract nonce of its create, which is
+/// reserved only while the batch is built. Give the caller's `Document` of each create the id
+/// it was signed with, as `new DocumentCreateTransition(...)` does. `documents` holds one entry
+/// per batch item, in wire order.
+fn write_created_ids(
+    transition: &StateTransition,
+    documents: &[Option<JsValue>],
+) -> Result<(), WasmSdkError> {
+    let StateTransition::Batch(batch) = transition else {
+        return Err(WasmSdkError::generic("Signed batch is not a batch"));
+    };
+    for (item, document) in batch.transitions_iter().zip(documents) {
+        let (BatchedTransitionRef::Document(DocumentTransition::Create(create)), Some(document)) =
+            (item, document)
+        else {
+            continue;
+        };
+        // A caller that freed its `Document` during the build has no id left to read.
+        if let Ok(mut document) = DocumentWasm::try_from_js_mut(document) {
+            document.inner_mut().set_id(create.base().id());
+        }
+    }
+    Ok(())
 }
 
 fn missing_attempt() -> BatchError {
@@ -352,6 +399,7 @@ impl BatchIntentWasm {
 impl WasmSdk {
     /// Prepare and sign one atomic batch. No witness relay or Orchard signer
     /// is supplied by this SDK. Rust selects the form and checks the fee floor.
+    /// On success the `Document` of each create holds the id it was signed with.
     #[wasm_bindgen(js_name = buildBatch)]
     pub async fn build_batch(&self, options: BatchOptionsJs) -> Result<BatchIntentWasm, JsValue> {
         let input = Input::read(&options)?;
@@ -364,6 +412,7 @@ impl WasmSdk {
                 }
             }
         }
+        let documents: Vec<_> = input.items.iter().map(ItemInput::source_document).collect();
         // The Rust intent borrows its SDK. Keep both in one local future so
         // JS can wait again without leaking the SDK or rebuilding the intent.
         let sdk = self.inner_sdk().clone();
@@ -382,7 +431,7 @@ impl WasmSdk {
                 let _ = ready.send(Err(BatchErrorWasm::from(missing_attempt()).into()));
                 return;
             };
-            if ready.send(Ok(attempt.transition().clone().into())).is_err() {
+            if ready.send(Ok(attempt.transition().clone())).is_err() {
                 return;
             }
             while let Some(command) = requests.next().await {
@@ -432,9 +481,10 @@ impl WasmSdk {
         let transition = signed
             .await
             .map_err(|_| WasmSdkError::generic("Batch builder closed"))??;
+        write_created_ids(transition.transition(), &documents)?;
         Ok(BatchIntentWasm {
             sdk: self.clone(),
-            transition,
+            transition: transition.into(),
             commands,
         })
     }
