@@ -102,6 +102,7 @@ dpp: &dpp
   - packages/rs-dpp/**
   - packages/rs-dpp-json-convertible-derive/**
   - packages/rs-orchard-prover/**
+  - packages/rs-dashvm-abi/**
   - *data-contracts
   - *json-schema-compatibility-validator
   - packages/rs-platform-serialization/**
@@ -138,9 +139,23 @@ strategy-tests: &strategy-tests
   - *simple-signer
   - *drive
 
-drive-abci:
+dashvm: &dashvm
+  - .github/workflows/tests*
+  - packages/rs-dashvm/**
+  - packages/rs-dashvm-abi/**
+  - packages/rs-dashvm-validation/**
+  - packages/rs-platform-version/**
+
+drive-contracts: &drive-contracts
+  - .github/workflows/tests*
+  - packages/rs-drive-contracts/**
+  - *dashvm
+  - *drive
+
+drive-abci: &drive-abci
   - .github/workflows/tests*
   - packages/rs-drive-abci/**
+  - *drive-contracts
   - *drive
   - *simple-signer
   - *strategy-tests
@@ -308,3 +323,14 @@ rs-scripts:
   - .github/workflows/tests*
   - packages/rs-scripts/**
   - *data-contracts
+
+contract-tools:
+  - .github/workflows/tests*
+  - packages/rs-dash-sdk-contract/**
+  - packages/rs-dash-contract-macros/**
+  - packages/rs-dash-contract-build/**
+  - packages/rs-dash-contract-test/**
+  - packages/cargo-dash-contract/**
+  - packages/dash-contract-example/**
+  - *drive-abci
+  - *sdk

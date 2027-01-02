@@ -20,6 +20,7 @@ import { EncryptedForFacade } from './encrypted-for/facade.js';
 import { ModerationChartersFacade } from './moderation-charters/facade.js';
 import { DecisionProposalsFacade } from './decision-proposals/facade.js';
 import { PrivateDocumentsFacade } from './private-documents/facade.js';
+import { SmartContractsFacade } from './smart-contracts/facade.js';
 
 export interface ConnectionOptions {
   version?: number;
@@ -108,6 +109,7 @@ export class EvoSDK {
   public moderationCharters!: ModerationChartersFacade;
   public decisionProposals!: DecisionProposalsFacade;
   public privateDocuments!: PrivateDocumentsFacade;
+  public smartContracts!: SmartContractsFacade;
   constructor(options: EvoSDKOptions = {}) {
     // Apply defaults while preserving any future connection options
     const {
@@ -188,6 +190,7 @@ export class EvoSDK {
     this.moderationCharters = new ModerationChartersFacade(this);
     this.decisionProposals = new DecisionProposalsFacade(this);
     this.privateDocuments = new PrivateDocumentsFacade(this);
+    this.smartContracts = new SmartContractsFacade(this);
   }
 
   get wasm(): wasm.WasmSdk {
@@ -472,5 +475,8 @@ export { ModerationChartersFacade } from './moderation-charters/facade.js';
 export { DecisionProposalsFacade } from './decision-proposals/facade.js';
 export { MultipleChoiceProposalsFacade } from './decision-proposals/multiple-choice-facade.js';
 export { PrivateDocumentsFacade } from './private-documents/facade.js';
+export { SmartContractsFacade } from './smart-contracts/facade.js';
+export type { SmartContractQueryOf, SmartContractQuestion } from './smart-contracts/facade.js';
+export { contractValues } from './smart-contracts/values.js';
 export { wallet } from './wallet/functions.js';
 export * from './wasm.js';

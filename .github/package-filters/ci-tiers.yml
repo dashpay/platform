@@ -16,7 +16,8 @@ planner: &planner
 
 # What rust-test-scope.py answers with a full run, and the files of other
 # packages that Rust tests read, such as fixtures and the Kotlin SDK's sources
-# (the JNI crate's tests hold their `external fun`s to its exports).
+# (the JNI crate's tests hold their `external fun`s to its exports) and the
+# example contract, a workspace of its own that the contract tools' tests build.
 # rust-test-scope.py then tests only the crates that read the change. The crates
 # themselves are in rs-packages-no-workflows.yml.
 rust-inputs:
@@ -28,6 +29,7 @@ rust-inputs:
   - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/ContractModeration/**
   - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/StateTransitions/**
   - packages/kotlin-sdk/sdk/src/**
+  - packages/dash-contract-example/**
   - .github/workflows/tests-rs-workspace.yml
   - .github/workflows/tests-rs-wallet.yml
   - *planner

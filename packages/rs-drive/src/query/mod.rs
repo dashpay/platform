@@ -159,8 +159,12 @@ use dpp::prelude::Identifier;
 use dpp::validation::{SimpleValidationResult, ValidationResult};
 #[cfg(feature = "server")]
 use {
-    crate::{drive::Drive, fees::op::LowLevelDriveOperation},
+    crate::{
+        drive::Drive,
+        fees::op::LowLevelDriveOperation::{self, CalculatedCostOperation},
+    },
     dpp::block::block_info::BlockInfo,
+    grovedb_costs::{CostContext, CostResult},
 };
 // Crate-local unconditional imports
 use crate::config::DriveConfig;
@@ -240,6 +244,10 @@ pub mod masternode_yes_no_vote_query;
 /// The emergency switches' statuses and the evonodes' flips of one
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod emergency_switch_query;
+
+/// What there is to read about contracts with code
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod smart_contract_query;
 
 /// Function type for looking up a contract by identifier
 ///
@@ -1630,25 +1638,26 @@ pub fn index_only_serialization_refusal(error: &ProtocolError) -> Option<QuerySy
 pub(crate) fn aggregate_or_zero_when_absent<T: Default>(
     drive: &Drive,
     path: &[Vec<u8>],
-    value: Result<T, grovedb::Error>,
+    value: CostResult<T, grovedb::Error>,
     range_total_verifier: FeatureVersion,
     transaction: TransactionArg,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<T, Error> {
+    let CostContext { value, cost } = value;
+    drive_operations.push(CalculatedCostOperation(cost));
     match (value, range_total_verifier) {
         (value, 0) => value.map_err(|e| Error::GroveDB(Box::new(e))),
         (Err(error @ grovedb::Error::InvalidParentLayerPath(_)), 1) => {
             for depth in 0..path.len() {
-                let found = drive
-                    .grove
-                    .get_raw_optional(
-                        path[..depth].into(),
-                        &path[depth],
-                        transaction,
-                        &platform_version.drive.grove_version,
-                    )
-                    .unwrap()
-                    .map_err(|e| Error::GroveDB(Box::new(e)))?;
+                let CostContext { value: found, cost } = drive.grove.get_raw_optional(
+                    path[..depth].into(),
+                    &path[depth],
+                    transaction,
+                    &platform_version.drive.grove_version,
+                );
+                drive_operations.push(CalculatedCostOperation(cost));
+                let found = found.map_err(|e| Error::GroveDB(Box::new(e)))?;
                 if found.is_none() {
                     return Ok(T::default());
                 }

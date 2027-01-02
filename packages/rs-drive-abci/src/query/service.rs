@@ -35,7 +35,8 @@ use dapi_grpc::platform::v0::{
     GetContestedResourceVotersForIdentityRequest, GetContestedResourceVotersForIdentityResponse,
     GetContestedResourcesRequest, GetContestedResourcesResponse,
     GetContractDocumentRemovalsRequest, GetContractDocumentRemovalsResponse,
-    GetContractFeePotsRequest, GetContractFeePotsResponse, GetContractFeeShareHoldersRequest,
+    GetContractExecutionRequest, GetContractExecutionResponse, GetContractFeePotsRequest,
+    GetContractFeePotsResponse, GetContractFeeShareHoldersRequest,
     GetContractFeeShareHoldersResponse, GetContractFeeShareHoldingRequest,
     GetContractFeeShareHoldingResponse, GetContractFeeShareOffersRequest,
     GetContractFeeShareOffersResponse, GetContractGroupInfoRequest, GetContractGroupInfoResponse,
@@ -873,6 +874,18 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_emergency_switch_flips,
             "get_emergency_switch_flips",
+        )
+        .await
+    }
+
+    async fn get_contract_execution(
+        &self,
+        request: Request<GetContractExecutionRequest>,
+    ) -> Result<Response<GetContractExecutionResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_execution,
+            "get_contract_execution",
         )
         .await
     }

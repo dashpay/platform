@@ -11,6 +11,7 @@ mod v0;
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 use crate::consensus::ConsensusError;
 use crate::document::Document;
 use crate::validation::SimpleConsensusValidationResult;
@@ -73,9 +74,10 @@ impl DataContractDocumentValidationMethodsV0 for DataContract {
             1 => self.validate_document_v1(name, document, platform_version),
             2 => self.validate_document_v2(name, document, platform_version),
             3 => self.validate_document_v3(name, document, platform_version),
+            4 => self.validate_document_v4(name, document, platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_document".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
                 received: version,
             }),
         }
@@ -113,9 +115,10 @@ impl DataContractDocumentValidationMethodsV0 for DataContract {
                 platform_version,
             ),
             3 => self.validate_document_properties_v3(name, properties, system, platform_version),
+            4 => self.validate_document_properties_v4(name, properties, system, platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_document_properties".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
                 received: version,
             }),
         }

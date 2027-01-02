@@ -1,9 +1,13 @@
+pub mod smart_contracts;
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
 pub mod v6;
+pub mod v7;
+
+use smart_contracts::SmartContractLimits;
 
 /// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
 /// fraction, and how long the gated feature is paused when it fires.
@@ -869,6 +873,8 @@ pub struct SystemLimits {
     /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
     /// protocol version 16; `None` in the earlier tables, which select neither.
     pub max_referenced_contracts_per_document: Option<u16>,
+    /// The limits of smart contracts. `None` (no contract has code) before protocol version 17.
+    pub smart_contracts: Option<SmartContractLimits>,
     /// Most shares of its owner fee pot a contract may declare (`config.feeShares.total`): a
     /// declaration's `total` is from 1 to this. Read by `validate_fee_shares` 0, from
     /// protocol version 16; every table holds the same value.

@@ -39,22 +39,24 @@ impl Drive {
                 estimated_costs_only_with_layer_info,
                 insert_operations,
                 is_first_insert,
+                false,
                 transaction,
                 drive_version,
             ),
-            1 => self.add_contract_to_storage_v1(
+            version @ (1 | 2) => self.add_contract_to_storage_v1(
                 contract_element,
                 contract,
                 block_info,
                 estimated_costs_only_with_layer_info,
                 insert_operations,
                 is_first_insert,
+                version == 2,
                 transaction,
                 drive_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "add_contract_to_storage".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

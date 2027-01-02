@@ -3,6 +3,7 @@ pub(crate) mod v0;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::batch_phase::BatchPhase;
+use crate::execution::types::contract_work::ContractWork;
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
@@ -45,7 +46,8 @@ impl<C: CoreRPCLike> Platform<C> {
     /// Execute one atomic batch trial.
     ///
     /// # Parameters
-    /// The decoded transaction, its wire length, optional split envelope, block phase, witness budget status and transaction.
+    /// The decoded transaction, its wire length, optional split envelope, block phase, witness
+    /// budget status, contract unit counters and transaction.
     ///
     /// # Returns
     /// One execution result, or a fatal error if the candidate transaction cannot be reused.
@@ -58,6 +60,7 @@ impl<C: CoreRPCLike> Platform<C> {
         split: Option<&SplitStateTransitionV0>,
         phase: BatchPhase<'_>,
         witness_budget_exceeded: bool,
+        contract_work: &ContractWork,
         block_info: &BlockInfo,
         tx: &Transaction,
         platform_version: &PlatformVersion,
@@ -75,6 +78,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 split,
                 phase,
                 witness_budget_exceeded,
+                contract_work,
                 block_info,
                 tx,
                 platform_version,

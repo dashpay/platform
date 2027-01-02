@@ -986,7 +986,7 @@ async fn should_keep_shipped_and_cap_one_paths_inert_and_refuse_genesis_unpaid()
     let shipped = PlatformVersion::get(15).unwrap();
     let latest = PlatformVersion::latest();
     for (version, floor, execute, validate, batch) in
-        [(shipped, 1, 2, 1, None), (latest, 2, 3, 2, Some(0))]
+        [(shipped, 1, 2, 1, None), (latest, 2, 3, 3, Some(0))]
     {
         let processing = &version.drive_abci.methods.state_transition_processing;
         assert_eq!(processing.process_batch, batch);

@@ -116,6 +116,7 @@ pub use registration::RegisteredAtSlot;
 pub(crate) use registration::{
     refuse_keys_without_a_master, FundedRegistration, RegistrationFunding,
 };
+mod smart_contract;
 mod state_transition_summary;
 mod temporary_key_bounds;
 mod top_up;

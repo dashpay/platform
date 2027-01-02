@@ -228,6 +228,10 @@ without being matched (`DocumentPatternMatchFeeLimitExceededError`, 10436), and
 the batch with it. The refusal pays no charge for that document, and pays the
 charge of the batch's items before it, which were matched.
 
+From protocol version 17 the code of a contract can write documents too. Its call
+pays for matching them in [computation
+units](../smart-contracts/execution.md#what-it-costs) and not with this charge.
+
 The longest name the mainnet DPNS contract admits, 63 characters, is charged
 179,944 credits. No document of a type registered on mainnet or testnet can
 come to a tenth of the limit.
@@ -289,6 +293,11 @@ so for each `contains` of such a rule that may judge the write it holds the
 payer's balance to the charge for an array of 1,024 elements. The block charges
 for the elements the array holds.
 
+From protocol version 17 the code of a contract can write documents too. Its call
+pays for the lists of the rules judged with the document alone in [computation
+units](../smart-contracts/execution.md#what-it-costs), and this charge for those
+of the rules judged once the state is read.
+
 ## Minimum Fees
 
 Every state transition type has a minimum: an amount its payer must be able to
@@ -343,6 +352,11 @@ check adds to them:
   [registration fees](#data-contract-registration-fees-protocol-version-9) of
   its contract, which are not raised: they are charged once, whatever the
   increase.
+- An action on a [smart contract](../smart-contracts/execution.md#what-it-costs)
+  must also cover the credits it hands over, which are not raised. A deployment
+  covers what checking its code costs, which is raised, and the fee of the poll
+  about it, which is not. A call covers the most it agreed to pay, which includes
+  its increase.
 - A batch must also cover the compute fee of the shielded bundles it carries,
   which is raised with the base amount, and two amounts that are not raised: the
   credits it spends (document purchases and the collateral of contested creates)
@@ -580,6 +594,11 @@ raised by the signer's fee increase. The type-based allowance can include reads
 the fee estimate already reserves. When the signer holds less than that combined
 amount, check tx validates the batch against state on both checks. This only decides how much
 check tx validates: a valid batch is admitted whatever its signer holds.
+The exception, from protocol version 17, is a write that the code of its contract
+[judges](../smart-contracts/writing-a-contract.md#deciding-what-users-write). Code
+runs in blocks alone, so check tx cannot tell whether the write will be refused, and
+turns away a signer who could not pay for that (`IdentityInsufficientBalanceError`,
+40210).
 
 ### Optional token costs
 
@@ -809,7 +828,9 @@ the charge for the transaction's wire bytes during settlement.
 
 When data is removed from GroveDB (a document is deleted, a key is removed),
 the system calculates a refund of the original storage fee. From protocol version 16
-a storage refund is paid only to a registered identity. Admission reserves one
+a storage refund is paid only to a registered identity, and from protocol version 17
+also to a [contract with code](../smart-contracts/storage.md#who-paid-for-storage), which
+receives it in its main bucket. Admission reserves one
 balance read per potential refund recipient, and the payer is charged one read
 per distinct refund recipient. Refunds are tracked per identity per epoch:
 
@@ -921,6 +942,7 @@ pub struct FeeVersion {
     pub document_reference: FeeDocumentReferenceVersion,
     pub private_document: FeePrivateDocumentVersion,
     pub archive: FeeArchiveVersion,
+    pub smart_contract: FeeSmartContractVersion,
 }
 ```
 
@@ -947,6 +969,10 @@ excludes the latter from reported gas, including the query allowance, optional
 identity reads, contract estimates, the competitor scan's budget and its
 competitors' hashes. Platform states store only
 `fee_version_number`, so neither group touches a stored format.
+
+`smart_contract` is read from protocol version 17: the price of a computation
+unit, the units an instruction costs, and the flat fees of
+[contracts with code](../smart-contracts/execution.md#what-it-costs).
 
 Fee versions are stored in the `FEE_VERSIONS` array and looked up by number. The
 `uses_version_fee_multiplier_permille` field allows a global scaling factor

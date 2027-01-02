@@ -60,6 +60,8 @@ use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitio
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::smart_contract::action::{ContractMethodCall, SmartContractAction};
+use dpp::smart_contract::asset::{ContractAmount, ContractAsset};
 use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
 use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
@@ -69,6 +71,8 @@ use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shield_transition::ShieldTransition;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
+use dpp::state_transition::smart_contract_transition::v0::SmartContractTransitionV0;
+use dpp::state_transition::smart_contract_transition::SmartContractTransition;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
@@ -2257,6 +2261,32 @@ fn cases_of(
                 },
             )),
         )],
+        StateTransitionType::SmartContract => vec![(
+            "smart contract call that gives credits".into(),
+            vec![identity, contract.id(), owner],
+            StateTransition::SmartContract(SmartContractTransition::V0(
+                SmartContractTransitionV0 {
+                    owner_id: identity,
+                    data_contract_id: contract.id(),
+                    identity_contract_nonce: 1,
+                    action: SmartContractAction::Call(ContractMethodCall {
+                        method: "donate".to_string(),
+                        version: None,
+                        arguments: Default::default(),
+                        deposits: vec![ContractAmount {
+                            asset: ContractAsset::Credits,
+                            amount: 1000,
+                        }],
+                        rights: vec![],
+                        max_units: 1000,
+                        max_fee: 1000,
+                    }),
+                    user_fee_increase: 0,
+                    signature_public_key_id: 0,
+                    signature: Default::default(),
+                },
+            )),
+        )],
         StateTransitionType::IdentityUpdate => vec![(
             "identity update".into(),
             vec![identity],
@@ -2422,6 +2452,7 @@ fn expected_sides(kind: StateTransitionType, contract: &DataContract) -> Expecte
         StateTransitionType::Batch => signed_by(BATCH_SIGNER),
         StateTransitionType::ContractUserModeration
         | StateTransitionType::ContractFeeClaim
+        | StateTransitionType::SmartContract
         | StateTransitionType::IdentityCreditWithdrawal
         | StateTransitionType::IdentityUpdate
         | StateTransitionType::IdentityKeyLimitsUpdate
@@ -2457,7 +2488,7 @@ fn should_match_exactly_the_closed_list_of_each_role() {
     let kinds: Vec<StateTransitionType> = (0..=u8::MAX)
         .filter_map(|n| StateTransitionType::try_from(n).ok())
         .collect();
-    assert_eq!(kinds.len(), 30, "every state transition type is covered");
+    assert_eq!(kinds.len(), 31, "every state transition type is covered");
     for kind in kinds {
         let ExpectedSides { sender, recipient } = expected_sides(kind, &contract);
         let cases = cases_of(kind, &contract);

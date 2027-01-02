@@ -1,11 +1,15 @@
 use crate::error::Error;
 use crate::state_transition_action::action_convert_to_operations::batch::DriveHighLevelBatchOperationConverter;
-use crate::util::batch::DriveOperation::{DocumentOperation, IdentityOperation};
+use crate::util::batch::drive_op_batch::SmartContractOperationType;
+use crate::util::batch::DriveOperation::{
+    DocumentOperation, IdentityOperation, SmartContractOperation,
+};
 use crate::util::batch::{DocumentOperationType, DriveOperation, IdentityOperationType};
 use crate::util::object_size_info::DocumentInfo::DocumentOwnedInfo;
 use crate::util::object_size_info::{DataContractInfo, DocumentTypeInfo, OwnedDocumentInfo};
 use crate::util::storage_flags::StorageFlags;
 use dpp::block::epoch::Epoch;
+use dpp::dashvm_abi::MAIN_BUCKET;
 
 use dpp::prelude::Identifier;
 use std::borrow::Cow;
@@ -85,10 +89,12 @@ impl DriveHighLevelBatchOperationConverter for DocumentPurchaseTransitionAction 
 
                 Ok(ops)
             }
-            1 => {
+            version @ (1 | 2) => {
                 // PROTOCOL_VERSION_13: identical to v0 except a purchased
                 // DPNS domain document has its `records.identity` rewritten to
                 // the buyer so the username resolves to its new owner.
+                // PROTOCOL_VERSION_17: 2 is identical to 1 except that a contract, which
+                // has no identity balance, is paid for its document into its main bucket.
                 let data_contract_id = self.base().data_contract_id();
                 let document_type_name = self.base().document_type_name().clone();
                 let identity_contract_nonce = self.base().identity_contract_nonce();
@@ -139,6 +145,19 @@ impl DriveHighLevelBatchOperationConverter for DocumentPurchaseTransitionAction 
                     Some(new_document_owner_id.to_buffer()),
                 );
 
+                let pay_seller = if version >= 2 && original_owner_id == data_contract_id {
+                    SmartContractOperation(SmartContractOperationType::AddCredits {
+                        contract_id: data_contract_id,
+                        bucket: MAIN_BUCKET.to_string(),
+                        amount: purchase_amount,
+                    })
+                } else {
+                    IdentityOperation(IdentityOperationType::AddToIdentityBalance {
+                        identity_id: original_owner_id.to_buffer(),
+                        added_balance: purchase_amount,
+                    })
+                };
+
                 let mut ops = vec![
                     IdentityOperation(IdentityOperationType::UpdateIdentityContractNonce {
                         identity_id: owner_id.into_buffer(),
@@ -160,10 +179,7 @@ impl DriveHighLevelBatchOperationConverter for DocumentPurchaseTransitionAction 
                         identity_id: owner_id.to_buffer(),
                         balance_to_remove: purchase_amount,
                     }),
-                    IdentityOperation(IdentityOperationType::AddToIdentityBalance {
-                        identity_id: original_owner_id.to_buffer(),
-                        added_balance: purchase_amount,
-                    }),
+                    pay_seller,
                 ];
 
                 if let Some(document_history_operation) = document_history_operation {
@@ -178,7 +194,7 @@ impl DriveHighLevelBatchOperationConverter for DocumentPurchaseTransitionAction 
                 method:
                     "DocumentPurchaseTransitionAction::into_high_level_document_drive_operations"
                         .to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

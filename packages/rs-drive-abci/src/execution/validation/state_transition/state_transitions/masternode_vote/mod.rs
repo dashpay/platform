@@ -1,7 +1,7 @@
 mod advanced_structure;
 mod balance;
 #[cfg(test)]
-mod emergency_switch_tests;
+pub(super) mod emergency_switch_tests;
 mod nonce;
 mod state;
 mod transform_into_action;
@@ -31,6 +31,7 @@ use crate::execution::validation::state_transition::masternode_vote::state::v2::
 use crate::execution::validation::state_transition::masternode_vote::transform_into_action::v0::MasternodeVoteStateTransitionTransformIntoActionValidationV0;
 use crate::execution::validation::state_transition::masternode_vote::transform_into_action::v1::MasternodeVoteStateTransitionTransformIntoActionValidationV1;
 use crate::execution::validation::state_transition::masternode_vote::transform_into_action::v2::MasternodeVoteStateTransitionTransformIntoActionValidationV2;
+use crate::execution::validation::state_transition::masternode_vote::transform_into_action::v3::MasternodeVoteStateTransitionTransformIntoActionValidationV3;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
@@ -73,9 +74,18 @@ impl StateTransitionActionTransformer for MasternodeVoteTransition {
                     platform_version,
                 )
                 .map(|result| result.map(|action| action.into())),
+            3 => self
+                .transform_into_action_v3(
+                    platform,
+                    block_info,
+                    validation_mode,
+                    tx,
+                    platform_version,
+                )
+                .map(|result| result.map(|action| action.into())),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "masternode votes state transition: transform_into_action".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

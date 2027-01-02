@@ -54,6 +54,11 @@ const YES_NO_VOTE_NOT_RESOLVED: &str =
 const EMERGENCY_SWITCH_VOTE_NOT_RESOLVED: &str =
     "a vote on an emergency switch is resolved with its change count, by transform_into_action";
 
+/// Nor is a vote about a contract: transform_into_action v3 builds its action with the poll and
+/// the vote it replaces.
+const CONTRACT_VOTE_NOT_RESOLVED: &str =
+    "a vote about a contract is resolved with its poll, by transform_into_action";
+
 impl VoteResolver for Vote {
     fn resolve(
         &self,
@@ -70,6 +75,9 @@ impl VoteResolver for Vote {
             ))),
             Vote::EmergencySwitchVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 EMERGENCY_SWITCH_VOTE_NOT_RESOLVED,
+            ))),
+            Vote::ContractVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                CONTRACT_VOTE_NOT_RESOLVED,
             ))),
         }
     }
@@ -89,6 +97,9 @@ impl VoteResolver for Vote {
             ))),
             Vote::EmergencySwitchVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 EMERGENCY_SWITCH_VOTE_NOT_RESOLVED,
+            ))),
+            Vote::ContractVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                CONTRACT_VOTE_NOT_RESOLVED,
             ))),
         }
     }

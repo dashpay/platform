@@ -20,6 +20,8 @@ use crate::version::fee::processing::{
 use crate::version::fee::signature::{
     FeeSignatureVersion, FeeSignatureVersionFieldsBeforeVersion4,
 };
+use crate::version::fee::smart_contract::v1::FEE_SMART_CONTRACT_VERSION1;
+use crate::version::fee::smart_contract::FeeSmartContractVersion;
 use crate::version::fee::state_transition_min_fees::{
     StateTransitionMinFees, StateTransitionMinFeesBeforeProtocolVersion11,
 };
@@ -42,6 +44,7 @@ mod hashing;
 pub mod private_document;
 mod processing;
 pub mod signature;
+pub mod smart_contract;
 pub mod state_transition_min_fees;
 pub mod storage;
 pub mod time_range_ttl;
@@ -50,6 +53,7 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 pub mod vote_resolution_fund_fees;
 
 pub type FeeVersionNumber = u32;
@@ -96,6 +100,10 @@ pub struct FeeVersion {
     /// Archive rates do not affect the schedule stored for refunds.
     /// To preserve the legacy wire format, `FeeVersionFieldsBeforeVersion4` must not gain this field.
     pub archive: FeeArchiveVersion,
+    /// What the code of a contract costs to admit and to run (read from protocol version 17).
+    /// Fee versions are stored by number only, so this group does not touch any stored
+    /// format; `FeeVersionFieldsBeforeVersion4` must not gain it.
+    pub smart_contract: FeeSmartContractVersion,
     /// Fees of `timeRange` indexes that declare a `ttl` (read from protocol version 16).
     /// Fee versions are stored by number only, so this group does not touch any stored
     /// format; `FeeVersionFieldsBeforeVersion4` must not gain it.
@@ -212,6 +220,8 @@ impl From<FeeVersionFieldsBeforeVersion4> for FeeVersion {
             // Nor do they admit a private document entry; the group is unread there too.
             private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
             archive: FEE_ARCHIVE_VERSION1,
+            // Nor do they run contracts; the group is unread there too.
+            smart_contract: FEE_SMART_CONTRACT_VERSION1,
             // Nor do they remove expired windows after a block; the group is unread there too.
             time_range_ttl: FEE_TIME_RANGE_TTL_VERSION1,
             // Nor do they charge a document for matching its texts; the group is unread

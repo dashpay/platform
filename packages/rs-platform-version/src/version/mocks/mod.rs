@@ -1,4 +1,5 @@
 use super::v16::PLATFORM_V16;
+use super::v17::PLATFORM_V17;
 use super::PlatformVersion;
 
 pub mod v2_test;
@@ -13,8 +14,10 @@ pub const TEST_PROTOCOL_VERSION_SHIFT_BYTES: u32 = 28;
 
 // Keep the marketplace and authorization fixtures independent of batch activation.
 // In particular, the legacy block loop in mocks 7 and 9 cannot run atomic batches.
-const SINGLE_ITEM_PLATFORM_V16: PlatformVersion = {
-    let mut version = PLATFORM_V16;
+const SINGLE_ITEM_PLATFORM_V16: PlatformVersion = with_single_item_batches(PLATFORM_V16);
+const SINGLE_ITEM_PLATFORM_V17: PlatformVersion = with_single_item_batches(PLATFORM_V17);
+
+const fn with_single_item_batches(mut version: PlatformVersion) -> PlatformVersion {
     version.system_limits.max_transitions_in_documents_batch = 1;
     version
         .drive_abci
@@ -22,4 +25,4 @@ const SINGLE_ITEM_PLATFORM_V16: PlatformVersion = {
         .state_transition_processing
         .process_batch = None;
     version
-};
+}

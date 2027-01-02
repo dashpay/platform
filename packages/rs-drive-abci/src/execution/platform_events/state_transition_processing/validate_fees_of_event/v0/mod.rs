@@ -335,6 +335,10 @@ where
                     ))
                 }
             }
+            // Validated from generation 3 on (protocol version 17).
+            ExecutionEvent::ContractInvocation(_) => Err(Error::Execution(
+                ExecutionError::CorruptedCodeExecution("unexpected contract invocation"),
+            )),
             ExecutionEvent::PaidFixedCost { .. }
             | ExecutionEvent::PaidFromShieldedPool { .. }
             | ExecutionEvent::Free { .. }

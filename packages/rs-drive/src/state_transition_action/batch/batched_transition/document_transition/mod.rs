@@ -24,9 +24,12 @@ mod state_generated_properties;
 pub use dpp::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionType;
 
 use derive_more::From;
+use dpp::data_contract::document_type::accessors::DocumentTypeV1Getters;
+use dpp::identifier::Identifier;
 use dpp::platform_value::Value;
+use dpp::ProtocolError;
 use std::collections::{BTreeMap, BTreeSet};
-use crate::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
+use crate::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::{DocumentBaseTransitionAction, DocumentBaseTransitionActionAccessorsV0};
 use crate::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::{DocumentCreateTransitionAction, DocumentCreateTransitionActionAccessorsV0};
 use crate::state_transition_action::batch::batched_transition::document_transition::document_delete_transition_action::DocumentDeleteTransitionAction;
 use crate::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::{DocumentReplaceTransitionAction, DocumentReplaceTransitionActionAccessorsV0};
@@ -97,6 +100,42 @@ impl DocumentTransitionAction {
             // never reach this arm.
             DocumentTransitionAction::EraseAction(_) => "erase",
         }
+    }
+
+    /// The contract this names as the issuer of the token it costs. `None` when it costs none, or
+    /// one of its own contract that the cost leaves out.
+    pub fn paying_token_issuer(&self) -> Result<Option<Identifier>, ProtocolError> {
+        let base = self.base();
+        if let Some(payment) = base.shielded_token_payment() {
+            return Ok(Some(payment.token_contract_id));
+        }
+        if base.token_cost().is_none() {
+            return Ok(None);
+        }
+        let document_type = base.document_type()?;
+        let cost = match self {
+            DocumentTransitionAction::CreateAction(_) => {
+                document_type.document_creation_token_cost()
+            }
+            DocumentTransitionAction::ReplaceAction(_) => {
+                document_type.document_replacement_token_cost()
+            }
+            DocumentTransitionAction::DeleteAction(_)
+            | DocumentTransitionAction::IndexOnlyDeleteAction(_) => {
+                document_type.document_deletion_token_cost()
+            }
+            DocumentTransitionAction::TransferAction(_) => {
+                document_type.document_transfer_token_cost()
+            }
+            DocumentTransitionAction::PurchaseAction(_) => {
+                document_type.document_purchase_token_cost()
+            }
+            DocumentTransitionAction::UpdatePriceAction(_) => {
+                document_type.document_update_price_token_cost()
+            }
+            DocumentTransitionAction::EraseAction(_) => None,
+        };
+        Ok(cost.and_then(|cost| cost.contract_id))
     }
 
     /// base owned

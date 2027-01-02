@@ -31,6 +31,7 @@ mod runtime;
 mod sdk;
 mod signer;
 mod signer_simple;
+mod smart_contract;
 mod subscription;
 
 pub use mnemonic_resolver::*;
@@ -69,6 +70,7 @@ pub use protocol_version::*;
 pub use sdk::*;
 pub use signer::*;
 pub use signer_simple::*;
+pub use smart_contract::*;
 pub use subscription::*;
 pub use system::*;
 pub use token::*;

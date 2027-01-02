@@ -123,6 +123,7 @@ pub(super) fn set_address_witnesses(
         | StateTransition::IdentityKeyLimitsUpdate(_)
         | StateTransition::ContractUserModeration(_)
         | StateTransition::ContractFeeClaim(_)
+        | StateTransition::SmartContract(_)
         | StateTransition::IdentityCreditTransfer(_)
         | StateTransition::MasternodeVote(_)
         | StateTransition::IdentityCreditTransferToAddresses(_)

@@ -4,6 +4,7 @@ use super::{
     PlatformRef, StateTransitionActionTransformer, StateTransitionExecutionContext, ValidationMode,
 };
 use crate::execution::check_tx::CheckTxLevel::{self, FirstTimeCheck, Recheck};
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContextMethodsV0;
 use crate::execution::validation::state_transition::processor::process_state_transition;
@@ -565,6 +566,7 @@ async fn withdraw_all_but(
         &block(),
         legacy.clone(),
         archive_bytes,
+        &ContractWork::default(),
         Some(&tx),
     )
     .unwrap()

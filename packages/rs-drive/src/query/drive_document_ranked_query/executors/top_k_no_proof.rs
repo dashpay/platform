@@ -11,6 +11,7 @@ use super::super::{DocumentRankedMode, RankedPage};
 use super::ranked_query_for_mode;
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -30,6 +31,7 @@ impl Drive {
         mode: &DocumentRankedMode,
         resolved_time_ranges: &[ResolvedTimeRange],
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<RankedPage, Error> {
         let indexes = document_type.indexes();
@@ -42,6 +44,11 @@ impl Drive {
             resolved_time_ranges,
             platform_version,
         )?;
-        ranked_query.execute_top_k_no_proof(self, transaction, platform_version)
+        ranked_query.execute_top_k_no_proof_and_add_to_operations(
+            self,
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 }

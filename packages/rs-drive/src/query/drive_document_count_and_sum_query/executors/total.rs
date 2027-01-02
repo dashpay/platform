@@ -31,6 +31,7 @@ use super::super::super::drive_document_sum_query::DriveDocumentSumQuery;
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::sum_width::element_count_and_sum;
 use crate::query::ResolvedTimeRange;
 use crate::query::WhereClause;
@@ -58,6 +59,7 @@ impl Drive {
         resolved_time_ranges: &[ResolvedTimeRange],
         sum_property: String,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentAverageResponse, Error> {
         use dpp::data_contract::document_type::accessors::{
@@ -82,6 +84,7 @@ impl Drive {
                 &contract_id,
                 &document_type_name,
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return Ok(DocumentAverageResponse::Aggregate { count, sum });
@@ -124,12 +127,11 @@ impl Drive {
         // emitted element.
         let drive_version = &platform_version.drive;
         let path_query = sum_query.point_lookup_sum_path_query(platform_version)?;
-        let mut drive_operations = vec![];
         let (results, _) = self.grove_get_path_query(
             &path_query,
             transaction,
             QueryResultType::QueryElementResultType,
-            &mut drive_operations,
+            drive_operations,
             drive_version,
         )?;
 
@@ -190,6 +192,7 @@ impl Drive {
         contract_id: &[u8; 32],
         document_type_name: &str,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(u64, i64), Error> {
         let drive_version = &platform_version.drive;
@@ -199,14 +202,13 @@ impl Drive {
             &[1u8],
             document_type_name.as_bytes(),
         ];
-        let mut drive_operations = vec![];
         let element = self
             .grove_get_raw_optional(
                 grovedb_path::SubtreePath::from(path.as_slice()),
                 &[0],
                 crate::util::grove_operations::DirectQueryType::StatefulDirectQuery,
                 transaction,
-                &mut drive_operations,
+                drive_operations,
                 drive_version,
             )?
             .ok_or_else(|| {

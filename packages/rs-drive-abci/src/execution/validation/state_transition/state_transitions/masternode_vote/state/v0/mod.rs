@@ -108,6 +108,12 @@ impl MasternodeVoteStateTransitionStateValidationV0 for MasternodeVoteTransition
                     "votes on emergency switches need validate_state version 1",
                 )))
             }
+            // Nor does a vote about a contract decode before protocol version 17.
+            ResolvedVote::ContractVote(_) => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "votes about contracts need validate_state version 1",
+                )))
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ use platform_version::version::feature_initial_protocol_versions::{
     IDENTITY_KEY_LIMITS_UPDATE_INITIAL_PROTOCOL_VERSION,
     IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     SHIELDED_POOL_INITIAL_PROTOCOL_VERSION, SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION,
-    TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
+    SMART_CONTRACT_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
 
@@ -62,6 +62,7 @@ pub enum StateTransitionType {
     TokenUnshieldWithShieldedFee = 27,
     TokenPurchaseFromShieldedPool = 28,
     PrivateDocumentCreateFromShieldedPool = 29,
+    SmartContract = 30,
 }
 
 impl StateTransitionType {
@@ -118,6 +119,9 @@ impl StateTransitionType {
             }
             StateTransitionType::ContractFeeClaim => {
                 Some(CONTRACT_FEE_CLAIM_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION)
+            }
+            StateTransitionType::SmartContract => {
+                Some(SMART_CONTRACT_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION)
             }
             StateTransitionType::TokenShieldedTransferWithShieldedFee
             | StateTransitionType::TokenUnshieldWithShieldedFee
@@ -225,6 +229,7 @@ mod tests {
                 "ContractUserModeration",
             ),
             (StateTransitionType::ContractFeeClaim, "ContractFeeClaim"),
+            (StateTransitionType::SmartContract, "SmartContract"),
             (
                 StateTransitionType::TokenShieldedTransferWithShieldedFee,
                 "TokenShieldedTransferWithShieldedFee",
@@ -281,6 +286,7 @@ mod tests {
             (23, StateTransitionType::IdentityKeyLimitsUpdate),
             (24, StateTransitionType::ContractUserModeration),
             (25, StateTransitionType::ContractFeeClaim),
+            (30, StateTransitionType::SmartContract),
             (
                 26,
                 StateTransitionType::TokenShieldedTransferWithShieldedFee,
@@ -291,6 +297,7 @@ mod tests {
                 29,
                 StateTransitionType::PrivateDocumentCreateFromShieldedPool,
             ),
+            (30, StateTransitionType::SmartContract),
         ];
         for (val, expected) in pairs {
             let result = StateTransitionType::try_from(val).unwrap();
@@ -300,7 +307,7 @@ mod tests {
 
     #[test]
     fn test_try_from_u8_invalid() {
-        assert!(StateTransitionType::try_from(30u8).is_err());
+        assert!(StateTransitionType::try_from(31u8).is_err());
         assert!(StateTransitionType::try_from(255u8).is_err());
     }
 
@@ -333,6 +340,7 @@ mod tests {
             StateTransitionType::IdentityKeyLimitsUpdate,
             StateTransitionType::ContractUserModeration,
             StateTransitionType::ContractFeeClaim,
+            StateTransitionType::SmartContract,
             StateTransitionType::TokenShieldedTransferWithShieldedFee,
             StateTransitionType::TokenUnshieldWithShieldedFee,
             StateTransitionType::TokenPurchaseFromShieldedPool,
@@ -381,6 +389,7 @@ mod tests {
             (T::IdentityKeyLimitsUpdate, 14..=LATEST_VERSION),
             (T::ContractUserModeration, 14..=LATEST_VERSION),
             (T::ContractFeeClaim, 14..=LATEST_VERSION),
+            (T::SmartContract, 17..=LATEST_VERSION),
             (T::TokenShieldedTransferWithShieldedFee, 14..=LATEST_VERSION),
             (T::TokenUnshieldWithShieldedFee, 14..=LATEST_VERSION),
             (T::TokenPurchaseFromShieldedPool, 14..=LATEST_VERSION),

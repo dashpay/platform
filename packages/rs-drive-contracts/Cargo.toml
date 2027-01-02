@@ -1,0 +1,21 @@
+[package]
+name = "drive-contracts"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "Runs smart contracts against Drive: admits their code, and answers what they ask for in the state of the current block."
+
+[dependencies]
+blake3 = "1.5"
+dashvm = { path = "../rs-dashvm" }
+dpp = { path = "../rs-dpp", default-features = false, features = [
+  "state-transitions",
+] }
+drive = { path = "../rs-drive", default-features = false, features = [
+  "server",
+] }
+moka = { version = "0.12", features = ["sync"] }
+thiserror = "2.0"
+tracing = { version = "0.1.41", default-features = false }

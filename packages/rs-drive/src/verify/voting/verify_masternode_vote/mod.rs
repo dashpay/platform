@@ -6,6 +6,7 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
+use crate::verify::smart_contracts::verify_contract_vote;
 use crate::verify::RootHash;
 use dpp::prelude::DataContract;
 use dpp::version::PlatformVersion;
@@ -81,6 +82,17 @@ impl Drive {
                 .map(|(root_hash, proved_vote)| {
                     (root_hash, proved_vote.map(Vote::EmergencySwitchVote))
                 });
+            }
+            // A vote about a contract, in the same way, from protocol version 17.
+            Vote::ContractVote(contract_vote) => {
+                return verify_contract_vote(
+                    proof,
+                    masternode_pro_tx_hash.into(),
+                    contract_vote,
+                    verify_subset_of_proof,
+                    platform_version,
+                )
+                .map(|(root_hash, proved_vote)| (root_hash, proved_vote.map(Vote::ContractVote)));
             }
             Vote::ResourceVote(resource_vote) => {
                 if let VotePoll::YesNoVotePoll(_) = resource_vote.vote_poll() {

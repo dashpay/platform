@@ -3,6 +3,7 @@
 
 use super::super::pattern_size::PatternSize;
 use super::super::{converted_regex, validator_regex_syntax};
+use crate::data_contract::document_type::kept_regex::kept_regex;
 use regex::Regex;
 use std::fmt;
 use std::sync::OnceLock;
@@ -53,7 +54,7 @@ impl PatternCell {
     /// crate does not compile it.
     pub(super) fn regex(&self) -> Option<&Regex> {
         self.compiled
-            .get_or_init(|| Regex::new(&self.converted).ok())
+            .get_or_init(|| kept_regex(&self.converted))
             .as_ref()
     }
 

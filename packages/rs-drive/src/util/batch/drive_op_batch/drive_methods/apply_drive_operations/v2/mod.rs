@@ -26,7 +26,7 @@ use std::collections::HashMap;
 /// `drive/mod.rs` draws the root tree and a genesis at protocol version 15 builds it. The table
 /// is protocol version 15's: a later protocol version whose root holds other trees prices with
 /// a new generation and its own table.
-const ROOT_KEY_LEVELS: [(u8, u32); 18] = [
+pub(super) const ROOT_KEY_LEVELS: [(u8, u32); 18] = [
     (RootTree::DataContractDocuments as u8, 0),
     (RootTree::Identities as u8, 1),
     (RootTree::Balances as u8, 1),
@@ -47,10 +47,12 @@ const ROOT_KEY_LEVELS: [(u8, u32); 18] = [
     (RootTree::ContractGroups as u8, 4),
 ];
 
-/// The deepest level of the root tree a root key `operations` write under sits on: the key
-/// opening an operation's path, or the key of an operation at the root itself.
+/// The deepest level of the root tree a root key `operations` write under sits on, as
+/// `root_key_levels` places the keys: the key opening an operation's path, or the key of an
+/// operation at the root itself.
 fn deepest_root_key_level<'a>(
     operations: impl IntoIterator<Item = &'a LowLevelDriveOperation>,
+    root_key_levels: &[(u8, u32)],
 ) -> Option<u32> {
     operations
         .into_iter()
@@ -65,7 +67,7 @@ fn deepest_root_key_level<'a>(
         })
         .filter_map(|root_key| match root_key {
             KnownKey(key) => match key.as_slice() {
-                [key] => ROOT_KEY_LEVELS
+                [key] => root_key_levels
                     .iter()
                     .find(|(root_key, _)| root_key == key)
                     .map(|(_, level)| *level),
@@ -91,7 +93,8 @@ impl Drive {
     /// Here, once the whole batch is lowered, the estimate is resolved
     /// ([`EstimatedLayers::resolve`]): each layer is described by the costliest of every
     /// description its writes gave it, as `costliest_layer` picks it. The root is also kept at the
-    /// level of the deepest root key the batch writes under ([`ROOT_KEY_LEVELS`]), as some root
+    /// level of the deepest root key the batch writes under (`root_key_levels`, which is
+    /// [`ROOT_KEY_LEVELS`] for this generation), as some root
     /// descriptions name a shallower one (the credit shielded pool's, at level 3, for
     /// `ShieldedBalances` at level 4). The estimate does not depend on the order of the batch's operations, and no
     /// write is priced at a shallower depth than its own description. Applying a batch is
@@ -105,6 +108,7 @@ impl Drive {
         apply: bool,
         block_info: &BlockInfo,
         transaction: TransactionArg,
+        root_key_levels: &[(u8, u32)],
         platform_version: &PlatformVersion,
     ) -> Result<FeeResult, Error> {
         DriveOperation::refuse_repeated_token_balance_writes(&operations)?;
@@ -206,6 +210,7 @@ impl Drive {
                 low_level_operations
                     .iter()
                     .chain(forfeited_low_level_operations.iter()),
+                root_key_levels,
             ) {
                 estimated_costs_only_with_layer_info
                     .keep_at_level(&KeyInfoPath::from_known_path([]), level);
@@ -334,14 +339,14 @@ fn retain_one_insert_per_non_unique_key_hash_tree(operations: &mut Vec<LowLevelD
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{deep, estimate, mint, shallow, system_credits};
+    use super::super::tests::{
+        built_root_key_levels, deep, estimate, mint, shallow, system_credits,
+    };
     use super::{
         deepest_root_key_level, retain_one_insert_per_non_unique_key_hash_tree, ROOT_KEY_LEVELS,
     };
     use crate::drive::{non_unique_key_hashes_tree_path_vec, Drive};
     use crate::fees::op::LowLevelDriveOperation;
-    use crate::structure::export::ShapeNode;
-    use crate::structure::shape::shape_at;
     use crate::util::batch::DriveOperation;
     use crate::util::estimated_layers::EstimatedLayers;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
@@ -427,24 +432,10 @@ mod tests {
     /// adds a root tree leaves this table and this test as they are.
     #[test]
     fn should_take_root_levels_from_protocol_version_15s_root_shape() {
-        fn walk(node: &ShapeNode, level: u32, levels: &mut Vec<(u8, u32)>) {
-            let [key] = node.key.as_slice() else {
-                panic!("expected a one-byte root key, got {:?}", node.key);
-            };
-            levels.push((*key, level));
-            for child in [&node.left, &node.right].into_iter().flatten() {
-                walk(child, level + 1, levels);
-            }
-        }
         let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
-        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
-        let root = shape_at(&drive, &[], platform_version).expect("expected the root's shape");
-        let mut built = vec![];
-        walk(&root, 0, &mut built);
-        built.sort_unstable();
         let mut levels = ROOT_KEY_LEVELS.to_vec();
         levels.sort_unstable();
-        assert_eq!(levels, built);
+        assert_eq!(levels, built_root_key_levels(platform_version));
     }
 
     /// The deepest root key a batch writes under: the key opening an operation's path, or the
@@ -461,14 +452,14 @@ mod tests {
         let documents = at(vec![vec![64], vec![1]], vec![2]);
         let shielded = at(vec![vec![52], vec![1]], vec![2]);
         let root_misc = at(vec![], vec![104]);
-        assert_eq!(deepest_root_key_level([&documents]), Some(0));
-        assert_eq!(deepest_root_key_level([&root_misc]), Some(3));
-        assert_eq!(
-            deepest_root_key_level([&documents, &shielded, &root_misc]),
-            Some(4)
-        );
-        assert_eq!(deepest_root_key_level([&at(vec![vec![7]], vec![1])]), None);
-        assert_eq!(deepest_root_key_level([]), None);
+        let deepest = |operations: &[&LowLevelDriveOperation]| {
+            deepest_root_key_level(operations.iter().copied(), &ROOT_KEY_LEVELS)
+        };
+        assert_eq!(deepest(&[&documents]), Some(0));
+        assert_eq!(deepest(&[&root_misc]), Some(3));
+        assert_eq!(deepest(&[&documents, &shielded, &root_misc]), Some(4));
+        assert_eq!(deepest(&[&at(vec![vec![7]], vec![1])]), None);
+        assert_eq!(deepest(&[]), None);
     }
 
     /// Under the non-unique key hashes tree, a hash's tree that several identity operations of a

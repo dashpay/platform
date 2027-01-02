@@ -1,6 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::batch::{prepare_batch_action, transform_batch, validate_batch_basic_structure, validate_batch_state};
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
@@ -81,6 +82,7 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
     block_info: &BlockInfo,
     state_transition: StateTransition,
     archive_bytes: ArchiveBytes,
+    contract_work: &ContractWork,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
@@ -88,7 +90,8 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
         &state_transition,
         archive_bytes.tx_bytes,
         platform_version,
-    )?;
+    )?
+    .with_contract_work(contract_work.clone());
     execute_state_transition(
         platform,
         block_info,
@@ -126,6 +129,7 @@ pub(in crate::execution::validation::state_transition) fn validate_before_proofs
         tx_bytes: execution_input.tx_bytes(),
         declared_witness_bytes: declared.without_identity_key,
     });
+    state_transition_execution_context.set_contract_work(execution_input.contract_work().clone());
 
     if state_transition.has_is_allowed_validation()? {
         let result = state_transition.validate_is_allowed(platform_version)?;
@@ -492,6 +496,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             authorization,
             action,
             &platform.into(),
+            ValidationMode::Validator,
             block_info,
             &mut state_transition_execution_context,
             transaction,
@@ -556,6 +561,7 @@ pub(in crate::execution::validation::state_transition) fn validate_identity_sign
         | StateTransition::IdentityKeyLimitsUpdate(_)
         | StateTransition::ContractUserModeration(_)
         | StateTransition::ContractFeeClaim(_)
+        | StateTransition::SmartContract(_)
         | StateTransition::IdentityCreditWithdrawal(_) => (true, false),
         StateTransition::IdentityUpdate(_) => (true, true),
         // Masternodes do not pay for their votes themselves

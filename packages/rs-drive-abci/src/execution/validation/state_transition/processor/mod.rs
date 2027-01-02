@@ -5,6 +5,7 @@ pub(crate) mod v1;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
@@ -34,11 +35,13 @@ pub(crate) use traits::*;
 /// Validate state verifies that there are no state based conflicts, for example that a document
 /// with a unique index isn't already taken.
 ///
+/// `contract_work` counts what the block has contracts do.
 pub(in crate::execution) fn process_state_transition<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
     state_transition: StateTransition,
     archive_bytes: ArchiveBytes,
+    contract_work: &ContractWork,
     transaction: TransactionArg,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
     let platform_version = platform.state.current_platform_version()?;
@@ -52,6 +55,7 @@ pub(in crate::execution) fn process_state_transition<'a, C: CoreRPCLike>(
             block_info,
             state_transition,
             archive_bytes,
+            contract_work,
             transaction,
             platform_version,
         ),
@@ -60,6 +64,7 @@ pub(in crate::execution) fn process_state_transition<'a, C: CoreRPCLike>(
             block_info,
             state_transition,
             archive_bytes,
+            contract_work,
             transaction,
             platform_version,
         ),

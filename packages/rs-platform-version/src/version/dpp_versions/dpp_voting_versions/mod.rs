@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPVotingVersions {
@@ -34,4 +35,8 @@ pub struct DPPVotingVersions {
     /// flipped it (`EmergencySwitchStatus::advance`). `None` (not active) before protocol
     /// version 16.
     pub emergency_switch_status_advance: OptionalFeatureVersion,
+    /// How a poll about a contract is identified and decided (`ContractPollSubject::poll_id`
+    /// and `ContractPollSubject::required_votes`). `None` (no such poll exists) before protocol
+    /// version 17.
+    pub contract_polls: OptionalFeatureVersion,
 }

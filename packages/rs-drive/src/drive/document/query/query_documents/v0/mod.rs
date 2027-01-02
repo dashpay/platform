@@ -3,6 +3,7 @@ use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::query::DriveDocumentQuery;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::Document;
 use dpp::version::PlatformVersion;
@@ -82,37 +83,51 @@ impl Drive {
             return Ok(QueryDocumentsOutcomeV0::default());
         }
         let mut drive_operations: Vec<LowLevelDriveOperation> = vec![];
+        let (documents, skipped) = self.query_documents_add_to_operations_v0(
+            &query,
+            transaction,
+            &mut drive_operations,
+            platform_version,
+        )?;
+        let cost = if let Some(epoch) = epoch {
+            let fee_result =
+                self.calculate_fee(None, Some(drive_operations), epoch, platform_version)?;
+            fee_result.processing_fee
+        } else {
+            0
+        };
 
-        // indexOnly documents are synthesized from their index positions —
-        // there are no stored bodies to fetch, so the raw serialized path
-        // below does not apply.
-        {
-            use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
-            if query.document_type.index_only() {
-                let (documents, skipped) = query.execute_index_only_documents_no_proof_internal(
-                    self,
-                    transaction,
-                    &mut drive_operations,
-                    platform_version,
-                )?;
-                let cost = if let Some(epoch) = epoch {
-                    self.calculate_fee(None, Some(drive_operations), epoch, platform_version)?
-                        .processing_fee
-                } else {
-                    0
-                };
-                return Ok(QueryDocumentsOutcomeV0 {
-                    documents,
-                    skipped,
-                    cost,
-                });
-            }
+        Ok(QueryDocumentsOutcomeV0 {
+            documents,
+            skipped,
+            cost,
+        })
+    }
+
+    /// The documents a query finds and how many it skipped. What it read is added to the
+    /// operations.
+    pub(super) fn query_documents_add_to_operations_v0(
+        &self,
+        query: &DriveDocumentQuery,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Vec<Document>, u16), Error> {
+        // indexOnly documents are synthesized from their index positions:
+        // there are no stored bodies to fetch.
+        if query.document_type.index_only() {
+            return query.execute_index_only_documents_no_proof_internal(
+                self,
+                transaction,
+                drive_operations,
+                platform_version,
+            );
         }
 
         let (items, skipped) = query.execute_raw_results_no_proof_internal(
             self,
             transaction,
-            &mut drive_operations,
+            drive_operations,
             platform_version,
         )?;
         let documents = items
@@ -131,19 +146,7 @@ impl Drive {
                     })
             })
             .collect::<Result<Vec<Document>, Error>>()?;
-        let cost = if let Some(epoch) = epoch {
-            let fee_result =
-                self.calculate_fee(None, Some(drive_operations), epoch, platform_version)?;
-            fee_result.processing_fee
-        } else {
-            0
-        };
-
-        Ok(QueryDocumentsOutcomeV0 {
-            documents,
-            skipped,
-            cost,
-        })
+        Ok((documents, skipped))
     }
 }
 

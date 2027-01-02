@@ -39,8 +39,7 @@ impl DocumentType {
     /// every other build: a transition's contract, in a mempool and in a block, and a contract
     /// a node reads from its state. Given one, the document types are built one at a time and
     /// each is counted against it ([`CompiledSizeFloorBudget`]), which stops the build once
-    /// they compile to more than a registered contract does, and no pattern of a contested
-    /// index is compiled ([`ContestedPatterns::CompiledOnFirstMatch`]). The caller has run the
+    /// they compile to more than a registered contract does. The caller has run the
     /// depth, `$ref` cycle and reference walk of registration on the definitions, which holds
     /// each document type to reaching each of the contract's definitions once, so one
     /// document type is built in time linear in the definitions. No caller asks for it with

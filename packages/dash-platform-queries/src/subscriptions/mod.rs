@@ -271,7 +271,7 @@ pub enum StateTransitionFilter {
     ///
     /// [`Role::Sender`] matches the identity that signed the transition: Batch,
     /// DataContractCreate, DataContractUpdate, ContractUserModeration, ContractFeeClaim,
-    /// IdentityCreditWithdrawal, IdentityUpdate, IdentityKeyLimitsUpdate,
+    /// SmartContract, IdentityCreditWithdrawal, IdentityUpdate, IdentityKeyLimitsUpdate,
     /// IdentityCreditTransfer, IdentityCreditTransferToAddresses, ShieldFromIdentity,
     /// MasternodeVote (the voter identity).
     ///

@@ -1,6 +1,7 @@
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::util::batch::DriveOperation;
 
@@ -66,11 +67,19 @@ impl Drive {
                 apply,
                 block_info,
                 transaction,
+                &v2::ROOT_KEY_LEVELS,
+                platform_version,
+            ),
+            3 => self.apply_drive_operations_v3(
+                operations,
+                apply,
+                block_info,
+                transaction,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "apply_drive_operations".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -83,6 +92,8 @@ impl Drive {
 mod tests {
     use crate::drive::Drive;
     use crate::error::Error;
+    use crate::structure::export::ShapeNode;
+    use crate::structure::shape::shape_at;
     use crate::util::batch::drive_op_batch::{
         PrefundedSpecializedBalanceOperationType, TokenOperationType,
     };
@@ -128,6 +139,26 @@ mod tests {
     /// alone before protocol version 15, and with its subtrees from protocol version 15.
     pub(super) fn system_credits() -> DriveOperation<'static> {
         DriveOperation::SystemOperation(SystemOperationType::AddToSystemCredits { amount: 5 })
+    }
+
+    /// The level of every root key in the root tree a genesis at `platform_version` builds, by
+    /// key.
+    pub(super) fn built_root_key_levels(platform_version: &PlatformVersion) -> Vec<(u8, u32)> {
+        fn walk(node: &ShapeNode, level: u32, levels: &mut Vec<(u8, u32)>) {
+            let [key] = node.key.as_slice() else {
+                panic!("expected a one-byte root key, got {:?}", node.key);
+            };
+            levels.push((*key, level));
+            for child in [&node.left, &node.right].into_iter().flatten() {
+                walk(child, level + 1, levels);
+            }
+        }
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let root = shape_at(&drive, &[], platform_version).expect("expected the root's shape");
+        let mut levels = vec![];
+        walk(&root, 0, &mut levels);
+        levels.sort_unstable();
+        levels
     }
 
     pub(super) fn estimate(

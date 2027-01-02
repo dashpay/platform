@@ -8,6 +8,8 @@ pub mod data_contract_create;
 pub mod data_contract_update;
 /// the settle of an elected contract's moderators pot
 pub mod moderators_pot_settlement;
+/// smart contract
+pub mod smart_contract;
 
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;

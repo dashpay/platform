@@ -17,6 +17,7 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::sum_width::{element_sum, sum_in_64_bits};
 use crate::query::{
     aggregate_or_zero_when_absent, index_keeps_empty_groups, is_absent_path, WhereClause,
@@ -47,34 +48,35 @@ impl DriveDocumentSumQuery<'_> {
         path_query: &grovedb::PathQuery,
         range_total_verifier: dpp::version::FeatureVersion,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<i64, Error> {
         let grove_version = &platform_version.drive.grove_version;
         if self.document_type.uses_big_sums() {
-            let CostContext { value, cost: _ } =
-                drive
-                    .grove
-                    .query_aggregate_big_sum(path_query, transaction, grove_version);
+            let value = drive
+                .grove
+                .query_aggregate_big_sum(path_query, transaction, grove_version);
             let sum: i128 = aggregate_or_zero_when_absent(
                 drive,
                 &path_query.path,
                 value,
                 range_total_verifier,
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return sum_in_64_bits(sum);
         }
-        let CostContext { value, cost: _ } =
-            drive
-                .grove
-                .query_aggregate_sum(path_query, transaction, grove_version);
+        let value = drive
+            .grove
+            .query_aggregate_sum(path_query, transaction, grove_version);
         aggregate_or_zero_when_absent(
             drive,
             &path_query.path,
             value,
             range_total_verifier,
             transaction,
+            drive_operations,
             platform_version,
         )
     }
@@ -98,6 +100,7 @@ impl DriveDocumentSumQuery<'_> {
         drive: &Drive,
         options: &RangeSumOptions,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SumEntry>, Error> {
         let drive_version = &platform_version.drive;
@@ -173,6 +176,7 @@ impl DriveDocumentSumQuery<'_> {
                         &path_query,
                         range_total_verifier,
                         transaction,
+                        drive_operations,
                         platform_version,
                     )?;
                     // Use `checked_add` rather than `saturating_add` so an
@@ -205,6 +209,7 @@ impl DriveDocumentSumQuery<'_> {
                 &path_query,
                 range_total_verifier,
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return Ok(vec![SumEntry {
@@ -226,12 +231,11 @@ impl DriveDocumentSumQuery<'_> {
         )?;
         let base_path_len = path_query.path.len();
 
-        let mut drive_operations = vec![];
         let result = drive.grove_get_raw_path_query(
             &path_query,
             transaction,
             QueryResultType::QueryPathKeyElementTrioResultType,
-            &mut drive_operations,
+            drive_operations,
             drive_version,
         );
         let elements = match result {

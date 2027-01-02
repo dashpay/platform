@@ -75,11 +75,32 @@ impl DocumentEvent {
         owner_nonce: IdentityNonce,
         block_info: &BlockInfo,
     ) -> Document {
+        self.build_historical_document_with_entropy_owned(
+            source_data_contract_id,
+            source_document_type_name,
+            source_document_id,
+            owner_id,
+            owner_nonce.to_be_bytes().as_slice(),
+            block_info,
+        )
+    }
+
+    /// Builds the history document recording this event, its id made out of `entropy`, which
+    /// `owner_id` uses for no other event of the document.
+    pub fn build_historical_document_with_entropy_owned(
+        self,
+        source_data_contract_id: Identifier,
+        source_document_type_name: &str,
+        source_document_id: Identifier,
+        owner_id: Identifier,
+        entropy: &[u8],
+        block_info: &BlockInfo,
+    ) -> Document {
         let document_id = Document::generate_document_id_v0(
             &source_document_id,
             &owner_id,
             format!("history_{}", self.associated_document_type_name()).as_str(),
-            owner_nonce.to_be_bytes().as_slice(),
+            entropy,
         );
 
         let mut properties = BTreeMap::from([

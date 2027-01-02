@@ -221,6 +221,9 @@ impl StateTransition {
             StateTransitionType::ContractFeeClaim => {
                 ContractFeeClaimTransition::deserialize_from_bytes_untrusted_exact(bytes)?.into()
             }
+            StateTransitionType::SmartContract => {
+                SmartContractTransition::deserialize_from_bytes_untrusted_exact(bytes)?.into()
+            }
         };
         // Every arm converts into `StateTransition`, so a mismatched arm would still compile.
         if state_transition.state_transition_type() != state_transition_type {

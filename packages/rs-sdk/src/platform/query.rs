@@ -276,6 +276,7 @@ impl_wire_query_with_proof!(
     get_contested_resource_voters_for_identity_request::GetContestedResourceVotersForIdentityRequest [V0],
     get_contested_resources_request::GetContestedResourcesRequest [V0],
     get_contract_document_removals_request::GetContractDocumentRemovalsRequest [V0],
+    get_contract_execution_request::GetContractExecutionRequest [V0],
     get_contract_fee_pots_request::GetContractFeePotsRequest [V0],
     get_contract_fee_share_holders_request::GetContractFeeShareHoldersRequest [V0],
     get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequest [V0],

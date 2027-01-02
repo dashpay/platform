@@ -1,6 +1,7 @@
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::DriveDocumentQuery;
 use derive_more::From;
 use dpp::block::epoch::Epoch;
@@ -97,5 +98,38 @@ impl Drive {
             })),
         }
         .map(|outcome| outcome.into())
+    }
+
+    /// The documents a query finds, for a caller that charges for what it read: the operations
+    /// are added to `drive_operations`.
+    pub fn query_documents_and_add_to_operations(
+        &self,
+        query: &DriveDocumentQuery,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<Document>, Error> {
+        query.ensure_no_sub_queries("query_documents_and_add_to_operations")?;
+        match platform_version
+            .drive
+            .methods
+            .document
+            .query
+            .query_documents
+        {
+            0 => self
+                .query_documents_add_to_operations_v0(
+                    query,
+                    transaction,
+                    drive_operations,
+                    platform_version,
+                )
+                .map(|(documents, _)| documents),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "query_documents_and_add_to_operations".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })),
+        }
     }
 }

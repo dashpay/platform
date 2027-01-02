@@ -7,6 +7,7 @@ use crate::version::drive_versions::drive_group_method_versions::v1::DRIVE_GROUP
 use crate::version::drive_versions::drive_group_method_versions::DriveShieldedMethodVersions;
 use crate::version::drive_versions::drive_grove_method_versions::v1::DRIVE_GROVE_METHOD_VERSIONS_V1;
 use crate::version::drive_versions::drive_identity_method_versions::v1::DRIVE_IDENTITY_METHOD_VERSIONS_V1;
+use crate::version::drive_versions::drive_smart_contract_method_versions::v1::DRIVE_SMART_CONTRACT_METHOD_VERSIONS_V1;
 use crate::version::drive_versions::drive_state_transition_method_versions::v1::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V1;
 use crate::version::drive_versions::drive_structure_version::v1::DRIVE_STRUCTURE_V1;
 use crate::version::drive_versions::drive_token_method_versions::v1::DRIVE_TOKEN_METHOD_VERSIONS_V1;
@@ -118,6 +119,7 @@ pub const DRIVE_VERSION_V1: DriveVersion = DriveVersion {
         },
         group: DRIVE_GROUP_METHOD_VERSIONS_V1,
         contract_group: DRIVE_CONTRACT_GROUP_METHOD_VERSIONS_V1,
+        smart_contract: DRIVE_SMART_CONTRACT_METHOD_VERSIONS_V1,
         address_funds: DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V1,
         shielded: DriveShieldedMethodVersions {
             insert_note: 0,

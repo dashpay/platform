@@ -1,0 +1,28 @@
+[package]
+name = "dashvm-abi"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "The types DashVM contracts and the host exchange: bundle manifests, host requests and guest values. No standard library."
+
+[dependencies]
+base64 = { version = "0.22.1", default-features = false, features = [
+  "alloc",
+], optional = true }
+bincode = { package = "grovedb-bincode", version = "=2.1.0", default-features = false, features = [
+  "alloc",
+  "derive",
+] }
+bs58 = { version = "0.5.1", default-features = false, features = [
+  "alloc",
+], optional = true }
+serde = { version = "1.0.228", default-features = false, features = [
+  "alloc",
+  "derive",
+], optional = true }
+
+[features]
+default = []
+serde = ["dep:serde", "dep:base64", "dep:bs58"]

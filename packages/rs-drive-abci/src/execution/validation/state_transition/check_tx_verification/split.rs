@@ -7,6 +7,7 @@ use super::v0::{
 use super::CheckTxExecutionEvent;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::CheckTxLevel;
+use crate::execution::types::check_tx_reservation::CheckTxReservation;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionStructureKnownInStateValidationForAddressFundingFromAssetLockTransition;
 use crate::execution::types::state_transition_execution_context::{
@@ -18,7 +19,8 @@ use crate::execution::validation::state_transition::authorization::{
     AssetLockTransitionRef, ExecutionInput, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::batch::{
-    prepare_batch_action, validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
+    predicate_reservation, prepare_batch_action, validate_batch_state,
+    BatchTransitionCheckTxStateValidatingTransformer,
 };
 use crate::execution::validation::state_transition::common::validate_identity_public_key_ids_exist_in_state::validate_identity_public_key_ids_exist_in_state;
 use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::validate_identity_public_keys_not_expired;
@@ -373,8 +375,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
-    let mut reserved_bounds = Vec::new();
-    let mut unreserved_reads = None;
+    let mut reservation = CheckTxReservation::default();
     if let (StateTransition::Batch(batch), true, Some(identity)) = (st, sponsored, identity) {
         let result = st.validate_identity_minimum_balance_once_gas_payer_is_known(
             identity,
@@ -393,6 +394,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
             authorization,
             Some(action),
             &platform.into(),
+            ValidationMode::CheckTx,
             &next,
             &mut context,
             None,
@@ -427,11 +429,19 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
-        let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
-        reserved_bounds = reservation.bounds.clone();
-        unreserved_reads = reservation.unreserved_reads;
-        context.add_operations(reservation.into_operations());
+        reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
     }
+
+    // Even a batch whose state was validated above asks no predicate in check tx
+    reservation.extend(predicate_reservation(
+        &action,
+        platform.drive,
+        platform.state.last_block_info(),
+        platform_version,
+    )?);
+    let reserved_bounds = reservation.bounds.clone();
+    let unreserved_reads = reservation.unreserved_reads;
+    context.add_operations(reservation.into_operations());
 
     let event = ExecutionEvent::create_from_state_transition_action(
         action,

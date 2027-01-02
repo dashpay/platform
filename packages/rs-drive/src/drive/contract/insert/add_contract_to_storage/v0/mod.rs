@@ -24,6 +24,10 @@ use grovedb::{Element, TransactionArg, TreeType};
 
 impl Drive {
     /// Adds a contract to storage.
+    ///
+    /// # Parameters
+    /// - `replaces_revision_of_block`: whether a revision takes the place of one with the same time
+    ///   (generation 2). Without it the second one fails.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn add_contract_to_storage_v0(
@@ -34,6 +38,7 @@ impl Drive {
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         insert_operations: &mut Vec<LowLevelDriveOperation>,
         is_first_insert: bool,
+        replaces_revision_of_block: bool,
         transaction: TransactionArg,
         drive_version: &DriveVersion,
     ) -> Result<(), Error> {
@@ -92,7 +97,7 @@ impl Drive {
             let contract_keeping_history_storage_path =
                 paths::contract_keeping_history_root_path(contract.id_ref().as_bytes());
 
-            if !is_first_insert {
+            if !is_first_insert && !replaces_revision_of_block {
                 // we can use a DirectQueryType::StatefulDirectQuery because if we were stateless we would always think
                 // this was the first insert
                 let maybe_element = self.grove_get_raw_optional(

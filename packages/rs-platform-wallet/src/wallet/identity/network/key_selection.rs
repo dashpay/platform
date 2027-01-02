@@ -66,9 +66,11 @@ pub enum SigningScope<'a> {
     /// A transition that is not a batch, except a contract create or update: identity update,
     /// credit transfer or withdrawal.
     NonBatch,
-    /// A data contract create or update, which Platform refuses when a key with a budget or an
-    /// expiry signs it.
+    /// A data contract create or update, or a change of a contract's code, which Platform refuses
+    /// when a key with a budget or an expiry signs it.
     ContractWrite,
+    /// A call of the code of `contract_id` that hands over no token of the signer's.
+    ContractCall { contract_id: Identifier },
     /// A batch creating a `document_type` document. The key's bounds must cover the type and
     /// every type the create may consume, as Platform checks.
     DocumentCreate { document_type: DocumentTypeRef<'a> },
@@ -112,10 +114,6 @@ pub enum SigningBoundsCheck {
 }
 
 impl SigningScope<'_> {
-    fn is_batch(&self) -> bool {
-        !matches!(self, Self::NonBatch | Self::ContractWrite)
-    }
-
     /// What `key`'s contract bounds say about signing in this scope: `Allowed`, `Denied`, or
     /// `RequiresContractGroupMemberships` for a group-bound key, which only Platform can answer.
     pub fn bounds_check(&self, key: &IdentityPublicKey) -> SigningBoundsCheck {
@@ -163,35 +161,42 @@ impl SigningScope<'_> {
                     position,
                 },
                 Some(bounds),
-            ) => match bounds.check_token_operation(contract_id, position) {
-                BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
-                BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
-                BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
-                    contract_group_id,
-                    contract_id,
-                    member,
-                } => SigningBoundsCheck::RequiresContractGroupMemberships {
-                    contract_group_id,
-                    contract_id,
-                    members: vec![member],
-                },
-            },
+            ) => bounds.check_token_operation(contract_id, position).into(),
+            (SigningScope::ContractCall { contract_id }, Some(bounds)) => {
+                bounds.check_contract_call(contract_id).into()
+            }
             // dpp's rule for a fee share item, which no contract group covers.
             (SigningScope::FeeShares { contract_id }, Some(bounds)) => {
-                match bounds.check_fee_share_operation(contract_id) {
-                    BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
-                    BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
-                    BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
-                        contract_group_id,
-                        contract_id,
-                        member,
-                    } => SigningBoundsCheck::RequiresContractGroupMemberships {
-                        contract_group_id,
-                        contract_id,
-                        members: vec![member],
-                    },
-                }
+                bounds.check_fee_share_operation(contract_id).into()
             }
+        }
+    }
+
+    /// Whether the scope is one of batches, whose signing key must meet the levels of a batch too.
+    fn is_batch(&self) -> bool {
+        !matches!(
+            self,
+            SigningScope::NonBatch
+                | SigningScope::ContractWrite
+                | SigningScope::ContractCall { .. }
+        )
+    }
+}
+
+impl From<BatchedTransitionBoundsCheck> for SigningBoundsCheck {
+    fn from(check: BatchedTransitionBoundsCheck) -> Self {
+        match check {
+            BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
+            BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
+            BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                contract_group_id,
+                contract_id,
+                member,
+            } => SigningBoundsCheck::RequiresContractGroupMemberships {
+                contract_group_id,
+                contract_id,
+                members: vec![member],
+            },
         }
     }
 }
@@ -600,7 +605,9 @@ pub(super) fn check_signing_key_eligibility(
     match scope.bounds_check(key) {
         SigningBoundsCheck::Allowed
         | SigningBoundsCheck::RequiresContractGroupMemberships { .. } => {}
-        SigningBoundsCheck::Denied if !scope.is_batch() => {
+        SigningBoundsCheck::Denied
+            if matches!(scope, SigningScope::NonBatch | SigningScope::ContractWrite) =>
+        {
             return Err(signature_refusal(
                 SignatureError::ContractBoundedKeyNonBatchError(
                     ContractBoundedKeyNonBatchError::new(key.id()),

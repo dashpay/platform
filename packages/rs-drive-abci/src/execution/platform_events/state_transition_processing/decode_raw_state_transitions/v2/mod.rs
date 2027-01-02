@@ -8,7 +8,7 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{state_transition_size_limit, StateTransition};
 use dpp::version::PlatformVersion;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,8 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
-    /// Generation 1 with a separate size limit for the canonical contract tags.
+    /// Generation 1 with a separate size limit for the canonical contract tags, and from
+    /// protocol version 17 for that of a smart contract transition.
     /// A tag only selects the limit. Exact decoding, canonical form and activation
     /// are still checked on every transition within that limit.
     pub(super) fn decode_raw_state_transitions_v2<'a>(
@@ -27,11 +28,8 @@ where
         let decoded_state_transitions = raw_state_transitions
             .iter()
             .map(|raw_state_transition| {
-                let limits = &platform_version.system_limits;
-                let max_size = match raw_state_transition.as_ref().first() {
-                    Some(0 | 1) => limits.max_contract_state_transition_size,
-                    _ => limits.max_state_transition_size,
-                };
+                let max_size =
+                    state_transition_size_limit(raw_state_transition.as_ref(), platform_version);
                 if raw_state_transition.as_ref().len() as u64 > max_size {
                     let consensus_error = ConsensusError::BasicError(
                         BasicError::StateTransitionMaxSizeExceededError(

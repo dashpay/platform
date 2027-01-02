@@ -50,6 +50,7 @@ pub(super) fn addresses(state_transition: &StateTransition) -> Vec<(PlatformAddr
         | StateTransition::DataContractUpdate(_)
         | StateTransition::ContractUserModeration(_)
         | StateTransition::ContractFeeClaim(_)
+        | StateTransition::SmartContract(_)
         | StateTransition::Batch(_)
         | StateTransition::IdentityCreate(_)
         | StateTransition::IdentityTopUp(_)
@@ -106,6 +107,7 @@ fn signing_identity(state_transition: &StateTransition) -> Option<Identifier> {
         StateTransition::DataContractUpdate(transition) => Some(transition.owner_id()),
         StateTransition::ContractUserModeration(transition) => Some(transition.owner_id()),
         StateTransition::ContractFeeClaim(transition) => Some(transition.owner_id()),
+        StateTransition::SmartContract(transition) => Some(transition.owner_id()),
         StateTransition::IdentityCreditWithdrawal(transition) => Some(transition.owner_id()),
         StateTransition::IdentityUpdate(transition) => Some(transition.owner_id()),
         StateTransition::IdentityKeyLimitsUpdate(transition) => Some(transition.owner_id()),
@@ -172,6 +174,7 @@ fn credited_identity(state_transition: &StateTransition) -> Option<Identifier> {
         | StateTransition::IdentityUpdate(_)
         | StateTransition::IdentityKeyLimitsUpdate(_)
         | StateTransition::MasternodeVote(_)
+        | StateTransition::SmartContract(_)
         | StateTransition::AddressFundsTransfer(_)
         | StateTransition::AddressFundingFromAssetLock(_)
         | StateTransition::AddressCreditWithdrawal(_)

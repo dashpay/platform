@@ -55,9 +55,7 @@ impl DocumentType {
     ///
     /// `contested_patterns` says whether the patterns of the type's contested indexes are
     /// compiled, and one that does not compile refused, as the indexes are read
-    /// ([`ContestedPatterns`]): every caller names [`ContestedPatterns::CompiledOnBuild`] but
-    /// the build of a contract from stored bytes nothing has authenticated, which compiles
-    /// none.
+    /// ([`ContestedPatterns`]). Under full validation they always are.
     ///
     /// Not present before protocol version 16.
     #[allow(clippy::too_many_arguments)]

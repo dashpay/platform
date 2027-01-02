@@ -8,8 +8,8 @@ use crate::version::drive_abci_versions::drive_abci_method_versions::{
     DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciInitializationMethodVersions,
     DriveAbciMasternodeIdentitiesUpdatesMethodVersions, DriveAbciMethodVersions,
     DriveAbciPlatformStateStorageMethodVersions, DriveAbciProtocolUpgradeMethodVersions,
-    DriveAbciStateTransitionProcessingMethodVersions, DriveAbciTokensProcessingMethodVersions,
-    DriveAbciVotingMethodVersions,
+    DriveAbciSmartContractMethodVersions, DriveAbciStateTransitionProcessingMethodVersions,
+    DriveAbciTokensProcessingMethodVersions, DriveAbciVotingMethodVersions,
 };
 
 // Introduced in Protocol version 13.
@@ -133,6 +133,10 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V9: DriveAbciMethodVersions = DriveAbciMeth
         clean_up_after_yes_no_vote_polls_end: None,
         on_yes_no_vote_poll_finished: None,
         evaluate_emergency_switches: None,
+    },
+    smart_contracts: DriveAbciSmartContractMethodVersions {
+        process_contract_events: None,
+        run_contract_jobs: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
         process_batch: None,

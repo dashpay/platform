@@ -596,6 +596,7 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getMasternodeYesNoVote",
                 "getEmergencySwitches",
                 "getEmergencySwitchFlips",
+                "getContractExecution",
                 "getPrefundedSpecializedBalance",
                 "getTotalCreditsInPlatform",
                 "getPathElements",

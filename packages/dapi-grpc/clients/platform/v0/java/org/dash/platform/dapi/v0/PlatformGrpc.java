@@ -1596,6 +1596,37 @@ public final class PlatformGrpc {
     return getGetEmergencySwitchFlipsMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse> getGetContractExecutionMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getContractExecution",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse> getGetContractExecutionMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse> getGetContractExecutionMethod;
+    if ((getGetContractExecutionMethod = PlatformGrpc.getGetContractExecutionMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetContractExecutionMethod = PlatformGrpc.getGetContractExecutionMethod) == null) {
+          PlatformGrpc.getGetContractExecutionMethod = getGetContractExecutionMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getContractExecution"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getContractExecution"))
+              .build();
+        }
+      }
+    }
+    return getGetContractExecutionMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> getGetPrefundedSpecializedBalanceMethod;
 
@@ -3174,6 +3205,18 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * What is kept about contracts with code: their versions and modules, the
+     * credits they hold, their receipts and scheduled calls, and the polls of the
+     * evonodes about them (protocol version 17 and later)
+     * </pre>
+     */
+    public void getContractExecution(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetContractExecutionMethod(), responseObserver);
+    }
+
+    /**
      */
     public void getPrefundedSpecializedBalance(org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> responseObserver) {
@@ -3803,6 +3846,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>(
                   this, METHODID_GET_EMERGENCY_SWITCH_FLIPS)))
+          .addMethod(
+            getGetContractExecutionMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse>(
+                  this, METHODID_GET_CONTRACT_EXECUTION)))
           .addMethod(
             getGetPrefundedSpecializedBalanceMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
@@ -4538,6 +4588,19 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * What is kept about contracts with code: their versions and modules, the
+     * credits they hold, their receipts and scheduled calls, and the polls of the
+     * evonodes about them (protocol version 17 and later)
+     * </pre>
+     */
+    public void getContractExecution(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetContractExecutionMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
      */
     public void getPrefundedSpecializedBalance(org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> responseObserver) {
@@ -5270,6 +5333,18 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse getEmergencySwitchFlips(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetEmergencySwitchFlipsMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * What is kept about contracts with code: their versions and modules, the
+     * credits they hold, their receipts and scheduled calls, and the polls of the
+     * evonodes about them (protocol version 17 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse getContractExecution(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetContractExecutionMethod(), getCallOptions(), request);
     }
 
     /**
@@ -6024,6 +6099,19 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * What is kept about contracts with code: their versions and modules, the
+     * credits they hold, their receipts and scheduled calls, and the polls of the
+     * evonodes about them (protocol version 17 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse> getContractExecution(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetContractExecutionMethod(), getCallOptions()), request);
+    }
+
+    /**
      */
     public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> getPrefundedSpecializedBalance(
         org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest request) {
@@ -6368,42 +6456,43 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_MASTERNODE_YES_NO_VOTE = 48;
   private static final int METHODID_GET_EMERGENCY_SWITCHES = 49;
   private static final int METHODID_GET_EMERGENCY_SWITCH_FLIPS = 50;
-  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 51;
-  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 52;
-  private static final int METHODID_GET_PATH_ELEMENTS = 53;
-  private static final int METHODID_GET_STATUS = 54;
-  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 55;
-  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 56;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 57;
-  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 58;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 59;
-  private static final int METHODID_GET_TOKEN_STATUSES = 60;
-  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 61;
-  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 62;
-  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 63;
-  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 64;
-  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 65;
-  private static final int METHODID_GET_GROUP_INFO = 66;
-  private static final int METHODID_GET_GROUP_INFOS = 67;
-  private static final int METHODID_GET_GROUP_ACTIONS = 68;
-  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 69;
-  private static final int METHODID_GET_ADDRESS_INFO = 70;
-  private static final int METHODID_GET_ADDRESSES_INFOS = 71;
-  private static final int METHODID_GET_ADDRESSES_PUBLIC_KEYS = 72;
-  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 73;
-  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 74;
-  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 75;
-  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 76;
-  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 77;
-  private static final int METHODID_GET_SHIELDED_ANCHORS = 78;
-  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 79;
-  private static final int METHODID_GET_SHIELDED_POOL_STATE = 80;
-  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 81;
-  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 82;
-  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 83;
-  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 84;
-  private static final int METHODID_GET_BLOCKS = 85;
-  private static final int METHODID_SUBSCRIBE_TO_EVENTS = 86;
+  private static final int METHODID_GET_CONTRACT_EXECUTION = 51;
+  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 52;
+  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 53;
+  private static final int METHODID_GET_PATH_ELEMENTS = 54;
+  private static final int METHODID_GET_STATUS = 55;
+  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 56;
+  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 57;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 58;
+  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 59;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 60;
+  private static final int METHODID_GET_TOKEN_STATUSES = 61;
+  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 62;
+  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 63;
+  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 64;
+  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 65;
+  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 66;
+  private static final int METHODID_GET_GROUP_INFO = 67;
+  private static final int METHODID_GET_GROUP_INFOS = 68;
+  private static final int METHODID_GET_GROUP_ACTIONS = 69;
+  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 70;
+  private static final int METHODID_GET_ADDRESS_INFO = 71;
+  private static final int METHODID_GET_ADDRESSES_INFOS = 72;
+  private static final int METHODID_GET_ADDRESSES_PUBLIC_KEYS = 73;
+  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 74;
+  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 75;
+  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 76;
+  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 77;
+  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 78;
+  private static final int METHODID_GET_SHIELDED_ANCHORS = 79;
+  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 80;
+  private static final int METHODID_GET_SHIELDED_POOL_STATE = 81;
+  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 82;
+  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 83;
+  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 84;
+  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 85;
+  private static final int METHODID_GET_BLOCKS = 86;
+  private static final int METHODID_SUBSCRIBE_TO_EVENTS = 87;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -6625,6 +6714,10 @@ public final class PlatformGrpc {
         case METHODID_GET_EMERGENCY_SWITCH_FLIPS:
           serviceImpl.getEmergencySwitchFlips((org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>) responseObserver);
+          break;
+        case METHODID_GET_CONTRACT_EXECUTION:
+          serviceImpl.getContractExecution((org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractExecutionResponse>) responseObserver);
           break;
         case METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE:
           serviceImpl.getPrefundedSpecializedBalance((org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest) request,
@@ -6882,6 +6975,7 @@ public final class PlatformGrpc {
               .addMethod(getGetMasternodeYesNoVoteMethod())
               .addMethod(getGetEmergencySwitchesMethod())
               .addMethod(getGetEmergencySwitchFlipsMethod())
+              .addMethod(getGetContractExecutionMethod())
               .addMethod(getGetPrefundedSpecializedBalanceMethod())
               .addMethod(getGetTotalCreditsInPlatformMethod())
               .addMethod(getGetPathElementsMethod())

@@ -316,7 +316,7 @@ mod tests {
                 &platform_version.drive,
             )
             .expect("expected to get root elements");
-        assert_eq!(elements.len(), 18);
+        assert_eq!(elements.len(), 19);
     }
 
     // PROTOCOL_VERSION_13: the released root layout has 17 trees; the ContractGroups tree
@@ -1606,7 +1606,28 @@ mod tests {
                 drive_version,
             )
             .expect("expected to get root elements");
-        assert_eq!(proof.len(), 319); // ContractGroups root tree, added in protocol version 14
+        assert_eq!(proof.len(), 353); // ContractGroups root tree, added in protocol version 14
+
+        let mut query = Query::new();
+        query.insert_key(vec![RootTree::SmartContracts as u8]);
+        let root_path_query = PathQuery::new(
+            vec![],
+            SizedQuery {
+                query,
+                limit: None,
+                offset: None,
+            },
+        );
+        let mut drive_operations = vec![];
+        let proof = drive
+            .grove_get_proved_path_query(
+                &root_path_query,
+                None,
+                &mut drive_operations,
+                drive_version,
+            )
+            .expect("expected to get root elements");
+        assert_eq!(proof.len(), 354); // SmartContracts root tree, added in protocol version 17
 
         let mut query = Query::new();
         query.insert_key(vec![RootTree::Misc as u8]);
@@ -1648,7 +1669,7 @@ mod tests {
                 drive_version,
             )
             .expect("expected to get root elements");
-        assert_eq!(proof.len(), 319); // 285 before ContractGroups (124) became this node's child in protocol version 14
+        assert_eq!(proof.len(), 353); // 319 before SmartContracts (116) became this node's other child in protocol version 17
 
         // Merk Level 4
 
@@ -1678,9 +1699,9 @@ mod tests {
     /// PROTOCOL_VERSION_13: the root Merk shape before the ContractGroups tree (structure v3),
     /// pinned so v13 proof sizes stay reproducible.
     fn test_initial_state_structure_proper_heights_in_protocol_version_13() {
-        let drive = setup_drive_with_initial_state_structure(None);
-
         let platform_version = PlatformVersion::get(13).expect("expected platform version 13");
+
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let drive_version = &platform_version.drive;
 
         // Merk Level 0
@@ -2003,7 +2024,7 @@ mod tests {
                 drive_version,
             )
             .expect("expected to get root elements");
-        assert_eq!(proof.len(), 319);
+        assert_eq!(proof.len(), 285);
 
         // Merk Level 4
 

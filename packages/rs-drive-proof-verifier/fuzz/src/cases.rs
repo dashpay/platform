@@ -17,6 +17,10 @@ use dapi_grpc::platform::v0::{
     },
     get_contested_resource_voters_for_identity_request::GetContestedResourceVotersForIdentityRequestV0,
     get_contested_resources_request::GetContestedResourcesRequestV0,
+    get_contract_execution_request::{
+        get_contract_execution_request_v0::{self as code, Query as CodeQuery},
+        GetContractExecutionRequestV0,
+    },
     get_contract_document_removals_request::{
         get_contract_document_removals_request_v0::Selection as RemovalSelection, DocumentIds,
         GetContractDocumentRemovalsRequestV0, Page,
@@ -68,7 +72,10 @@ use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
 use dpp::identity::KeyType;
 use dpp::platform_value::Value;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
+use dpp::platform_value::Bytes32;
 use dpp::serialization::PlatformSerializable;
+use dpp::smart_contract::module_hash;
+use dpp::smart_contract::poll::ContractPollSubject;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
@@ -85,6 +92,7 @@ use dpp::tokens::contract_info::TokenContractInfo;
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
 use dpp::voting::vote_polls::yes_no_vote_poll::YesNoVotePollPurpose;
 use drive::grovedb::GroveTrunkQueryResult;
+use drive::query::smart_contract_query::SmartContractQueryResult;
 use drive::query::{
     HavingAggregate, HavingAggregateFunction, HavingClause, HavingOperator, HavingRightOperand,
     OrderClause, SelectProjection, WhereClause, WhereOperator,
@@ -143,6 +151,14 @@ pub const CONTRACT_GROUP: [u8; 32] = [0x32; 32];
 pub const PROPOSER: [u8; 32] = [0x33; 32];
 pub const BALANCE: [u8; 32] = [0x34; 32];
 pub const NULLIFIER: [u8; 32] = [0x35; 32];
+/// The module of the contract with code, [`TIP_JAR`], and one of the buckets it holds credits in.
+pub const MODULE: [u8; 100] = [0x37; 100];
+pub const BUCKET: &str = "tips";
+/// The manifest its versions 1 and 2 are said to have.
+pub const MANIFEST_HASH: [u8; 32] = [0x38; 32];
+/// The receipts of two of its calls, and two calls it scheduled.
+pub const RECEIPTS: [[u8; 32]; 2] = [[0x41; 32], [0x42; 32]];
+pub const JOBS: [[u8; 32]; 2] = [[0x43; 32], [0x44; 32]];
 pub const POST_A: [u8; 32] = [0xA1; 32];
 pub const POST_B: [u8; 32] = [0xB2; 32];
 /// The visit of restaurant alpha by 5 guests that identity 2 recorded.
@@ -464,6 +480,7 @@ fn ascending(field: &str) -> OrderClause {
 pub fn cases(contracts: &Contracts, platform_version: &PlatformVersion) -> Vec<Case> {
     let mut cases = identity_cases(contracts);
     cases.extend(contract_cases(contracts));
+    cases.extend(contract_code_cases(contracts));
     cases.extend(moderation_cases(contracts));
     cases.extend(token_cases(contracts));
     cases.extend(voting_cases(contracts, platform_version));
@@ -768,6 +785,132 @@ fn contract_group_members(name: &'static str, members: Members) -> Case {
             prove: true,
         },
     )
+}
+
+/// What the evonodes vote about when they say that `version` of a contract is ready.
+pub fn version_is_ready(version: u32) -> ContractPollSubject {
+    ContractPollSubject::VersionReady {
+        version,
+        manifest_hash: Bytes32::new(MANIFEST_HASH),
+    }
+}
+
+/// The poll about `version` of the contract with code.
+pub fn code_poll_id(contracts: &Contracts, version: u32) -> Identifier {
+    version_is_ready(version)
+        .poll_id(contracts[TIP_JAR].id())
+        .expect("a poll has an id")
+}
+
+/// Everything a node proves about contracts with code.
+fn contract_code_cases(contracts: &Contracts) -> Vec<Case> {
+    let contract_id = contracts[TIP_JAR].id().to_vec();
+    let poll_id = code_poll_id(contracts, 2).to_vec();
+    let limit = Some(5);
+    [
+        (
+            "contract-code-state",
+            CodeQuery::State(code::State {
+                contract_id: contract_id.clone(),
+            }),
+        ),
+        (
+            "contract-code-state-absent",
+            CodeQuery::State(code::State {
+                contract_id: contracts[LIKES].id().to_vec(),
+            }),
+        ),
+        (
+            "contract-code-versions",
+            CodeQuery::Versions(code::Versions {
+                contract_id: contract_id.clone(),
+                start_after: Some(1),
+                limit,
+            }),
+        ),
+        (
+            "contract-code-modules",
+            CodeQuery::Modules(code::Modules {
+                code_hashes: vec![module_hash(&MODULE).to_vec(), ABSENT.to_vec()],
+            }),
+        ),
+        (
+            "contract-code-credits",
+            CodeQuery::Credits(code::Credits {
+                contract_id: contract_id.clone(),
+                buckets: vec![BUCKET.to_string(), "empty".to_string()],
+            }),
+        ),
+        (
+            "contract-code-buckets",
+            CodeQuery::Buckets(code::Buckets {
+                contract_id: contract_id.clone(),
+                start_after: None,
+                limit,
+            }),
+        ),
+        (
+            "contract-code-receipts",
+            CodeQuery::Receipts(code::Receipts {
+                contract_id: contract_id.clone(),
+                receipt_ids: vec![RECEIPTS[0].to_vec(), ABSENT.to_vec()],
+            }),
+        ),
+        (
+            "contract-code-jobs",
+            CodeQuery::Jobs(code::Jobs {
+                contract_id: contract_id.clone(),
+                start_after: Some(JOBS[0].to_vec()),
+                limit,
+            }),
+        ),
+        (
+            "contract-code-job",
+            CodeQuery::Job(code::Job {
+                contract_id,
+                job_id: JOBS[0].to_vec(),
+            }),
+        ),
+        (
+            "contract-code-polls",
+            CodeQuery::Polls(code::Polls {
+                poll_ids: vec![poll_id.clone(), ABSENT.to_vec()],
+            }),
+        ),
+        (
+            "contract-code-open-polls",
+            CodeQuery::OpenPolls(code::OpenPolls {
+                start_after: None,
+                limit,
+            }),
+        ),
+        (
+            "contract-code-poll-votes",
+            CodeQuery::PollVotes(code::PollVotes {
+                poll_id: poll_id.clone(),
+                start_after: None,
+                limit,
+            }),
+        ),
+        (
+            "contract-code-poll-vote",
+            CodeQuery::PollVote(code::PollVote {
+                poll_id,
+                pro_tx_hash: PROPOSER.to_vec(),
+            }),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, query)| {
+        case::<SmartContractQueryResult, GetContractExecutionRequest>(
+            name,
+            GetContractExecutionRequestV0 {
+                query: Some(query),
+                prove: true,
+            },
+        )
+    })
+    .collect()
 }
 
 fn moderation_cases(contracts: &Contracts) -> Vec<Case> {

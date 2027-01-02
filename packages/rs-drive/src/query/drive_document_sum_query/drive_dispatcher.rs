@@ -14,6 +14,7 @@ use crate::config::DriveConfig;
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::drive_document_count_query::drive_dispatcher as count_dispatcher;
 use crate::query::drive_document_sum_query::{
     DocumentSumMode, DocumentSumRequest, DocumentSumResponse, DriveDocumentSumQuery,
@@ -58,8 +59,24 @@ impl Drive {
     /// Mirrors [`Drive::execute_document_count_request`].
     pub fn execute_document_sum_request(
         &self,
+        request: DocumentSumRequest,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<DocumentSumResponse, Error> {
+        self.execute_document_sum_request_and_add_to_operations(
+            request,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// [`Self::execute_document_sum_request`], for a caller that charges for what it reads. A proof adds nothing.
+    pub fn execute_document_sum_request_and_add_to_operations(
+        &self,
         mut request: DocumentSumRequest,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentSumResponse, Error> {
         // Canonicalize exactly as the count and joint dispatchers do (the
@@ -107,6 +124,7 @@ impl Drive {
                     &resolved_time_ranges,
                     sum_property,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )?;
                 // An unproven sum is read at 64 bits (`sum_width::element_sum`), so it fits
@@ -130,6 +148,7 @@ impl Drive {
                         sum_property,
                         options,
                         transaction,
+                        drive_operations,
                         platform_version,
                     )?,
                 ))
@@ -161,6 +180,7 @@ impl Drive {
                     sum_property,
                     options,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )?;
                 if matches!(request.mode, SumMode::Aggregate) {

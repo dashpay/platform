@@ -40,8 +40,7 @@ pub(in crate::data_contract::document_type::class_methods) struct TypedSource<'a
         Option<&'a SortedMap<Property>>,
     /// When the build compiles the patterns of the type's contested indexes. Read by the
     /// build of the indexes alone: a reader of a type already built names
-    /// [`ContestedPatterns::CompiledOnBuild`], the choice of every build but that of bytes
-    /// nothing has authenticated, and nothing reads it there.
+    /// [`ContestedPatterns::CompiledOnBuild`], and nothing reads it there.
     pub(in crate::data_contract::document_type::class_methods) contested_patterns:
         ContestedPatterns,
 }

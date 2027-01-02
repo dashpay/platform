@@ -18,6 +18,7 @@
 use super::{document_count_of_element, DriveDocumentCountQuery, SplitCountEntry};
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::{QueryResultElement, QueryResultType};
 use grovedb::TransactionArg;
@@ -42,21 +43,16 @@ impl DriveDocumentCountQuery<'_> {
         &self,
         drive: &Drive,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SplitCountEntry>, Error> {
         let drive_version = &platform_version.drive;
         let path_query = self.point_lookup_count_path_query(platform_version)?;
-        // `grove_get_path_query` requires a `drive_operations` sink for
-        // cost accounting; the no-proof executor doesn't propagate fees
-        // upward (callers that need cost are the per-mode dispatchers
-        // in `drive_dispatcher.rs`, which wrap this for fee calculation),
-        // so we use a local vec and discard.
-        let mut drive_operations = vec![];
         let (results, _) = drive.grove_get_path_query(
             &path_query,
             transaction,
             QueryResultType::QueryElementResultType,
-            &mut drive_operations,
+            drive_operations,
             drive_version,
         )?;
         // Sum across emitted CountTree elements:

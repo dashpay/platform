@@ -50,6 +50,7 @@ use crate::state_transition::address_funds_transfer_transition::json_convertible
 use crate::state_transition::batch_transition::json_convertible_tests as batch_transition_fixtures;
 use crate::state_transition::contract_fee_claim_transition::json_convertible_tests as contract_fee_claim_transition_fixtures;
 use crate::state_transition::contract_user_moderation_transition::json_convertible_tests as contract_user_moderation_transition_fixtures;
+use crate::state_transition::smart_contract_transition::json_convertible_tests as smart_contract_transition_fixtures;
 use crate::state_transition::data_contract_create_transition::json_convertible_tests as data_contract_create_transition_fixtures;
 use crate::state_transition::data_contract_update_transition::json_convertible_tests as data_contract_update_transition_fixtures;
 use crate::state_transition::batch_transition::batched_transition::document_create_transition::json_convertible_tests as document_create_transition_fixtures;
@@ -140,6 +141,7 @@ fn kind_name(transition: &StateTransition) -> &'static str {
         StateTransition::IdentityKeyLimitsUpdate(_) => "IdentityKeyLimitsUpdate",
         StateTransition::ContractUserModeration(_) => "ContractUserModeration",
         StateTransition::ContractFeeClaim(_) => "ContractFeeClaim",
+        StateTransition::SmartContract(_) => "SmartContract",
         StateTransition::TokenShieldedTransferWithShieldedFee(_) => {
             "TokenShieldedTransferWithShieldedFee"
         }
@@ -368,6 +370,10 @@ pub(in crate::state_transition) fn every_kind_and_generation(
             contract_fee_claim_transition_fixtures::fixture().into(),
         ),
         (
+            "SmartContract V0",
+            smart_contract_transition_fixtures::fixture().into(),
+        ),
+        (
             "TokenShieldedTransferWithShieldedFee V0",
             token_shielded_transfer_with_shielded_fee_transition_fixtures::fixture().into(),
         ),
@@ -471,12 +477,12 @@ fn should_round_trip_the_signable_bytes_of_every_kind_and_generation() {
             .serialize_to_bytes()
             .unwrap_or_else(|e| panic!("{label}: serializes: {e}"));
         assert_eq!(signable_bytes[0], serialized[0], "{label}");
-        assert!(signable_bytes[0] < 30, "{label}");
+        assert!(signable_bytes[0] < 31, "{label}");
         kinds.insert(kind_name(transition));
     }
-    assert_eq!(kinds.len(), 30, "every kind has a fixture: {kinds:?}");
-    assert_eq!(transitions.len(), 35);
-    // The content starts with the kind and its generation, so 35 fixtures cover 35 generations
+    assert_eq!(kinds.len(), 31, "every kind has a fixture: {kinds:?}");
+    assert_eq!(transitions.len(), 36);
+    // The content starts with the kind and its generation, so 36 fixtures cover 36 generations
     // only if each starts with a pair of its own, whatever its label says.
     let generations: BTreeSet<(u8, u8)> = transitions
         .iter()
@@ -489,7 +495,7 @@ fn should_round_trip_the_signable_bytes_of_every_kind_and_generation() {
         .collect();
     assert_eq!(
         generations.len(),
-        35,
+        36,
         "every fixture is a generation of its own: {generations:?}"
     );
 }

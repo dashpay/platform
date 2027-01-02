@@ -41,6 +41,7 @@ use crate::execution::validation::state_transition::batch::{
 use crate::execution::validation::state_transition::batch::choose_first_reservation;
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
+use crate::execution::validation::state_transition::batch::predicate_reservation;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
 use crate::execution::validation::state_transition::batch::share_transition_reservation;
 use crate::execution::validation::state_transition::batch::transfer_recipient_reservation;
@@ -945,7 +946,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
             // Work a block bills for state check tx did not validate is reserved on top of the
             // estimate: an erase's refund work is inert before protocol version 15, where basic
             // structure validation above refuses the erase kind
-            let reservation = if state_block_info.is_some() {
+            let mut reservation = if state_block_info.is_some() {
                 CheckTxReservation::default()
             } else {
                 let result = validate_token_pool_state_left_to_the_block(
@@ -960,6 +961,13 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
                 reserve_unvalidated_state_work(&action, platform, platform_version)?
             };
+            // Even a batch whose state check tx validates asks no predicate here
+            reservation.extend(predicate_reservation(
+                &action,
+                platform.drive,
+                platform.state.last_block_info(),
+                platform_version,
+            )?);
             let reserved_bounds = reservation.bounds.clone();
             let unreserved_reads = reservation.unreserved_reads;
             state_transition_execution_context.add_operations(reservation.into_operations());
@@ -1333,7 +1341,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
 
                 // As on the first check, for a batch whose state was not validated
-                let reservation = if state_block_info.is_some() {
+                let mut reservation = if state_block_info.is_some() {
                     CheckTxReservation::default()
                 } else {
                     let result = validate_token_pool_state_left_to_the_block(
@@ -1348,6 +1356,12 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     }
                     reserve_unvalidated_state_work(&action, platform, platform_version)?
                 };
+                reservation.extend(predicate_reservation(
+                    &action,
+                    platform.drive,
+                    platform.state.last_block_info(),
+                    platform_version,
+                )?);
                 let reserved_bounds = reservation.bounds.clone();
                 let unreserved_reads = reservation.unreserved_reads;
                 state_transition_execution_context.add_operations(reservation.into_operations());
@@ -1414,7 +1428,8 @@ pub(super) fn validate_token_pool_state_left_to_the_block<C>(
 /// the work the refunds of each of its erases cause for other identities
 /// (`erase_refund_recipient_reservation`, priced at the epoch check tx estimates in), and the
 /// `refersTo` reads of its creates and replaces (`reference_lookup_reservation`), including
-/// the computed keys' hashes and deletes of consumed documents on creates, and the permission
+/// the other contracts they name, the computed keys' hashes and deletes of consumed documents on
+/// creates, and the permission
 /// decisions of its document actions
 /// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
 /// and the fetch of each other contract a leaf reads), the read of whether the recipient
@@ -1440,7 +1455,12 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     platform_version: &PlatformVersion,
 ) -> Result<CheckTxReservation, Error> {
     let mut reserved = choose_first_reservation(action, platform_version)?;
-    reserved.unreserved_reads = unreserved_reads(action, platform_version)?;
+    reserved.unreserved_reads = unreserved_reads(
+        action,
+        platform.drive,
+        platform.state.last_block_info(),
+        platform_version,
+    )?;
     if let StateTransitionAction::BatchAction(batch) = action {
         let reserve_repeated_indexes = platform_version
             .drive

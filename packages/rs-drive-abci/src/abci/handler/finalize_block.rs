@@ -12,6 +12,7 @@ use crate::platform_types::cleaned_abci_messages::finalized_block_cleaned_reques
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::Network;
+use drive_contracts::code::ContractRuntime;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tenderdash_abci::proto::abci as proto;
@@ -283,6 +284,8 @@ where
     app.platform()
         .committed_block_height_guard
         .store(block_height, Ordering::Relaxed);
+
+    ContractRuntime::block_committed();
 
     // The proofs of the state after this block, for the same state transitions. Outside
     // consensus: it reads committed state, and a transition that cannot be proved is skipped.

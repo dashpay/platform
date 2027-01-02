@@ -43,24 +43,27 @@ use super::*;
 
 const LATER_CONTRACT_VERSION: &str = "a data contract built at a later protocol version";
 
-fn contract_signing_key(
+pub(super) fn contract_signing_key(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
     security_levels: &[SecurityLevel],
+    scope: SigningScope<'_>,
     transition: &str,
     stopped: &StoppedKeyTypes,
 ) -> WalletResult<IdentityPublicKey> {
-    super::signing_key::contract_signing_key(identity, signer, security_levels, stopped)?
+    let no_limits = if scope == SigningScope::ContractWrite {
+        ", which no key with a budget or an expiry can sign"
+    } else {
+        ""
+    };
+    super::signing_key::contract_signing_key(identity, signer, security_levels, scope, stopped)?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
             identity_id: identity.id(),
             purposes: vec![Purpose::AUTHENTICATION],
             security_levels: security_levels.to_vec(),
             key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: format!(
-                "a contract-{transition} state transition, which no key with a budget or an \
-                 expiry can sign"
-            ),
+            transition: format!("a contract-{transition} state transition{no_limits}"),
         })
 }
 
@@ -87,6 +90,7 @@ impl IdentityWallet {
             &identity,
             signer,
             security_levels,
+            SigningScope::ContractWrite,
             transition,
             &self.core.sdk.stopped_key_types(),
         )

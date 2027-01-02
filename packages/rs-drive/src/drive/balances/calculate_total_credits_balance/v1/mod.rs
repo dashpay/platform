@@ -80,6 +80,8 @@ impl Drive {
             // pre-v12 chains the tree does not exist, so v1 does not read
             // it and leaves the field zeroed.
             total_in_shielded_balances: 0,
+            // No contract holds credits before protocol version 17.
+            total_in_smart_contracts: 0,
         })
     }
 }

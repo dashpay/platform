@@ -653,23 +653,12 @@ mod contract_owner_requirement_tests {
 
     /// Two references of one write naming the same contract, a property and an
     /// element of a typed array, are each billed the read of it, as when each
-    /// made its own: the contract is read and built for the first alone.
+    /// made its own: the contract is read and built for the first alone. It is the
+    /// contract of the document, so neither pays for building it, at the first
+    /// protocol version that bills that as at the last that does not.
     #[test]
     fn should_bill_each_reference_naming_the_same_contract_the_read_of_it() {
         let (platform, contract) = platform_with(CONTRACT_PATH, true);
-        // Cleared, so that each read through Drive builds the contract
-        platform.drive.cache.data_contracts.clear();
-        let (read_fee, _) = platform
-            .drive
-            .get_contract_with_fetch_info_and_fee(
-                contract.id().to_buffer(),
-                Some(&BlockInfo::default().epoch),
-                false,
-                None,
-                PlatformVersion::latest(),
-            )
-            .expect("expected to read the contract");
-        let read_fee = read_fee.expect("expected a fee");
         let data = BTreeMap::from([
             (
                 "selfContractId".to_string(),
@@ -681,22 +670,46 @@ mod contract_owner_requirement_tests {
             ),
         ]);
 
-        let (result, execution_context) = validate_replace_directly(
-            &platform,
-            &contract,
-            FIXTURE_OWNER,
-            &data,
-            &["selfContractId", "selfContracts"],
-            PlatformVersion::latest(),
-        );
-        assert!(result.is_valid(), "{:?}", result.errors);
-        assert_eq!(
-            execution_context.operations_slice(),
-            [
-                ValidationOperation::PrecalculatedOperation(read_fee.clone()),
-                ValidationOperation::PrecalculatedOperation(read_fee),
-            ]
-        );
+        for (protocol_version, bills_building) in [(16, false), (17, true)] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a platform version");
+            // Cleared, so that each read through Drive builds the contract
+            platform.drive.cache.data_contracts.clear();
+            let (read_fee, _) = platform
+                .drive
+                .get_contract_with_fetch_info_and_fee(
+                    contract.id().to_buffer(),
+                    Some(&BlockInfo::default().epoch),
+                    false,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to read the contract");
+            let mut read_fee = read_fee.expect("expected a fee");
+            if bills_building {
+                read_fee.processing_fee -= contract
+                    .cost_to_build(platform_version)
+                    .expect("expected a cost");
+            }
+
+            let (result, execution_context) = validate_replace_directly(
+                &platform,
+                &contract,
+                FIXTURE_OWNER,
+                &data,
+                &["selfContractId", "selfContracts"],
+                platform_version,
+            );
+            assert!(result.is_valid(), "{:?}", result.errors);
+            assert_eq!(
+                execution_context.operations_slice(),
+                [
+                    ValidationOperation::PrecalculatedOperation(read_fee.clone()),
+                    ValidationOperation::PrecalculatedOperation(read_fee),
+                ],
+                "at protocol version {protocol_version}"
+            );
+        }
     }
 
     /// Only the owner requirement brings a reference back: the fixture is not

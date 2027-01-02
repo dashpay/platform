@@ -53,6 +53,11 @@ impl Drive {
             ResolvedVote::EmergencySwitchVote(_) => Err(Error::Drive(
                 DriveError::CorruptedCodeExecution("votes on emergency switches need version 2"),
             )),
+            // Unreachable in the same way: a vote about a contract does not decode before
+            // protocol version 17, and version 3 registers it without coming here.
+            ResolvedVote::ContractVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                "votes about contracts need version 3",
+            ))),
         }
     }
 
@@ -93,6 +98,11 @@ impl Drive {
             ResolvedVote::EmergencySwitchVote(_) => Err(Error::Drive(
                 DriveError::CorruptedCodeExecution("votes on emergency switches need version 2"),
             )),
+            // Unreachable in the same way: a vote about a contract does not decode before
+            // protocol version 17, and version 3 registers it without coming here.
+            ResolvedVote::ContractVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                "votes about contracts need version 3",
+            ))),
         }
     }
 }

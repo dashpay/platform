@@ -8,6 +8,7 @@ pub(crate) mod tests;
 
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::batch_phase::BatchPhase;
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -46,6 +47,7 @@ impl<C: CoreRPCLike> Platform<C> {
         split: Option<&SplitStateTransitionV0>,
         phase: BatchPhase<'_>,
         witness_budget_exceeded: bool,
+        contract_work: &ContractWork,
         block_info: &BlockInfo,
         tx: &Transaction,
         platform_version: &PlatformVersion,
@@ -76,7 +78,7 @@ impl<C: CoreRPCLike> Platform<C> {
             Some(pair) => match ExecutionInput::from_split_form(pair, platform_version) {
                 Ok(input) => self.run_batch(
                     platform,
-                    &input,
+                    &input.with_contract_work(contract_work.clone()),
                     &SplitStateTransitionAuthorization::new(pair, platform_version),
                     phase.authorizes(),
                     &mut trial,
@@ -92,7 +94,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 .and_then(|input| {
                     self.run_batch(
                         platform,
-                        &input,
+                        &input.with_contract_work(contract_work.clone()),
                         transition,
                         true,
                         &mut trial,
@@ -116,7 +118,12 @@ impl<C: CoreRPCLike> Platform<C> {
                         .data_contracts
                         .drop_block_modified_entries();
                 }
-                Outcome::InternalError(error.to_string())
+                match error {
+                    Error::Execution(ExecutionError::BlockContractWorkExhausted) => {
+                        Outcome::NotExecuted(NotExecutedReason::ContractUnitsExhausted)
+                    }
+                    error => Outcome::InternalError(error.to_string()),
+                }
             }
             Ok(result) => result,
         };
@@ -191,6 +198,7 @@ impl<C: CoreRPCLike> Platform<C> {
             let mut item =
                 StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
             item.set_pattern_match_fee(pattern_match_fee);
+            item.set_contract_work(input.contract_work().clone());
             let index = view.member_index;
             let mut result = if let Some(error) =
                 settlement.before_item(index, view.batch()?, view.form, platform_version)?
@@ -241,6 +249,7 @@ impl<C: CoreRPCLike> Platform<C> {
                     authorization,
                     result.data,
                     &platform.into(),
+                    ValidationMode::Validator,
                     block_info,
                     &mut item,
                     Some(trial.tx),

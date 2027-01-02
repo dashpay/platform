@@ -1038,11 +1038,9 @@ mod tests {
 
     /// Decoding a proof's contract stored as definitions compiles none of its contested
     /// patterns, not even to check that they compile: a pattern that does not compile is
-    /// decoded as it is written, and matches nothing. The build a mempool and a node's state
-    /// run on the same definitions compiles each pattern as it reads the index and refuses
-    /// this one, so the decode would fail here if it compiled it. No node stores such a
-    /// pattern, since registration refuses it; the bytes of a proof are not yet known to be
-    /// a node's.
+    /// decoded as it is written, and matches nothing. Registration compiles each and refuses
+    /// this one, so no node stores such a pattern; the bytes of a proof are not yet known to
+    /// be a node's.
     #[test]
     fn should_decode_a_proof_contract_stored_as_definitions_without_compiling_any_pattern() {
         let platform_version = PlatformVersion::latest();
@@ -1057,10 +1055,9 @@ mod tests {
             ],
             None,
         );
-        // The build of a transition's contract and of a node's state compiles the pattern
         let build_error = DataContract::try_from_platform_versioned(
             format.clone(),
-            false,
+            true,
             &mut vec![],
             platform_version,
         )
@@ -1068,7 +1065,7 @@ mod tests {
         assert!(
             build_error
                 .to_string()
-                .contains("invalid field match regex"),
+                .contains("is not a regular expression that compiles"),
             "{build_error}"
         );
 

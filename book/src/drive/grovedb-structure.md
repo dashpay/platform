@@ -130,8 +130,8 @@ one element carries the hashes along the way from the layer's root. So where a
 key sits matters twice: keys near the top have shorter proofs, and every write
 below a node rewrites its ancestors in the layer. That is why the root keys
 are spread over the byte range with `DataContractDocuments` on top, and why
-`ContractGroups` took key 124, which hangs below `Versions`, a tree only the
-block-level version bookkeeping writes to (see
+`ContractGroups` took key 124 and `SmartContracts` key 116, which hang below
+`Versions`, a tree only the block-level version bookkeeping writes to (see
 [Contract Groups](../data-model/contract-groups.md#storage)).
 
 The exported file records the exact Merk of every layer whose keys are all

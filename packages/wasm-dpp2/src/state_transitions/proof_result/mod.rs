@@ -7,6 +7,7 @@ mod fee_shares;
 mod helpers;
 mod identity;
 mod shielded;
+mod smart_contract;
 mod token;
 mod voting;
 
@@ -18,5 +19,6 @@ pub use document::*;
 pub use fee_shares::*;
 pub use identity::*;
 pub use shielded::*;
+pub use smart_contract::*;
 pub use token::*;
 pub use voting::*;

@@ -10,6 +10,7 @@ use super::super::{DriveDocumentCountQuery, SplitCountEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -31,6 +32,7 @@ impl Drive {
         resolved_time_ranges: &[ResolvedTimeRange],
         options: RangeCountOptions,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SplitCountEntry>, Error> {
         let index = DriveDocumentCountQuery::find_range_countable_index_for_where_clauses(
@@ -54,6 +56,12 @@ impl Drive {
             index,
             where_clauses,
         };
-        count_query.execute_range_count_no_proof(self, &options, transaction, platform_version)
+        count_query.execute_range_count_no_proof(
+            self,
+            &options,
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 }

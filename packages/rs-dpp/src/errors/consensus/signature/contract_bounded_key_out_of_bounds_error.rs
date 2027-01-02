@@ -20,7 +20,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("Batch member is outside the contract bounds of key {public_key_id}")]
+#[error("The state transition is outside the contract bounds of key {public_key_id}")]
 #[platform_serialize(unversioned)]
 pub struct ContractBoundedKeyOutOfBoundsError {
     public_key_id: u32,

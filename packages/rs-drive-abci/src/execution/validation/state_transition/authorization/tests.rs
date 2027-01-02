@@ -35,6 +35,7 @@ use dpp::identity::{KeyType, PartialIdentity};
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::prelude::{AssetLockProof, ConsensusValidationResult};
 use dpp::serialization::Signable;
+use dpp::smart_contract::action::SmartContractAction;
 use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
@@ -69,6 +70,8 @@ use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAsse
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use dpp::state_transition::smart_contract_transition::v0::SmartContractTransitionV0;
+use dpp::state_transition::smart_contract_transition::SmartContractTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::util::hash::hash_double;
@@ -83,7 +86,7 @@ fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
     state_transition
 }
 
-/// One transition of each kind whose signature the authorization step verifies: the twelve
+/// One transition of each kind whose signature the authorization step verifies: the thirteen
 /// identity-signed kinds and the four funded by an asset lock.
 pub(super) fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
     let platform_version = PlatformVersion::latest();
@@ -182,6 +185,17 @@ pub(super) fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
                 signature: Default::default(),
             },
         )),
+        signed(SmartContractTransition::V0(SmartContractTransitionV0 {
+            owner_id: [1; 32].into(),
+            data_contract_id: [2; 32].into(),
+            identity_contract_nonce: 1,
+            action: SmartContractAction::CancelJob {
+                job_id: [3; 32].into(),
+            },
+            user_fee_increase: 0,
+            signature_public_key_id: 1,
+            signature: Default::default(),
+        })),
         signed(IdentityCreateTransition::from(
             IdentityCreateTransitionV0::default(),
         )),
@@ -206,7 +220,7 @@ pub(super) fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
     ]
 }
 
-/// The execution input of each of the sixteen kinds whose signature the authorization step
+/// The execution input of each of the seventeen kinds whose signature the authorization step
 /// verifies holds every byte of the transition but that signature and, for a shield from
 /// identity and a shield from asset lock, the witness of its shielded bundle, which keeps its
 /// shape. The bytes the signature covers are the same for the other kinds, so the hash execution
@@ -219,7 +233,7 @@ fn should_take_out_only_the_signature_of_the_transition() {
         .iter()
         .map(|transition| transition.name())
         .collect::<BTreeSet<_>>();
-    assert_eq!(kinds.len(), 16);
+    assert_eq!(kinds.len(), 17);
     for transition in transitions {
         let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
             .expect("expected the execution input");

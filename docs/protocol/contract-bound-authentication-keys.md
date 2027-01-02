@@ -23,8 +23,8 @@ by the identity's own keys. Below protocol 14 such a key is rejected as it is to
 
 ## What a bound key may sign
 
-A bound authentication key may sign only Batch transitions, and every member of the
-batch must be inside the bounds:
+Up to protocol 16 a bound authentication key may sign only Batch transitions. Every member
+of the batch must be inside the bounds:
 
 - `singleContract`: document operations of any type on that contract, and token
   operations on tokens defined by that contract.
@@ -42,10 +42,22 @@ contract group holding both the document type and the token. Paying in a token o
 document's own contract, paying out of a token's shielded pool, and leaving out an
 optional cost ask nothing more than the document does.
 
+From protocol 17 a bound authentication key may also sign a call of a contract with code
+(`book/src/smart-contracts/calling.md`):
+
+- `singleContract`: a call of that contract.
+- `documentType`: none. Code may act on everything its contract has.
+- Every token the call gives the contract or lets it take is inside the bounds, by the rule
+  for a token operation. Credits are not bounded: a budget limits them.
+- The contract may call others in turn. What was signed with the call, its deposits, its
+  rights and its `maxFee`, is the most all of them can take together.
+- The other actions on a contract with code (gifts without a call, its code and versions, its
+  jobs and network actions) are signed with a key without bounds.
+
 Anything else fails signature validation with `ContractBoundedKeyNonBatchError`
 (identity updates, contract writes, credit transfers and withdrawals, votes). A batch
-with a member outside the bounds fails as a paid validation failure with
-`ContractBoundedKeyOutOfBoundsError`: fees are charged and the first member's
+with a member outside the bounds, and a call outside them, fails as a paid validation failure
+with `ContractBoundedKeyOutOfBoundsError`: fees are charged and the first member's
 identity contract nonce advances, the same handling as other paid batch failures.
 
 Document security-level requirements, ownership rules and token rules still apply. The
@@ -66,7 +78,8 @@ level do not already allow.
   otherwise). Any identity may bind a key to any group; the group's owner and admins are
   not consulted, because a bound restricts the holder's own key and grants nothing on
   the group.
-- A group-bound key may sign only Batch transitions. A member on contract `C` is inside
+- A group-bound key may sign only Batch transitions, and from protocol 17 calls of a
+  whole-contract member of the group. A member on contract `C` is inside
   the bounds when `C` is a whole-contract member of the group, when the member's document
   type is a member of the group, or when the member's token is a member of the group.
   Consensus reads the group memberships of each distinct contract the batch touches
@@ -89,7 +102,8 @@ level do not already allow.
 
 There are no per-operation permissions. A bound key can perform every document and token
 operation on its contract, including document purchases (credits move to the seller) and
-token transfers, until the identity disables it through a master-key identity update.
+token transfers, and from protocol 17 call every method of its code and hand it credits,
+until the identity disables it through a master-key identity update.
 Treat a bound key as full authority over the bound contract, limited in scope but not in
 amount.
 

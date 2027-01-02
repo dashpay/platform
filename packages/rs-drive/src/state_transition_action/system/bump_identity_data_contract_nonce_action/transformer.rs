@@ -7,6 +7,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationTransition;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+use dpp::state_transition::smart_contract_transition::SmartContractTransition;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::share_base_transition::v0::v0_methods::ShareBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
@@ -295,6 +296,15 @@ impl BumpIdentityDataContractNonceAction {
         match value {
             ContractFeeClaimTransition::V0(v0) => {
                 BumpIdentityDataContractNonceActionV0::from_borrowed_contract_fee_claim(v0).into()
+            }
+        }
+    }
+
+    /// from borrowed smart contract transition
+    pub fn from_borrowed_smart_contract_transition(value: &SmartContractTransition) -> Self {
+        match value {
+            SmartContractTransition::V0(v0) => {
+                BumpIdentityDataContractNonceActionV0::from_borrowed_smart_contract(v0).into()
             }
         }
     }

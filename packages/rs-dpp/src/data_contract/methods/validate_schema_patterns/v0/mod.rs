@@ -3,11 +3,15 @@ mod definitions;
 
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
+use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::schema::validation_schema::{
     regex_syntax_parser, validator_regex_syntax, validator_regex_within,
 };
+use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
+use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DocumentName;
 use crate::prelude::DataContract;
 use crate::validation::SimpleConsensusValidationResult;
@@ -302,6 +306,34 @@ impl DataContract {
             refuse_regex_format,
             platform_version,
         )
+    }
+}
+
+impl DataContract {
+    /// The most patterns the contract keeps compiled, once documents have reached them all: those
+    /// of `$defs` count for each document type.
+    pub fn count_patterns(&self) -> usize {
+        let document_types = self.document_types();
+        let (own, shared): (usize, usize) = if self.is_held_as_definitions() {
+            let own = document_types
+                .values()
+                .filter_map(DocumentType::definition)
+                .map(|definition| Found::within_document_type(definition).patterns.len());
+            let shared = self
+                .definitions()
+                .into_iter()
+                .flat_map(|SchemaDefinitions::V0(definitions)| definitions.iter())
+                .map(|(_, definition)| Found::within_definition(definition).patterns.len());
+            (own.sum(), shared.sum())
+        } else {
+            let own = document_types
+                .values()
+                .map(|document_type| Found::within(document_type.schema()).patterns.len());
+            let shared = self.schema_defs().into_iter().flatten();
+            let shared = shared.map(|(_, definition)| Found::within(definition).patterns.len());
+            (own.sum(), shared.sum())
+        };
+        own + shared * document_types.len()
     }
 }
 

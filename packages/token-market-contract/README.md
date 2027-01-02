@@ -3,12 +3,12 @@
 The token market system contract holds the open orders of the token
 marketplace: the listings (`ask`) holders make to sell a tradeable token at a
 price, and the offers (`bid`) anyone makes to buy one. It activates with the
-token marketplace at protocol version 17, registered at genesis by chains born
-at 17 and inserted by the upgrade to 17, and has the same ID on every network:
+token marketplace at protocol version 18, registered at genesis by chains born
+at 18 and inserted by the upgrade to 18, and has the same ID on every network:
 `AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`. It does not exist under
-protocol version 16 or earlier. Protocol version 17 belongs to the 5.3 line,
-and no 5.2 release reaches it: the registration at genesis and the upgrade
-described here are those of the 5.3 line.
+protocol version 17 or earlier. No released protocol version reaches 18: the
+registration at genesis and the upgrade described here are those of protocol
+version 18, which has not shipped.
 
 Only the token marketplace transitions write these documents. Users cannot
 create them (`creationRestrictionMode` 2), and a replace or delete sent as a

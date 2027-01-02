@@ -17,7 +17,7 @@ use drive_abci::logging::{LogBuilder, LogConfig, LogDestination, Loggers};
 use drive_abci::metrics::Prometheus;
 use drive_abci::platform_types::platform::Platform;
 use drive_abci::rpc::core::DefaultCoreRPC;
-use drive_abci::{logging, server};
+use drive_abci::{contract_compiler, logging, server};
 use itertools::Itertools;
 #[cfg(all(tokio_unstable, feature = "console"))]
 use std::net::SocketAddr;
@@ -73,6 +73,14 @@ enum Commands {
     /// Print current software version
     #[command()]
     Version,
+
+    /// Compile an instrumented contract module from the standard input, and keep its machine code.
+    /// The server starts this in a process of its own.
+    #[command(name = drive_abci::contract_compiler::COMMAND, hide = true)]
+    CompileContractModule {
+        /// Where the server keeps compiled contracts.
+        directory: PathBuf,
+    },
 
     /// Replay ABCI requests captured from drive-abci logs.
     #[cfg(feature = "replay")]
@@ -198,6 +206,7 @@ impl Cli {
             #[cfg(feature = "shielded_test_data")]
             Commands::SnapshotBake { out } => snapshot_bake_main::run(&config, &out)?,
             Commands::Version => print_version(),
+            Commands::CompileContractModule { directory } => contract_compiler::run(&directory)?,
             #[cfg(feature = "replay")]
             Commands::Replay(args) => {
                 replay::run(config, args, cancel.clone()).map_err(|e| e.to_string())?;
@@ -211,6 +220,13 @@ impl Cli {
 
 fn main() -> Result<(), ExitCode> {
     let cli = Cli::parse();
+    // It needs no configuration, and only its error output reaches the log of the server.
+    if let Commands::CompileContractModule { directory } = &cli.command {
+        return contract_compiler::run(directory).map_err(|error| {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        });
+    }
     // SnapshotBake runs against an in-container tempdir with no chain env —
     // skip `load_config` (which would panic on missing GRPC_BIND_ADDRESS etc.)
     // and use a sensible default. Other subcommands (Start / Status / etc.)

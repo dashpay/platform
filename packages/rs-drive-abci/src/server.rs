@@ -5,10 +5,15 @@ use crate::abci::app::CheckTxAbciApplication;
 use crate::abci::app::ConsensusAbciApplication;
 use crate::abci::config::AbciConfig;
 use crate::config::PlatformConfig;
+use crate::contract_compiler::CompilerProcess;
 use crate::platform_types::platform::Platform;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::query::QueryService;
 use crate::rpc::core::DefaultCoreRPC;
+use drive_contracts::background::BackgroundCompiler;
+use drive_contracts::code::ContractRuntime;
 use std::sync::Arc;
+use std::thread;
 use tenderdash_abci::{RequestDispatcher, ServerBuilder};
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
@@ -27,6 +32,8 @@ pub fn start(
     config: PlatformConfig,
     cancel: CancellationToken,
 ) {
+    start_contract_runtime(Arc::clone(&platform), &config, cancel.clone());
+
     let query_service = Arc::new(QueryService::new(Arc::clone(&platform)));
 
     let drive_internal = Arc::clone(&query_service);
@@ -94,6 +101,52 @@ pub fn start(
             Err(e) => tracing::error!("ABCI connection terminated: {:?}", e),
             Ok(_) => tracing::info!("ABCI connection closed"),
         }
+    }
+}
+
+/// Starts the engine of smart contracts, which keeps what it compiles beside the database, and
+/// has everything that blocks will run compiled in the background.
+///
+/// A node whose engine does not start says so and goes on: only a block that runs a contract needs
+/// it.
+fn start_contract_runtime(
+    platform: Arc<Platform<DefaultCoreRPC>>,
+    config: &PlatformConfig,
+    cancel: CancellationToken,
+) {
+    let directory = config.db_path.join("compiled_contracts");
+    let runtime = match ContractRuntime::keeping_artifacts_in(&directory) {
+        Ok(runtime) => runtime.share(),
+        Err(error) => {
+            tracing::error!(%error, "contracts are only compiled when they are called");
+            return;
+        }
+    };
+    let spawned = std::env::current_exe().and_then(|binary| {
+        let compiler = CompilerProcess {
+            binary,
+            directory,
+            cancel,
+        };
+        let background = thread::Builder::new().name("contract-compiler".to_string());
+        background.spawn(move || {
+            let last_block = || {
+                let state = platform.state.load();
+                let time_ms = state.last_committed_block_time_ms()?;
+                Some((time_ms, state.current_platform_version().ok()?))
+            };
+            BackgroundCompiler {
+                runtime,
+                drive: &platform.drive,
+                last_block: &last_block,
+                compile: &|wasm| compiler.compile(wasm),
+                is_stopping: &|| compiler.cancel.is_cancelled(),
+            }
+            .run()
+        })
+    });
+    if let Err(error) = spawned {
+        tracing::error!(%error, "contracts are only compiled when they are called");
     }
 }
 

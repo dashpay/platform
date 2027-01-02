@@ -160,7 +160,7 @@ mod tests {
         for protocol_version in 1..=LATEST_VERSION {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("known protocol version");
-            let raw_state_transitions: Vec<_> = [0, 1, 2, 251, 255]
+            let raw_state_transitions: Vec<_> = [0, 1, 2, 30, 251, 255]
                 .into_iter()
                 .flat_map(|tag| {
                     let limit = state_transition_size_limit(&[tag], platform_version) as usize;

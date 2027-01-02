@@ -6,6 +6,7 @@ use super::super::drive_document_ranked_query::{RankedEntry, RankedPaginationInp
 use super::mode_detection::detect_having_mode;
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::having::HavingClause;
 use crate::query::projection::SelectProjection;
 use crate::query::{
@@ -119,6 +120,23 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentHavingResponse, Error> {
+        self.execute_document_having_request_and_add_to_operations(
+            request,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// [`Self::execute_document_having_request`], for a caller that charges for what it reads. A
+    /// proof adds nothing.
+    pub fn execute_document_having_request_and_add_to_operations(
+        &self,
+        request: DocumentHavingRequest,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<DocumentHavingResponse, Error> {
         // No single index can serve two resolved buckets; rejected before
         // routing, as the ranked dispatcher rejects them. A single resolution
         // is consumed by index selection (the picker's admissibility rule
@@ -174,6 +192,7 @@ impl Drive {
                     &mode,
                     request.resolved_time_ranges,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )?,
             ))

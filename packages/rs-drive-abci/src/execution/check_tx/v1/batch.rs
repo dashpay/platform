@@ -12,6 +12,7 @@ use crate::execution::types::state_transition_execution_context::{
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, IdentitySignatureAuthorization,
 };
+use crate::execution::validation::state_transition::batch::predicate_reservation;
 use crate::execution::validation::state_transition::check_tx_verification::v0::{
     next_block_info, reserve_unvalidated_state_work,
 };
@@ -194,7 +195,14 @@ impl<C: CoreRPCLike> Platform<C> {
                 return Ok(pool.errors);
             }
             let action = prepared.into_data()?;
-            let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
+            let mut reservation =
+                reserve_unvalidated_state_work(&action, platform, platform_version)?;
+            reservation.extend(predicate_reservation(
+                &action,
+                platform.drive,
+                &block,
+                platform_version,
+            )?);
             bounds.extend(reservation.bounds.iter().cloned());
             context.add_operations(reservation.into_operations());
             let event = ExecutionEvent::create_from_state_transition_action(

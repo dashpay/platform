@@ -29,6 +29,7 @@ pub struct DPPStateTransitionSerializationVersions {
     /// moderated contract.
     pub contract_user_moderation_state_transition: FeatureVersionBounds,
     pub contract_fee_claim_state_transition: FeatureVersionBounds,
+    pub smart_contract_state_transition: FeatureVersionBounds,
     pub batch_state_transition: FeatureVersionBounds,
     pub document_base_state_transition: FeatureVersionBounds,
     pub document_create_state_transition: DocumentFeatureVersionBounds,

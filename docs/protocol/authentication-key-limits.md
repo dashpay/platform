@@ -149,8 +149,9 @@ not be expired, so an expired key can be revived by an extension but not topped 
 expired.
 
 It is signed by a MASTER key, or by a CRITICAL authentication key that carries no limits itself
-and no contract bounds (a bound key may only sign batches, 20013); a key with limits can never
-raise limits, its own included (`PublicKeyWithLimitsCannotUpdateKeyLimitsError`, 20017, unpaid). The structural refusals are unpaid as well: nothing to change
+and no contract bounds (a bound key may only sign batches and calls of contracts, 20013); a key
+with limits can never raise limits, its own included
+(`PublicKeyWithLimitsCannotUpdateKeyLimitsError`, 20017, unpaid). The structural refusals are unpaid as well: nothing to change
 (`IdentityKeyLimitsUpdateEmptyError`, 10539) and a zero budget (10537). Every other refusal is
 paid for by bumping the identity nonce: a missing (40209) or disabled
 (40208) key, a limit the key does not have (`IdentityPublicKeyLimitNotSetError`, 40220), a value

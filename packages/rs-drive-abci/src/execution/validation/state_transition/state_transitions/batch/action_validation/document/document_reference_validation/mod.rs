@@ -22,7 +22,9 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v0::DocumentReferenceValidationV0;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v1::DocumentReferenceValidationV1;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v2::DocumentReferenceValidationV2;
@@ -199,16 +201,20 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
                     platform_version,
                 )
                 .map(ConsensusValidationResult::new_with_data),
-            2 => self.deletable_document_reference_target_is_gone_v2(
-                property,
-                referenced_id,
-                referenced_contracts,
-                platform,
-                block_info,
-                transaction,
-                execution_context,
-                platform_version,
-            ),
+            2 => {
+                let is_gone = self.deletable_document_reference_target_is_gone_v2(
+                    property,
+                    referenced_id,
+                    referenced_contracts,
+                    platform,
+                    block_info,
+                    transaction,
+                    execution_context,
+                    platform_version,
+                )?;
+                execution_context.check_fee_limit(platform_version)?;
+                Ok(is_gone)
+            }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentBaseTransitionAction::deletable_document_reference_target_is_gone"
                     .to_string(),

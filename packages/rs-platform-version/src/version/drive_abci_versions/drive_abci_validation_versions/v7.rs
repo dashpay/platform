@@ -129,6 +129,14 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V7: DriveAbciValidationVersions =
                 state: 0,
                 transform_into_action: 0,
             },
+            smart_contract_state_transition: DriveAbciStateTransitionValidationVersion {
+                basic_structure: None,
+                advanced_structure: None,
+                identity_signatures: None,
+                nonce: None,
+                state: 0,
+                transform_into_action: 0,
+            },
             data_contract_reference_validation: 0,
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
                 basic_structure: 0,
@@ -177,6 +185,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V7: DriveAbciValidationVersions =
                 choose_first_reservation: 0,
                 reference_lookup_reservation: 0,
                 permission_reservation: None,
+                contract_code_gate: None,
                 share_transfer_transition_structure_validation: None,
                 share_transfer_transition_state_validation: None,
                 share_set_price_transition_structure_validation: None,

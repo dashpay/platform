@@ -9,6 +9,7 @@ use drive_document_method_versions::DriveDocumentMethodVersions;
 use drive_group_method_versions::DriveGroupMethodVersions;
 use drive_grove_method_versions::DriveGroveMethodVersions;
 use drive_identity_method_versions::DriveIdentityMethodVersions;
+use drive_smart_contract_method_versions::DriveSmartContractMethodVersions;
 use drive_state_transition_method_versions::DriveStateTransitionMethodVersions;
 use drive_structure_version::DriveStructureVersion;
 use drive_token_method_versions::DriveTokenMethodVersions;
@@ -25,6 +26,7 @@ pub mod drive_document_method_versions;
 pub mod drive_group_method_versions;
 pub mod drive_grove_method_versions;
 pub mod drive_identity_method_versions;
+pub mod drive_smart_contract_method_versions;
 pub mod drive_state_transition_method_versions;
 pub mod drive_structure_version;
 pub mod drive_token_method_versions;
@@ -33,6 +35,7 @@ pub mod drive_vote_method_versions;
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -75,6 +78,8 @@ pub struct DriveMethodVersions {
     pub platform_state: DrivePlatformStateMethodVersions,
     pub group: DriveGroupMethodVersions,
     pub contract_group: DriveContractGroupMethodVersions,
+    /// Smart contracts (protocol version 17).
+    pub smart_contract: DriveSmartContractMethodVersions,
     pub address_funds: DriveAddressFundsMethodVersions,
     pub shielded: DriveShieldedMethodVersions,
     pub saved_block_transactions: DriveSavedBlockTransactionsMethodVersions,

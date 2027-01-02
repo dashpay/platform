@@ -4,6 +4,7 @@ pub mod contract_fee_claim_transition;
 pub mod contract_user_moderation_transition;
 pub mod data_contract_create_transition;
 pub mod data_contract_update_transition;
+pub mod smart_contract_transition;
 mod stored_contract_format;
 
 use crate::data_contract::document_type::definition::encodes_to;

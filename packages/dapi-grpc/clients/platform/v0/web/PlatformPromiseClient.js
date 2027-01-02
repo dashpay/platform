@@ -342,6 +342,22 @@ class PlatformPromiseClient {
   }
 
   /**
+   * What is stored about contracts with code (protocol version 17)
+   *
+   * @param {!GetContractExecutionRequest} getContractExecutionRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetContractExecutionResponse>}
+   */
+  getContractExecution(getContractExecutionRequest, metadata = {}) {
+    return promisify(
+      this.client.getContractExecution.bind(this.client),
+    )(
+      getContractExecutionRequest,
+      metadata,
+    );
+  }
+
+  /**
    * The public keys platform addresses have stored (protocol version 16)
    *
    * @param {!GetAddressesPublicKeysRequest} getAddressesPublicKeysRequest

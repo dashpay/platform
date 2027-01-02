@@ -1,0 +1,24 @@
+[package]
+name = "dashvm-validation"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "Admission and instrumentation of the WebAssembly modules of DashVM contracts. No engine, no storage."
+
+[dependencies]
+dashvm-abi = { path = "../rs-dashvm-abi" }
+platform-version = { path = "../rs-platform-version" }
+sha2 = "0.10"
+thiserror = "2.0"
+# The line of the pinned engine, so that admission and the engine read a module alike.
+wasm-encoder = { version = "=0.254.2", features = ["wasmparser"] }
+wasmparser = { version = "=0.254.2", default-features = false, features = [
+  "std",
+  "validate",
+  "features",
+] }
+
+[dev-dependencies]
+wat = "=1.254.2"

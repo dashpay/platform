@@ -16,7 +16,8 @@ use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::batch::{
-    prepare_batch_action, validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
+    contract_code_gate, prepare_batch_action, validate_batch_state,
+    BatchTransitionCheckTxStateValidatingTransformer, GuardedWrites,
 };
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
@@ -24,6 +25,8 @@ use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::block::block_info::BlockInfo;
+use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
@@ -31,6 +34,7 @@ use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use drive::drive::identity::key::fetch::IdentityKeysRequest;
+use drive::drive::Drive;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
@@ -41,13 +45,17 @@ use drive::state_transition_action::StateTransitionAction;
 /// before the signer's fee increase. `None` for every other action: whoever signs it is held to
 /// its whole fee already.
 ///
-/// It is `lookup_query_credits_reserved`, set well above what reading any one entity costs, for
-/// each document action, whose own reads (its token's status and contract, a document already
-/// stored under its id or its index entries) cost less together, and again for each reference
-/// (`refersTo`) a create or a replace may check. This bound uses the document type's maximum
+/// It is `lookup_query_credits_reserved`, set well above what reading any one entity but a contract
+/// costs, for each document action, whose own reads (its token's status, a document already stored
+/// under its id or its index entries) cost less together, and again for each reference
+/// (`refersTo`) a create or a replace may check. The contract of the action's token, when it is
+/// another one, is one more read, of the most a contract takes. The contracts references name are
+/// reserved with them (`reference_lookup_reservation`). This bound uses the document type's maximum
 /// reference count even when the admission estimate already reserves a document query.
 pub(super) fn unreserved_reads(
     action: &StateTransitionAction,
+    drive: &Drive,
+    block_info: &BlockInfo,
     platform_version: &PlatformVersion,
 ) -> Result<Option<Credits>, Error> {
     let StateTransitionAction::BatchAction(batch) = action else {
@@ -56,12 +64,26 @@ pub(super) fn unreserved_reads(
     if batch.gas_sponsor().is_none() {
         return Ok(None);
     }
-    let mut reads: u64 = 0;
+    let read = platform_version
+        .fee_version
+        .document_reference
+        .lookup_query_credits_reserved;
+    let contract_read = drive
+        .estimated_contract_fetch_cost_for_check_tx(&block_info.epoch, platform_version)?
+        .processing_fee;
+    let mut bound: Credits = 0;
     for transition in batch.transitions() {
         let BatchedTransitionAction::DocumentAction(document_action) = transition else {
             continue;
         };
-        reads = reads.saturating_add(1);
+        bound = bound.saturating_add(read);
+        let own_contract_id = document_action.base().data_contract_id();
+        if document_action
+            .paying_token_issuer()?
+            .is_some_and(|issuer_id| issuer_id != own_contract_id)
+        {
+            bound = bound.saturating_add(contract_read);
+        }
         if !matches!(
             document_action,
             DocumentTransitionAction::CreateAction(_) | DocumentTransitionAction::ReplaceAction(_)
@@ -70,17 +92,11 @@ pub(super) fn unreserved_reads(
         }
         let document_type = document_action.base().document_type()?;
         for (_, reference) in document_type.reference_declarations() {
-            reads = reads.saturating_add(u64::from(reference.max_references()));
+            let references = u64::from(reference.max_references());
+            bound = bound.saturating_add(read.saturating_mul(references));
         }
     }
-    Ok(Some(
-        reads.saturating_mul(
-            platform_version
-                .fee_version
-                .document_reference
-                .lookup_query_credits_reserved,
-        ),
-    ))
+    Ok(Some(bound))
 }
 
 /// The signer of a batch with the key that signed it, which advanced structure validation reads.
@@ -123,9 +139,9 @@ impl CheckTxExecutionEvent<'_> {
     /// is what an unsponsored signer has to hold to be admitted, plus the reads no reservation
     /// covers ([`unreserved_reads`]), raised by the fee increase as the refusal is. A refusal
     /// bills the bytes, the checks that ran and a nonce bump. The estimate has the same bytes,
-    /// the checks check tx ran, a reservation for others a block may run, and every write of the
-    /// batch, its nonce among them. So the bound follows the fee schedule without a number of
-    /// its own.
+    /// the checks check tx ran, a reservation for others a block may run (the code of a contract
+    /// among them), and every write of the batch, its nonce among them. So the bound follows the
+    /// fee schedule without a number of its own.
     ///
     /// A budgeted signing key has to cover the same: a refusal is charged to its budget too. A
     /// budget owes less than a balance does (never the metered processing fee), so holding it
@@ -171,11 +187,10 @@ impl CheckTxExecutionEvent<'_> {
                 "expected a balance on the signer of a sponsored batch",
             ))?;
         let chargeable = remaining_budget.unwrap_or(Credits::MAX).min(balance);
-        if chargeable
-            >= estimated_fee
-                .total_base_fee()
-                .saturating_add(unreserved_reads.total_base_fee())
-        {
+        let required = estimated_fee
+            .total_base_fee()
+            .saturating_add(unreserved_reads.total_base_fee());
+        if chargeable >= required {
             return Ok(SimpleConsensusValidationResult::new());
         }
 
@@ -246,6 +261,7 @@ impl CheckTxExecutionEvent<'_> {
                     authorization,
                     Some(action),
                     &platform.into(),
+                    validation_mode,
                     &next_block_info,
                     &mut execution_context,
                     None,
@@ -253,6 +269,23 @@ impl CheckTxExecutionEvent<'_> {
                 )?
             }
         };
+        if !result.is_valid_with_data() {
+            return Ok(SimpleConsensusValidationResult::new_with_errors(
+                result.errors,
+            ));
+        }
+        // Whether the code of a contract refuses a write is only known in a block, where nobody
+        // would pay for the refusal
+        let cannot_pay = IdentityInsufficientBalanceError::new(identity.id, chargeable, required);
+        let result = contract_code_gate(
+            result,
+            GuardedWrites::Refuse(Box::new(cannot_pay.into())),
+            &platform.into(),
+            &next_block_info,
+            &mut execution_context,
+            None,
+            platform_version,
+        )?;
         Ok(SimpleConsensusValidationResult::new_with_errors(
             result.errors,
         ))

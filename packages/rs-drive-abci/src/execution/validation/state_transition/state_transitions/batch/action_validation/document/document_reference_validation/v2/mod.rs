@@ -61,6 +61,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 use drive::drive::contract::DataContractFetchInfo;
+use drive::drive::Drive;
 use drive::drive::identity::key::fetch::{
     IdentityKeysRequest, OptionalSingleIdentityPublicKeyOutcome,
 };
@@ -209,7 +210,7 @@ impl DocumentReferenceValidationV2 for DocumentBaseTransitionAction {
             // The cost is added even if the referenced contract does not exist, was cached
             // or was read already for another reference of this write
             execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-                resolved.fee_of_a_contract_reference(),
+                resolved.fee_of_a_contract_reference(false),
             ));
             let Some(fetch_info) = resolved.fetch_info.clone() else {
                 return answer(true);
@@ -317,22 +318,38 @@ pub(crate) struct RoleLeafReads {
 /// decision, name: read from state and built once, on the first reference naming it, and kept
 /// for the others, so the contract is built once however many references name it.
 ///
-/// What a reference is billed does not depend on who read the contract first: a reference to
-/// the contract itself is billed one read each time, and the references to its documents one
-/// read between them, as when each made its own read.
+/// What a reference is billed for the read does not depend on who read the contract first: a
+/// reference to the contract itself is billed one read each time, and the references to its
+/// documents one read between them, as when each made its own read. Where building a contract is
+/// billed as well (`Drive::billed_cost_to_build_contract`), the first reference that is billed a
+/// read pays for that, and no other, as the contract is built once.
 pub(crate) struct ReferencedContract {
     /// The contract, `None` where state holds none under the id.
     fetch_info: Option<Arc<DataContractFetchInfo>>,
     /// What one read of the contract is billed, found or not.
     read_fee: FeeResult,
+    /// What one read and building the contract are billed, until a reference was.
+    fee_with_building: Option<FeeResult>,
     /// Whether a reference to one of the contract's documents has been billed the read.
     billed_to_a_document_reference: bool,
 }
 
 impl ReferencedContract {
+    /// What the next reference that reads the contract is billed.
+    fn fee_of_the_next_read(&mut self) -> FeeResult {
+        self.fee_with_building
+            .take()
+            .unwrap_or_else(|| self.read_fee.clone())
+    }
+
     /// What a reference to the contract itself is billed: one read, for each such reference.
-    fn fee_of_a_contract_reference(&self) -> FeeResult {
-        self.read_fee.clone()
+    /// `is_own` says that it is the contract of the document that is written, which was built
+    /// before its references are looked at.
+    fn fee_of_a_contract_reference(&mut self, is_own: bool) -> FeeResult {
+        if is_own {
+            self.fee_with_building = None;
+        }
+        self.fee_of_the_next_read()
     }
 
     /// What a reference to one of the contract's documents is billed: one read for the first
@@ -342,7 +359,7 @@ impl ReferencedContract {
             return None;
         }
         self.billed_to_a_document_reference = true;
-        Some(self.read_fee.clone())
+        Some(self.fee_of_the_next_read())
     }
 }
 
@@ -381,20 +398,34 @@ fn resolve_referenced_contract<'a>(
         Entry::Occupied(resolved) => Ok(Some(resolved.into_mut())),
         Entry::Vacant(_) if at_the_limit => Ok(None),
         Entry::Vacant(unresolved) => {
-            let (read_fee, fetch_info) = platform.drive.get_contract_with_fetch_info_and_fee(
+            let (fee, fetch_info) = platform.drive.get_contract_with_fetch_info_and_fee(
                 contract_id.to_buffer(),
                 Some(&block_info.epoch),
                 false,
                 transaction,
                 platform_version,
             )?;
-            let read_fee =
-                read_fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                    "fee must exist when fetching a referenced contract with an epoch",
-                )))?;
+            let fee = fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "fee must exist when fetching a referenced contract with an epoch",
+            )))?;
+            let cost_to_build = match &fetch_info {
+                Some(fetch_info) => {
+                    Drive::billed_cost_to_build_contract(&fetch_info.contract, platform_version)?
+                }
+                None => 0,
+            };
+            let mut read_fee = fee.clone();
+            read_fee.processing_fee =
+                read_fee
+                    .processing_fee
+                    .checked_sub(cost_to_build)
+                    .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                        "the fee of a contract read must hold what building the contract is billed",
+                    )))?;
             Ok(Some(unresolved.insert(ReferencedContract {
                 fetch_info,
                 read_fee,
+                fee_with_building: Some(fee),
                 billed_to_a_document_reference: false,
             })))
         }
@@ -1379,6 +1410,8 @@ fn validate_reference_target_v2(
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
+    // A write may refer to hundreds of things.
+    execution_context.check_fee_limit(platform_version)?;
     let exists = match reference_target {
         DocumentPropertyReferenceTarget::Identity => {
             execution_context.add_operation(ValidationOperation::RetrieveIdentity(
@@ -1408,7 +1441,8 @@ fn validate_reference_target_v2(
             // The cost is added even if the referenced contract does not exist, was cached
             // or was read already for another reference of this write
             execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-                referenced_contract.fee_of_a_contract_reference(),
+                referenced_contract
+                    .fee_of_a_contract_reference(referenced_id == contract.id().to_buffer()),
             ));
 
             match &referenced_contract.fetch_info {
@@ -2457,6 +2491,7 @@ fn validate_choose_first_v2(
         if document_is_expired(referenced_document_type, candidate.created_at(), block_info)? {
             continue;
         }
+        execution_context.check_fee_limit(platform_version)?;
         let (digest, blocks) = valid_when_preimage.key_value_for(candidate.owner_id());
         execution_context.add_operation(ValidationOperation::DoubleSha256(blocks));
         if holds_key_part(
@@ -2861,6 +2896,7 @@ fn validate_key_id_reference_v2(
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
+    execution_context.check_fee_limit(platform_version)?;
     let key_id: KeyID = match document_data.get_optional_integer_at_path(path) {
         Ok(Some(key_id)) => key_id,
         Ok(None) => return Ok(SimpleConsensusValidationResult::new()),
@@ -3078,29 +3114,41 @@ mod tests {
             processing_fee: 7,
             ..Default::default()
         };
+        let fee_with_building = FeeResult {
+            processing_fee: 107,
+            ..Default::default()
+        };
         let resolved = || ReferencedContract {
             fetch_info: None,
             read_fee: read_fee.clone(),
+            fee_with_building: Some(fee_with_building.clone()),
             billed_to_a_document_reference: false,
         };
 
         let mut contract_first = resolved();
-        assert_eq!(contract_first.fee_of_a_contract_reference(), read_fee);
-        assert_eq!(contract_first.fee_of_a_contract_reference(), read_fee);
+        assert_eq!(
+            contract_first.fee_of_a_contract_reference(false),
+            fee_with_building
+        );
+        assert_eq!(contract_first.fee_of_a_contract_reference(false), read_fee);
         assert_eq!(
             contract_first.fee_of_a_document_reference(),
             Some(read_fee.clone())
         );
         assert_eq!(contract_first.fee_of_a_document_reference(), None);
-        assert_eq!(contract_first.fee_of_a_contract_reference(), read_fee);
+        assert_eq!(contract_first.fee_of_a_contract_reference(false), read_fee);
 
         let mut document_first = resolved();
         assert_eq!(
             document_first.fee_of_a_document_reference(),
-            Some(read_fee.clone())
+            Some(fee_with_building.clone())
         );
-        assert_eq!(document_first.fee_of_a_contract_reference(), read_fee);
+        assert_eq!(document_first.fee_of_a_contract_reference(false), read_fee);
         assert_eq!(document_first.fee_of_a_document_reference(), None);
+
+        let mut own = resolved();
+        assert_eq!(own.fee_of_a_contract_reference(true), read_fee);
+        assert_eq!(own.fee_of_a_contract_reference(true), read_fee);
     }
 
     /// The contract `contract_id`, resolved through `referenced_contracts` as a reference of
@@ -3123,8 +3171,8 @@ mod tests {
     }
 
     /// The references of one write naming a contract share the one its first reference
-    /// built, with the fee a read of it is billed. A contract state does not hold is resolved
-    /// once too.
+    /// built, with the fee a read of it is billed, and only that first one pays for building it.
+    /// A contract state does not hold is resolved once too.
     #[test]
     fn should_read_and_build_a_referenced_contract_once_for_one_write() {
         let platform_version = PlatformVersion::latest();
@@ -3142,11 +3190,11 @@ mod tests {
             Some(platform_version),
         )
         .id();
-        // Cleared, so that each read through Drive builds the contract
-        platform.drive.cache.data_contracts.clear();
 
         let block_info = BlockInfo::default();
         let read = || {
+            // Cleared, so that each read through Drive builds the contract
+            platform.drive.cache.data_contracts.clear();
             let (fee, fetch_info) = platform
                 .drive
                 .get_contract_with_fetch_info_and_fee(
@@ -3163,9 +3211,14 @@ mod tests {
             )
         };
         // The control: two reads build two contracts
-        let (read_fee, first_read) = read();
+        let (fee_with_building, first_read) = read();
         let (_, second_read) = read();
         assert!(!Arc::ptr_eq(&first_read, &second_read));
+        let mut read_fee = fee_with_building.clone();
+        read_fee.processing_fee -= first_read
+            .contract
+            .cost_to_build(platform_version)
+            .expect("expected a cost");
 
         let platform_state = platform.state.load();
         let platform_ref = PlatformStateRef {
@@ -3179,6 +3232,7 @@ mod tests {
         assert_eq!(first.read_fee, read_fee);
         let built = first.fetch_info.clone().expect("expected the contract");
         assert_eq!(built.contract, first_read.contract);
+        platform.drive.cache.data_contracts.clear();
         let second = resolve(contract_id, &mut referenced_contracts, &platform_ref);
         assert_eq!(second.read_fee, read_fee);
         assert!(Arc::ptr_eq(
@@ -3209,17 +3263,19 @@ mod tests {
         // reference resolved the contract first
         for document_first in [true, false] {
             let mut referenced_contracts = ReferencedContracts::new();
+            let mut fee_of_the_document_reference = fee_with_building.clone();
             if !document_first {
                 assert_eq!(
                     resolve(contract_id, &mut referenced_contracts, &platform_ref)
-                        .fee_of_a_contract_reference(),
-                    read_fee
+                        .fee_of_a_contract_reference(false),
+                    fee_with_building
                 );
+                fee_of_the_document_reference = read_fee.clone();
             }
             assert_eq!(
                 resolve(contract_id, &mut referenced_contracts, &platform_ref)
                     .fee_of_a_document_reference(),
-                Some(read_fee.clone())
+                Some(fee_of_the_document_reference)
             );
             assert_eq!(
                 resolve(contract_id, &mut referenced_contracts, &platform_ref)
@@ -3228,7 +3284,7 @@ mod tests {
             );
             assert_eq!(
                 resolve(contract_id, &mut referenced_contracts, &platform_ref)
-                    .fee_of_a_contract_reference(),
+                    .fee_of_a_contract_reference(false),
                 read_fee
             );
         }

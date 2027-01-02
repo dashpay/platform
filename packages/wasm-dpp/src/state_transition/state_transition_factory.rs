@@ -102,6 +102,9 @@ impl StateTransitionFactoryWasm {
                 StateTransition::ContractFeeClaim(_) => Err(JsValue::from_str(
                     "contract fee claim transitions are not supported in wasm-dpp StateTransitionFactory; use wasm-dpp2",
                 )),
+                StateTransition::SmartContract(_) => Err(JsValue::from_str(
+                    "smart contract transitions are not supported in wasm-dpp StateTransitionFactory; use wasm-dpp2",
+                )),
             },
             Err(dpp::ProtocolError::StateTransitionError(e)) => match e {
                 StateTransitionError::InvalidStateTransitionError {

@@ -13,6 +13,7 @@ use crate::drive::prefunded_specialized_balances::structure::structure as prefun
 use crate::drive::protocol_upgrade::structure::structure as versions;
 use crate::drive::saved_block_transactions::structure::structure as saved_block_transactions;
 use crate::drive::shielded::structure::structure as shielded_balances;
+use crate::drive::smart_contracts::structure::structure as smart_contracts;
 use crate::drive::system::structure::structure as misc;
 use crate::drive::tokens::structure::structure as tokens;
 use crate::drive::votes::structure::structure as votes;
@@ -41,6 +42,7 @@ pub(crate) fn root_structure() -> StructureNode {
         withdrawals(),
         group_actions(),
         balances(),
+        smart_contracts(),
         misc(),
         votes(),
         versions(),

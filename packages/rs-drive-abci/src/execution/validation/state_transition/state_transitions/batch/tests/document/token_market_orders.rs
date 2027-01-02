@@ -1,4 +1,4 @@
-//! The token market contract's orders (`ask` and `bid`, protocol version 17) through block
+//! The token market contract's orders (`ask` and `bid`, protocol version 18) through block
 //! processing. Only the token marketplace transitions write an order, so a document
 //! transition replacing or deleting a stored order is refused by the reject data trigger,
 //! even when its owner signs it, and the order stays as stored.
@@ -22,7 +22,7 @@ mod token_market_orders_tests {
     };
     use std::collections::BTreeMap;
 
-    /// The token market contract exists from protocol version 17, which no protocol version
+    /// The token market contract exists from protocol version 18, which no protocol version
     /// of this release reaches: the mock version with the marketplace has it.
     fn token_marketplace_version() -> &'static PlatformVersion {
         &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6

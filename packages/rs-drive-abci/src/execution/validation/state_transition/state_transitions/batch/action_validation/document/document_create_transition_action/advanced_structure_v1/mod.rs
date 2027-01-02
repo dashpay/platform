@@ -170,6 +170,9 @@ impl DocumentCreateTransitionActionStructureValidationV1 for DocumentCreateTrans
         }
 
         match document_type.creation_restriction_mode() {
+            // The code of a contract (protocol version 17) creates documents of all its types.
+            // No identity has the id of a contract, so nothing else is let through here.
+            _ if owner_id == data_contract.id() => {}
             CreationRestrictionMode::NoRestrictions => {}
             CreationRestrictionMode::OwnerOnly => {
                 if owner_id != data_contract.owner_id() {

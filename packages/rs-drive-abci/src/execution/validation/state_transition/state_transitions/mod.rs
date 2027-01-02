@@ -34,6 +34,9 @@ pub mod contract_user_moderation;
 /// Module for paying out the fee pots a data contract's document action fees collect in.
 pub mod contract_fee_claim;
 
+/// Module for the code of data contracts: calling it, deploying it and acting against it.
+pub mod smart_contract;
+
 /// Module for voting from a masternode.
 pub mod masternode_vote;
 

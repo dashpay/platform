@@ -155,9 +155,9 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///    token's holders list it and make offers for it. This version decodes the mode and admits
 ///    no token that has it: a contract whose token is tradeable, and a `TokenConfigUpdate` that
 ///    makes a token tradeable, are refused unpaid as not active (`StateTransitionNotActiveError`,
-///    10603) below `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION` (17), the refusal
+///    10603) below `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION` (18), the refusal
 ///    software older than this version gives by failing to decode the mode. The transitions
-///    that place and fill orders come with protocol version 17, and the stored form of the mode
+///    that place and fill orders come with protocol version 18, and the stored form of the mode
 ///    is not final before them, so no contract stores it under this version. The rules a
 ///    tradeable token is held to are in place for the version that admits one: it must be
 ///    transferable (`NonTransferableTokenTradeableError`, 10281), which contract create and
@@ -479,7 +479,7 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///     the complete evidence policy at activation, including a zero byte budget.
 ///     Protocol v14 and earlier retain their existing evidence limits.
 ///
-/// 17. **No token marketplace yet**: the token marketplace starts with protocol version 17
+/// 17. **No token marketplace yet**: the token marketplace starts with protocol version 18
 ///     (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), and nothing of it is part of this version.
 ///     Its escrow trees are not created (`create_initial_state_structure` stays at 4 and
 ///     `transition_to_version_15` inserts none), the token conservation check does not read an

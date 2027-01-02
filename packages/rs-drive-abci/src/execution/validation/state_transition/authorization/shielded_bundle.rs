@@ -106,6 +106,7 @@ impl ShieldedBundleAuthorization for StateTransition {
             | StateTransition::AddressCreditWithdrawal(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => {
                 Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
                     "only a transition that carries a shielded bundle of its own is asked for its shielded bundles",
@@ -289,6 +290,7 @@ macro_rules! shielded_bundles_of {
             | StateTransition::AddressCreditWithdrawal(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => vec![],
         }
     };

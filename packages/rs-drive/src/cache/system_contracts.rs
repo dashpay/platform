@@ -261,7 +261,7 @@ impl SystemDataContracts {
             SystemDataContract::DecisionProposals => {
                 DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION
             }
-            // Written to state by the transition to protocol version 17.
+            // Written to state by the transition to protocol version 18.
             SystemDataContract::TokenMarket => TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
             // Written to state by the transition to protocol version 16.
             SystemDataContract::KeyExchange => KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,

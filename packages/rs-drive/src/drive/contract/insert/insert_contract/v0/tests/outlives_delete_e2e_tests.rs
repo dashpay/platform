@@ -439,6 +439,7 @@ fn should_keep_a_hashtag_an_outliving_window_holds_at_zero_on_a_page() {
                     order_by_ascending: true,
                 },
                 None,
+                &mut vec![],
                 pv,
             )
             .expect("the range count executes");

@@ -68,6 +68,11 @@ impl TreePath for Vote {
             Vote::EmergencySwitchVote(_) => Err(ProtocolError::VoteError(
                 "a vote on an emergency switch has no tree path under a contract".to_string(),
             )),
+            // A vote about a contract is stored by poll and evonode, in the root tree of smart
+            // contracts.
+            Vote::ContractVote(_) => Err(ProtocolError::VoteError(
+                "a vote about a contract has no tree path under it".to_string(),
+            )),
         }
     }
 }

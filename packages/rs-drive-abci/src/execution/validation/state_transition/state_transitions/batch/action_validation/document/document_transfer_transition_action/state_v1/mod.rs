@@ -49,40 +49,8 @@ impl DocumentTransferTransitionActionStateValidationV1 for DocumentTransferTrans
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        let contract_fetch_info = self.base().data_contract_fetch_info();
-        let contract = &contract_fetch_info.contract;
-        let document_type_name = self.base().document_type_name();
-        if let Some(permissions) = contract
-            .document_types()
-            .get(document_type_name)
-            .and_then(|document_type| document_type.permissions())
-        {
-            let document_type = contract.document_type_for_name(document_type_name)?;
-            let stored = self.stored_document().ok_or(Error::Execution(
-                ExecutionError::CorruptedCodeExecution(
-                    "an action on a type with permissions carries the stored document, which \
-                     the transformer of protocol version 16 sets",
-                ),
-            ))?;
-            let decision = judge_asset_action(
-                permissions,
-                contract,
-                document_type,
-                DocumentAction::Transfer,
-                owner_id,
-                stored,
-                self.document(),
-                platform,
-                block_info,
-                execution_context,
-                transaction,
-                platform_version,
-            )?;
-            if !decision.is_valid() {
-                return Ok(decision);
-            }
-        }
-        let validation_result = self.validate_state_v0(
+        let validation_result = validate_state_but_the_recipient(
+            self,
             platform,
             owner_id,
             block_info,
@@ -108,4 +76,58 @@ impl DocumentTransferTransitionActionStateValidationV1 for DocumentTransferTrans
         }
         Ok(SimpleConsensusValidationResult::new())
     }
+}
+
+/// What generation 1 checks before the recipient: the rules of a type with `permissions`, then
+/// generation 0.
+pub(super) fn validate_state_but_the_recipient(
+    transfer: &DocumentTransferTransitionAction,
+    platform: &PlatformStateRef,
+    owner_id: Identifier,
+    block_info: &BlockInfo,
+    execution_context: &mut StateTransitionExecutionContext,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let contract_fetch_info = transfer.base().data_contract_fetch_info();
+    let contract = &contract_fetch_info.contract;
+    let document_type_name = transfer.base().document_type_name();
+    if let Some(permissions) = contract
+        .document_types()
+        .get(document_type_name)
+        .and_then(|document_type| document_type.permissions())
+    {
+        let document_type = contract.document_type_for_name(document_type_name)?;
+        let stored = transfer.stored_document().ok_or(Error::Execution(
+            ExecutionError::CorruptedCodeExecution(
+                "an action on a type with permissions carries the stored document, which \
+                 the transformer of protocol version 16 sets",
+            ),
+        ))?;
+        let decision = judge_asset_action(
+            permissions,
+            contract,
+            document_type,
+            DocumentAction::Transfer,
+            owner_id,
+            stored,
+            transfer.document(),
+            platform,
+            block_info,
+            execution_context,
+            transaction,
+            platform_version,
+        )?;
+        if !decision.is_valid() {
+            return Ok(decision);
+        }
+    }
+    transfer.validate_state_v0(
+        platform,
+        owner_id,
+        block_info,
+        execution_context,
+        transaction,
+        platform_version,
+    )
 }

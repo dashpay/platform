@@ -38,6 +38,7 @@ jobs:
             platform
             drive
             drive-abci
+            dashvm
             dpp
             dashmate
             contract

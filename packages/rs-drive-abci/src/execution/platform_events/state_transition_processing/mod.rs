@@ -12,6 +12,8 @@ mod record_added_balance_outputs;
 mod store_address_balances_to_recent_block_storage;
 mod validate_fees_of_event;
 
+pub(super) use execute_event::filter_storage_refunds;
+
 use crate::error::Error;
 
 /// Pairs an [`Error`] with the raw state transition (and its name) that produced it, so failures can

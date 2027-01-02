@@ -9,6 +9,7 @@ use dpp::platform_value::Error as ValueError;
 use dpp::version::PlatformVersionError;
 use drive::dpp::ProtocolError;
 use drive::error::Error as DriveError;
+use drive_contracts::Error as ContractError;
 use tenderdash_abci::proto::abci::ResponseException;
 
 /// Execution errors module
@@ -52,6 +53,24 @@ pub enum Error {
     /// Error from metrics subsystem
     #[error("metrics: {0}")]
     Metrics(#[from] crate::metrics::Error),
+    /// This node could not run a contract
+    #[error("smart contracts: {0}")]
+    SmartContracts(ContractError),
+}
+
+impl From<ContractError> for Error {
+    fn from(error: ContractError) -> Self {
+        match error {
+            ContractError::Drive(error) => Self::Drive(error),
+            ContractError::Protocol(error) => Self::Protocol(*error),
+            // An error of this crate that passed through a contract's session.
+            ContractError::Native(error) => match error.downcast::<Error>() {
+                Ok(error) => *error,
+                Err(error) => Self::SmartContracts(ContractError::Native(error)),
+            },
+            error => Self::SmartContracts(error),
+        }
+    }
 }
 
 impl From<PlatformVersionError> for Error {

@@ -1,3 +1,6 @@
+use crate::verify::smart_contracts::{verify_contract_vote, verify_smart_contract_execution};
+use dpp::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
+use dpp::state_transition::proof_result::StateTransitionProofResult::VerifiedSmartContractAction;
 use crate::util::common::batch_proof::{batch_item_query, document_query};
 use std::collections::BTreeMap;
 use std::io::BufReader;
@@ -1921,6 +1924,14 @@ impl Drive {
                     VerifiedContractModerationListStatuses(contract_id, identity_id, statuses),
                 ))
             }
+            StateTransition::SmartContract(transition) => {
+                let (root_hash, outcome) =
+                    verify_smart_contract_execution(proof, transition, platform_version)?;
+                Ok((
+                    root_hash,
+                    VerifiedSmartContractAction(transition.data_contract_id(), outcome),
+                ))
+            }
             StateTransition::ContractFeeClaim(transition) => 'claim: {
                 let contract_id = transition.data_contract_id();
                 let pot = transition.pot();
@@ -2166,6 +2177,17 @@ impl Drive {
                                 platform_version,
                             )?;
                         (root_hash, proved_vote.map(Vote::EmergencySwitchVote))
+                    }
+                    // A vote in a poll about a contract exists only from protocol version 17.
+                    Vote::ContractVote(contract_vote) => {
+                        let (root_hash, proved_vote) = verify_contract_vote(
+                            proof,
+                            pro_tx_hash,
+                            contract_vote,
+                            false,
+                            platform_version,
+                        )?;
+                        (root_hash, proved_vote.map(Vote::ContractVote))
                     }
                 };
                 let vote = vote.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain actual vote for masternode {} expected to exist because of state transition (masternode vote)", masternode_vote.pro_tx_hash()))))?;
@@ -3724,6 +3746,10 @@ impl Drive {
             // of the same pot verifies just the same, so this only authenticates the affected
             // state.
             StateTransition::ContractFeeClaim(_) => false,
+            // The receipt of a call names the signer, its nonce and the method, not the
+            // arguments: another call with the same nonce leaves one that fits both. The rest
+            // shows only the affected state.
+            StateTransition::SmartContract(_) => false,
             // The proven vote is stored under the masternode's identity and
             // must equal the transition's declared vote.
             StateTransition::MasternodeVote(_) => true,

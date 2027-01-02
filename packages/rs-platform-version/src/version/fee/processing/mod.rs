@@ -21,6 +21,16 @@ pub struct FeeProcessingVersion {
     /// field. Platform states store only `fee_version_number`, so the field touches no stored
     /// format; `FeeProcessingVersionFieldsBeforeVersion1Point4` must not gain it.
     pub fetch_address_public_key_processing_cost: u64,
+    /// Building a data contract from what the state holds, beside reading it. Read by
+    /// `DataContract::cost_to_build`, which `get_contract_with_fetch_info` 2 bills from protocol
+    /// version 17: no earlier version reads this field and the next two, and like the one above
+    /// they touch no stored format.
+    pub build_data_contract_processing_cost: u64,
+    /// Building each of its document types.
+    pub build_document_type_processing_cost: u64,
+    /// Each byte the definitions of its document types take when every reference to a shared one
+    /// is written out.
+    pub build_definition_byte_processing_cost: u64,
 }
 
 // This is type only meant for deserialization because of an issue
@@ -64,6 +74,15 @@ impl From<FeeProcessingVersionFieldsBeforeVersion1Point4> for FeeProcessingVersi
             fetch_address_public_key_processing_cost: FEE_VERSION1
                 .processing
                 .fetch_address_public_key_processing_cost,
+            build_data_contract_processing_cost: FEE_VERSION1
+                .processing
+                .build_data_contract_processing_cost,
+            build_document_type_processing_cost: FEE_VERSION1
+                .processing
+                .build_document_type_processing_cost,
+            build_definition_byte_processing_cost: FEE_VERSION1
+                .processing
+                .build_definition_byte_processing_cost,
         }
     }
 }

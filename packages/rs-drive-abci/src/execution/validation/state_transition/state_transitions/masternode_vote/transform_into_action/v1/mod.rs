@@ -63,6 +63,13 @@ impl MasternodeVoteStateTransitionTransformIntoActionValidationV1 for Masternode
                     "votes on emergency switches need transform_into_action version 2",
                 )))
             }
+            // Unreachable in the same way: a vote about a contract does not decode before
+            // protocol version 17, and version 3 transforms one without coming here.
+            Vote::ContractVote(_) => {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "votes about contracts need transform_into_action version 3",
+                )))
+            }
             Vote::ResourceVote(resource_vote) => {
                 // A resource vote choice (towards an identity, abstain, lock) answers a
                 // contested document resource poll. No such poll is named by a resource vote

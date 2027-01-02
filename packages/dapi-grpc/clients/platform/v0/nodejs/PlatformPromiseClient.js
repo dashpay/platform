@@ -74,6 +74,8 @@ const {
             GetEmergencySwitchesResponse: PBJSGetEmergencySwitchesResponse,
             GetEmergencySwitchFlipsRequest: PBJSGetEmergencySwitchFlipsRequest,
             GetEmergencySwitchFlipsResponse: PBJSGetEmergencySwitchFlipsResponse,
+            GetContractExecutionRequest: PBJSGetContractExecutionRequest,
+            GetContractExecutionResponse: PBJSGetContractExecutionResponse,
             GetAddressesPublicKeysRequest: PBJSGetAddressesPublicKeysRequest,
             GetAddressesPublicKeysResponse: PBJSGetAddressesPublicKeysResponse,
             GetPrivateDocumentEntriesRequest: PBJSGetPrivateDocumentEntriesRequest,
@@ -118,6 +120,7 @@ const {
   GetMasternodeYesNoVoteResponse: ProtocGetMasternodeYesNoVoteResponse,
   GetEmergencySwitchesResponse: ProtocGetEmergencySwitchesResponse,
   GetEmergencySwitchFlipsResponse: ProtocGetEmergencySwitchFlipsResponse,
+  GetContractExecutionResponse: ProtocGetContractExecutionResponse,
   GetAddressesPublicKeysResponse: ProtocGetAddressesPublicKeysResponse,
   GetPrivateDocumentEntriesResponse: ProtocGetPrivateDocumentEntriesResponse,
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
@@ -244,6 +247,10 @@ class PlatformPromiseClient {
 
     this.client.getEmergencySwitchFlips = promisify(
       this.client.getEmergencySwitchFlips.bind(this.client),
+    );
+
+    this.client.getContractExecution = promisify(
+      this.client.getContractExecution.bind(this.client),
     );
 
     this.client.getAddressesPublicKeys = promisify(
@@ -1043,6 +1050,43 @@ class PlatformPromiseClient {
             ),
             protobufToJsonFactory(
               PBJSGetEmergencySwitchFlipsRequest,
+            ),
+          ),
+        ],
+        ...options,
+      },
+    );
+  }
+
+  /**
+   * What is stored about contracts with code (protocol version 17)
+   *
+   * @param {!GetContractExecutionRequest} getContractExecutionRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetContractExecutionResponse>}
+   */
+  getContractExecution(
+    getContractExecutionRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    return this.client.getContractExecution(
+      getContractExecutionRequest,
+      convertObjectToMetadata(metadata),
+      {
+        interceptors: [
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetContractExecutionResponse,
+              PBJSGetContractExecutionResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetContractExecutionRequest,
             ),
           ),
         ],

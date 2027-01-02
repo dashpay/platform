@@ -11,6 +11,7 @@ use super::{DriveDocumentSumQuery, SumEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::sum_width::element_sum;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::{QueryResultElement, QueryResultType};
@@ -31,16 +32,16 @@ impl DriveDocumentSumQuery<'_> {
         &self,
         drive: &Drive,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SumEntry>, Error> {
         let drive_version = &platform_version.drive;
         let path_query = self.point_lookup_sum_path_query(platform_version)?;
-        let mut drive_operations = vec![];
         let (results, _) = drive.grove_get_path_query(
             &path_query,
             transaction,
             QueryResultType::QueryElementResultType,
-            &mut drive_operations,
+            drive_operations,
             drive_version,
         )?;
         // Sum across emitted SumTree elements:

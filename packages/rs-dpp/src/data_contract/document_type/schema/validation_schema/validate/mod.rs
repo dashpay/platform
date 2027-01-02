@@ -19,6 +19,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 mod pattern;
+#[cfg(feature = "validation")]
+pub(crate) mod units;
 mod v0;
 
 use pattern::PatternCell;

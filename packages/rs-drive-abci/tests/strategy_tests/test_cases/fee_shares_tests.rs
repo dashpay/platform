@@ -966,10 +966,10 @@ mod tests {
     #[stack_size(4 * 1024 * 1024)]
     #[test]
     async fn run_chain_with_random_fee_share_actions_keeps_the_books_balanced() {
-        let platform_version = PlatformVersion::latest();
-        assert_eq!(platform_version.protocol_version, 16);
+        let platform_version = PlatformVersion::get(16).expect("expected protocol version 16");
         let mut platform = TestPlatformBuilder::new()
             .with_config(config())
+            .with_initial_protocol_version(16)
             .build_with_mock_rpc();
         let (start_identities, signer) = identities(6, 7107, platform_version).await;
 
@@ -1248,7 +1248,7 @@ mod tests {
     async fn run_chain_at_v15_handed_fee_share_transitions_commits_the_state_of_one_that_is_not() {
         const BLOCKS: u64 = 5;
         let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
-        let version_16 = PlatformVersion::latest();
+        let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
 
         let mut app_hashes = vec![];
         for handed in [false, true] {

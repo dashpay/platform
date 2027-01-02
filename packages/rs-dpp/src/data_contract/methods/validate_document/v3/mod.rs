@@ -65,6 +65,26 @@ impl DataContract {
         system: &DocumentSystemValues,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        self.validate_document_properties_v3_checks(
+            name,
+            value,
+            system,
+            |_, _| None,
+            platform_version,
+        )
+    }
+
+    /// Generation 3's checks, then `last_check`, the refusal of a document that passed them, if
+    /// it gives one. Generation 3 has none.
+    #[inline(always)]
+    pub(super) fn validate_document_properties_v3_checks(
+        &self,
+        name: &str,
+        value: Value,
+        system: &DocumentSystemValues,
+        last_check: impl FnOnce(DocumentTypeRef, &Value) -> Option<ConsensusError>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let refused =
             |error: ConsensusError| Ok(SimpleConsensusValidationResult::new_with_error(error));
         let value_error = |message: String| {
@@ -186,7 +206,15 @@ impl DataContract {
         if !generated_from_result.is_valid() {
             return Ok(generated_from_result);
         }
-        document_type.validate_property_constraints(&value, system, platform_version)
+        let property_constraints_result =
+            document_type.validate_property_constraints(&value, system, platform_version)?;
+        if !property_constraints_result.is_valid() {
+            return Ok(property_constraints_result);
+        }
+        Ok(last_check(document_type, &value).map_or(
+            property_constraints_result,
+            SimpleConsensusValidationResult::new_with_error,
+        ))
     }
 
     /// Generation 3's checks as they ran before the schema was checked on platform values:

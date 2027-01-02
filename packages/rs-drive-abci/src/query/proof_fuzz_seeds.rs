@@ -30,6 +30,11 @@ use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
 use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
+use dpp::dashvm_abi::host::OnFailure;
+use dpp::dashvm_abi::manifest::{
+    Deposits, Manifest, ManifestV0, Policy, ReceiptPolicy, TokenDeposits, UpdatePolicy,
+};
+use dpp::dashvm_abi::{ABI_VERSION, MAIN_BUCKET};
 use dpp::contract_group::ContractGroupMember;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
@@ -52,8 +57,15 @@ use dpp::identifier::Identifier;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::{platform_value, Value};
+use dpp::platform_value::{platform_value, BinaryData, Bytes32, Value};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
+use dpp::smart_contract::job::ContractJobV0;
+use dpp::smart_contract::poll::ContractPollV0;
+use dpp::smart_contract::receipt::{
+    ContractCallOutcome, ContractInvocation, ContractReceiptV0, ReturnedValue,
+};
+use dpp::smart_contract::state::{ContractExecutionStateV0, PendingContractVersion};
+use dpp::smart_contract::version::ContractVersionV0;
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tests::fixtures::get_data_contract_fixture;
@@ -68,8 +80,10 @@ use dpp::voting::vote_info_storage::contested_document_vote_poll_stored_info::Co
 use dpp::voting::vote_polls::yes_no_vote_poll::{YesNoMinimumVotingPower, YesNoVotePoll};
 use drive::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
 use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
+use drive::drive::votes::resolved::votes::resolved_contract_vote::ResolvedContractVote;
 use drive::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
 use drive::drive::votes::resolved::votes::resolved_yes_no_vote::ResolvedYesNoVote;
+use drive::drive::votes::resolved::votes::ResolvedVote;
 use drive::drive::{Checkpoint, CheckpointInfo};
 use drive::drive::shielded::paths::{
     shielded_credit_pool_anchors_by_height_path_vec, shielded_credit_pool_anchors_path_vec,
@@ -78,7 +92,8 @@ use drive::grovedb::batch::QualifiedGroveDbOp;
 use drive::grovedb::{Element, GroveDb};
 use drive::util::batch::drive_op_batch::{
     AddressFundsOperationType, ContractFeePotOperationType, DriveOperation,
-    PrivateDocumentOperationType, ShieldedPoolOperationType, SystemOperationType,
+    PrivateDocumentOperationType, ShieldedPoolOperationType, SmartContractOperationType,
+    SystemOperationType,
 };
 use drive::util::batch::{ContractModerationOperationType, GroveDbOpBatch};
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
@@ -176,6 +191,7 @@ impl SeedState {
         seeds.add_yes_no_votes();
         seeds.add_history();
         seeds.add_moderation();
+        seeds.add_contract_code();
         seeds.add_group_action();
         seeds.add_contest();
         seeds.add_addresses_and_notes();
@@ -836,6 +852,176 @@ impl SeedState {
         }
     }
 
+    /// One contract gets code: two versions of it, the second waiting for the evonodes, a module,
+    /// credits, receipts, scheduled calls and polls with votes.
+    fn add_contract_code(&self) {
+        use SmartContractOperationType as Code;
+
+        let contract_id = self.contracts[cases::TIP_JAR].id();
+        let no_deposits = || Deposits {
+            credits: false,
+            tokens: TokenDeposits::None,
+            bucket: MAIN_BUCKET.to_string(),
+        };
+        let mut operations = vec![
+            Code::AddExecutable { contract_id },
+            Code::SetState {
+                contract_id,
+                previous: None,
+                state: Box::new(
+                    ContractExecutionStateV0 {
+                        last_version: 2,
+                        active_version: Some(1),
+                        pending: Some(PendingContractVersion {
+                            version: 2,
+                            manifest_hash: Bytes32::new(cases::MANIFEST_HASH),
+                            deployed_at_ms: 1_000,
+                            activates_at_ms: Some(5_000),
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+            },
+            Code::AddModule {
+                module: cases::MODULE.to_vec(),
+            },
+        ];
+        for bucket in [cases::BUCKET, MAIN_BUCKET] {
+            operations.push(Code::AddCredits {
+                contract_id,
+                bucket: bucket.to_string(),
+                amount: 900,
+            });
+        }
+        for number in 1..=2 {
+            operations.push(Code::SetVersion {
+                contract_id,
+                number,
+                version: Box::new(
+                    ContractVersionV0 {
+                        manifest: Manifest::V0(ManifestV0 {
+                            abi_version: ABI_VERSION,
+                            modules: vec![],
+                            methods: vec![],
+                            predicates: vec![],
+                            capabilities: vec![],
+                            policy: Policy {
+                                update: UpdatePolicy::Owner,
+                                notice_ms: 0,
+                                receipts: ReceiptPolicy::Keep,
+                                deposits: no_deposits(),
+                            },
+                        }),
+                        deployed_at_ms: 1_000,
+                        activated_at_ms: (number == 1).then_some(2_000),
+                        deprecated: false,
+                        unsupported_from_ms: None,
+                    }
+                    .into(),
+                ),
+            });
+            operations.push(Code::OpenPoll {
+                poll_id: cases::code_poll_id(&self.contracts, number),
+                poll: Box::new(
+                    ContractPollV0 {
+                        contract_id,
+                        subject: cases::version_is_ready(number),
+                        opened_at_ms: 1_000,
+                        closes_at_ms: None,
+                        in_favour: 0,
+                    }
+                    .into(),
+                ),
+            });
+        }
+        for (nonce, receipt_id) in (1..).zip(cases::RECEIPTS) {
+            operations.push(Code::AddReceipt {
+                contract_id,
+                receipt_id: receipt_id.into(),
+                receipt: Box::new(
+                    ContractReceiptV0 {
+                        invocation: ContractInvocation::Transaction {
+                            identity_id: cases::IDENTITIES[0].into(),
+                            nonce,
+                        },
+                        version: 1,
+                        method: "tip".to_string(),
+                        outcome: ContractCallOutcome::Succeeded {
+                            returned: ReturnedValue::Bytes {
+                                bytes: BinaryData::new(vec![1, 2, 3]),
+                            },
+                        },
+                        units: 10,
+                        fee: 20,
+                        block_height: 30,
+                        block_time_ms: 40,
+                        core_block_height: 50,
+                        expires_at_ms: None,
+                    }
+                    .into(),
+                ),
+                payer_id: contract_id,
+            });
+        }
+        for (due_at_ms, job_id) in (6_000..).zip(cases::JOBS) {
+            operations.push(Code::SetJob {
+                contract_id,
+                job_id: job_id.into(),
+                previous_due_at_ms: None,
+                job: Box::new(
+                    ContractJobV0 {
+                        target_contract_id: contract_id,
+                        method: "tick".to_string(),
+                        arguments: BinaryData::new(vec![]),
+                        planned_for_ms: due_at_ms,
+                        due_at_ms,
+                        period_ms: Some(3_600_000),
+                        payer_bucket: MAIN_BUCKET.to_string(),
+                        max_fee: 1_000,
+                        on_failure: OnFailure::Skip,
+                        cancel_authority: None,
+                        run: 0,
+                        attempts: 0,
+                    }
+                    .into(),
+                ),
+                payer_id: contract_id,
+            });
+        }
+        self.apply(
+            operations
+                .into_iter()
+                .map(DriveOperation::SmartContractOperation)
+                .collect(),
+        );
+
+        let drive = &self.platform.drive;
+        let poll_id = cases::code_poll_id(&self.contracts, 2);
+        for (voter, in_favour) in [(cases::PROPOSER, true), ([0x61; 32], false)] {
+            let poll = drive
+                .fetch_contract_poll(poll_id, None, &mut vec![], self.version)
+                .expect("expected to read the poll")
+                .expect("expected the poll");
+            drive
+                .register_identity_vote(
+                    voter,
+                    4,
+                    ResolvedVote::ContractVote(ResolvedContractVote {
+                        poll_id,
+                        poll,
+                        in_favour,
+                        previous: None,
+                    }),
+                    None,
+                    &BlockInfo::default(),
+                    None,
+                    self.version,
+                )
+                .expect("expected to register the vote");
+        }
+    }
+
     fn add_addresses_and_notes(&self) {
         let addresses = cases::ADDRESS_HASHES.map(PlatformAddress::P2pkh);
         let mut operations: Vec<_> = addresses
@@ -1036,6 +1222,7 @@ impl SeedState {
             "GetContractFeeShareHoldingRequest" => query_contract_fee_share_holding,
             "GetContractFeeShareHoldersRequest" => query_contract_fee_share_holders,
             "GetContractFeeShareOffersRequest" => query_contract_fee_share_offers,
+            "GetContractExecutionRequest" => query_contract_execution,
             "GetIdentityTokenBalancesRequest" => query_identity_token_balances,
             "GetIdentitiesTokenBalancesRequest" => query_identities_token_balances,
             "GetIdentityTokenInfosRequest" => query_identity_token_infos,
@@ -1226,6 +1413,7 @@ fn should_verify_the_answer_to_every_proved_request() {
                 || fact.ends_with("({}))")
                 || fact.ends_with("([]))")
                 || fact == "Some({})"
+                || fact == "Some(State(None))"
         });
         assert_eq!(
             is_empty,

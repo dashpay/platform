@@ -130,6 +130,8 @@ pub mod v0;
 #[cfg(any(feature = "validation", feature = "json-conversion"))]
 pub use expanded_size::expanded_definitions_size;
 #[cfg(feature = "validation")]
+pub(in crate::data_contract) use expanded_size::expanded_size_of;
+#[cfg(feature = "validation")]
 pub use expanded_size::first_expanded_definitions_size_error;
 #[cfg(feature = "json-conversion")]
 mod written_depth;

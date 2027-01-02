@@ -1,5 +1,7 @@
 /// A module for validating asset locks
 pub mod asset_lock;
+/// What is kept about the code of a contract
+pub(crate) mod contract_execution_state;
 /// The error refusing a document reference whose kind its target document type does not admit
 pub(crate) mod document_reference_kind;
 /// Who moderates a contract, as state has it now

@@ -613,6 +613,12 @@ impl FundedPool {
             .platform
             .platform
             .process_validation_result(
+                &PlatformRef {
+                    drive: &self.platform.drive,
+                    state: &self.platform.state.load(),
+                    config: &self.platform.config,
+                    core_rpc: &self.platform.core_rpc,
+                },
                 &raw,
                 "Batch",
                 ConsensusValidationResult::new_with_data_and_errors(event, errors),
@@ -755,7 +761,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "68a54d6b490324c57264d6be58dcdd100f9068c4a8bda8c6a865bc3bef04d4f8"
+        "0b923499b0a04766ed75aab673e8852c40a587342f732b635d91021e2577d4b8"
     );
     assert_eq!(
         pool.platform
@@ -2319,7 +2325,7 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // fetch loads (3,667 for 3,675). With those two put back in the text it is the hash
         // pinned before; the properties are stored as the type they were.
         // The token marketplace's escrow trees and the token market contract, which a chain
-        // born at protocol version 16 held until the marketplace moved to 17, left every root
+        // born at protocol version 16 held until the marketplace moved to 18, left every root
         // again, and so every settled hash, and no validation hash.
         // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
         // moved every root again, and so every settled hash, and no validation hash.
@@ -2357,42 +2363,48 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // validation hash.
         // The queue of time range windows, which protocol version 16 genesis creates in
         // `Misc`, moved every root again, and so every settled hash, and no validation hash.
+        // Protocol version 17 genesis creates the empty smart contracts tree at the root, and a
+        // contract that is read costs what it takes to build. The first moved every root again, and
+        // both of them every settled hash, and neither a validation hash.
+        // The trees it creates there changed: one for the modules of every contract came, and the
+        // one for polls about actions went. That moved every root again, and so every settled
+        // hash, and no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "098113cf5e0cb3bd9fcf5f6e687eebda24bafd001129cf81077c2098bde9d2b0",
+                "592a36406d994575a505d780544334b5ea9ee1c2d9657b31111378e09a583a74",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "8ef223d70aff7f8a9dfc59577484dbb6bf83801b849ed1dea89380d9e1f0f7fc",
+                "1d7d3fcacb5af6dc9ad8404e97009d1a94132a5a01841369f75895996122c8b1",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "44c585bf0a2b589f9bdeda59dd3b9b9ad3c91341d1a2ee9e20e8baf8fad466f7",
+                "5709507e203da7890ff8ff84ccd5b2f83b5542a814e4a689a64881cf9bf03808",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "fcd6cef7da26a5fac25b955d579d4d023c657eea55330f27e86ba8b7e3d608d0",
+                "20b77f1a90281bd67714aed0f6e1ccd4608e9a9d17a5949c044ad64703dc1de5",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "b81e71f8ca29fc984d22eedd0400080faf904e08bec1b8bc252499f04e0bd86a",
+                "83030350d82c7f9cdcc2d79d96b3ab3948386ce4a27d98b34066485a7f7fa100",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "7d7b74e855a0b6c7dd2b096d364a850ef13490c621bf6f827a21cd4990e81617",
+                "12e7c07b2b03b93e36995313e18703d9842c73196c82bcd7c332bac57e7ea7fb",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "1a9c9c01b49819de5d207817b553177a7abbc0559409bcfc47754ab5797522ab",
+                "7baa391b623532caafa3f520ef631e8c84a1ff96bd83cae37a16291eb772da7d",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "e6e3b5585de308608dc4d6683a61bff0f2b505fa1329aabdfb2b4ed9b750664b",
+                "44349bbe738075f672421e67cbcfd2bdabb66f733aa92518502d49c04646e7bf",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "c09793e47c7977aba83ad5060eb1439897410dd7f7d6ec39f144c31c8917acab",
+                "a996b734f70d09ff930eaf967277c1f9028c24e7033680ed7140b5c6752d9e31",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

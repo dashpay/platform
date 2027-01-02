@@ -10,6 +10,7 @@ use super::super::{DriveDocumentSumQuery, SumEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::sum_width::element_sum;
 use crate::query::ResolvedTimeRange;
 use crate::query::WhereClause;
@@ -35,6 +36,7 @@ impl Drive {
         resolved_time_ranges: &[ResolvedTimeRange],
         sum_property: String,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SumEntry>, Error> {
         use dpp::data_contract::document_type::accessors::{
@@ -55,6 +57,7 @@ impl Drive {
                 &contract_id,
                 &document_type_name,
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return Ok(vec![SumEntry {
@@ -88,7 +91,7 @@ impl Drive {
             where_clauses,
             sum_property,
         };
-        sum_query.execute_no_proof(self, transaction, platform_version)
+        sum_query.execute_no_proof(self, transaction, drive_operations, platform_version)
     }
 
     /// Reads the document-type primary-key tree's `SumTree` element
@@ -107,6 +110,7 @@ impl Drive {
         contract_id: &[u8; 32],
         document_type_name: &str,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<i64, Error> {
         let drive_version = &platform_version.drive;
@@ -116,14 +120,13 @@ impl Drive {
             &[1u8],
             document_type_name.as_bytes(),
         ];
-        let mut drive_operations = vec![];
         let element = self
             .grove_get_raw_optional(
                 grovedb_path::SubtreePath::from(path.as_slice()),
                 &[0],
                 crate::util::grove_operations::DirectQueryType::StatefulDirectQuery,
                 transaction,
-                &mut drive_operations,
+                drive_operations,
                 drive_version,
             )?
             .ok_or_else(|| {

@@ -930,10 +930,9 @@ async fn should_accept_an_update_keeping_the_fee_shares_and_leave_the_holdings_a
 /// what released software, which cannot decode a contract in format 3, gives.
 #[tokio::test]
 async fn should_refuse_fee_shares_as_not_active_before_protocol_version_16() {
-    let latest = PlatformVersion::latest();
-    assert_eq!(latest.protocol_version, 16);
+    let version_16 = PlatformVersion::get(16).expect("a known version");
     // The transitions are built once, where they can be: nothing earlier writes format 3
-    let built = Setup::new(latest);
+    let built = Setup::new(version_16);
     let fee_shares = built.declaration();
     let created = built.contract(Some(fee_shares.clone()));
     let create = built
@@ -954,7 +953,7 @@ async fn should_refuse_fee_shares_as_not_active_before_protocol_version_16() {
         .serialize_to_bytes()
         .expect("expected to serialize the update");
 
-    for protocol_version in 1..latest.protocol_version {
+    for protocol_version in 1..version_16.protocol_version {
         let platform_version = PlatformVersion::get(protocol_version).expect("a known version");
         for (bytes, contract_id) in [(&create, created.id()), (&update, stored.id())] {
             let setup = Setup::new(platform_version);
@@ -1337,8 +1336,7 @@ async fn should_take_the_most_allocations_a_declaration_may_name_and_refuse_one_
 async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_not_before() {
     const NOT_ACTIVE: u32 = 10603;
     let version_15 = PlatformVersion::get(15).expect("a known version");
-    let latest = PlatformVersion::latest();
-    assert_eq!(latest.protocol_version, 16);
+    let version_16 = PlatformVersion::get(16).expect("a known version");
 
     for proposing in [true, false] {
         let setup = Setup::new(version_15);
@@ -1374,7 +1372,7 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
                     .config()
                     .clone()
                     .with_fee_shares(Some(fee_shares.clone())),
-                latest,
+                version_16,
             )
             .await
             .serialize_to_bytes()
@@ -1432,8 +1430,8 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
 
         // The first block of protocol version 16
         let mut block_state = setup.platform.state.load().as_ref().clone();
-        block_state.set_current_protocol_version_in_consensus(latest.protocol_version);
-        block_state.set_next_epoch_protocol_version(latest.protocol_version);
+        block_state.set_current_protocol_version_in_consensus(version_16.protocol_version);
+        block_state.set_next_epoch_protocol_version(version_16.protocol_version);
         let block_info = BlockInfo {
             height: 2,
             ..BlockInfo::default()
@@ -1447,7 +1445,7 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
                 &block_info,
                 &transaction,
                 version_15.protocol_version,
-                latest,
+                version_16,
             )
             .expect("expected the first block events of protocol version 16");
         let results = setup
@@ -1458,7 +1456,7 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
                 &block_state,
                 &block_info,
                 &transaction,
-                latest,
+                version_16,
                 proposing,
                 None,
             )
@@ -1486,7 +1484,7 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
                 setup
                     .platform
                     .drive
-                    .fetch_contract_fee_share_holding(contract_id, identity_id, None, latest)
+                    .fetch_contract_fee_share_holding(contract_id, identity_id, None, version_16)
                     .expect("expected to read the holding"),
                 Some(ContractFeeShareHolding {
                     shares,
@@ -1503,7 +1501,7 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
             setup
                 .platform
                 .drive
-                .fetch_contract_fee_shares_paid_out(contract_id, None, latest)
+                .fetch_contract_fee_shares_paid_out(contract_id, None, version_16)
                 .expect("expected to read what was paid out"),
             Some(0)
         );
@@ -1511,7 +1509,7 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
         let updated = setup
             .platform
             .drive
-            .fetch_contract(contract_id.to_buffer(), None, None, None, latest)
+            .fetch_contract(contract_id.to_buffer(), None, None, None, version_16)
             .unwrap()
             .expect("expected to read the contract")
             .expect("expected the contract to be stored")
@@ -1528,7 +1526,7 @@ async fn should_take_fee_shares_from_the_first_block_of_protocol_version_16_and_
             .serialize_to_bytes()
             .expect("expected to serialize the transfer");
         assert_eq!(
-            setup.check_tx_codes(&next, latest),
+            setup.check_tx_codes(&next, version_16),
             [Vec::<u32>::new(), Vec::new()]
         );
     }

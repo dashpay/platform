@@ -588,6 +588,7 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
         &identity,
         &KeyFilter(|_| true),
         &CONTRACT_UPDATE_SIGNING_LEVELS,
+        SigningScope::ContractWrite,
         &StoppedKeyTypes::none(),
     )
     .unwrap();
@@ -612,6 +613,7 @@ fn should_never_sign_a_contract_with_a_key_with_limits() {
             &only_limited,
             &KeyFilter(|_| true),
             levels,
+            SigningScope::ContractWrite,
             &StoppedKeyTypes::none(),
         )
         .unwrap()
@@ -622,6 +624,7 @@ fn should_never_sign_a_contract_with_a_key_with_limits() {
             &with_unlimited,
             &KeyFilter(|key: &IdentityPublicKey| key.id() != 3),
             levels,
+            SigningScope::ContractWrite,
             &StoppedKeyTypes::none(),
         )
         .expect_err("the only key that may sign is out of the signer's reach");
@@ -655,6 +658,7 @@ fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical
             &identity_of(keys),
             &KeyFilter(|_| true),
             levels,
+            SigningScope::ContractWrite,
             &StoppedKeyTypes::none(),
         )
         .unwrap()

@@ -393,6 +393,7 @@ where
             ExecutionEvent::PaidFromAssetLockWithoutIdentity { .. }
             | ExecutionEvent::PaidFixedCost { .. }
             | ExecutionEvent::PaidFromShieldedPool { .. }
+            | ExecutionEvent::ContractInvocation(_)
             | ExecutionEvent::Free { .. } => None,
         };
 
@@ -715,6 +716,10 @@ where
                     platform_version,
                 )
             }
+            // Only process_validation_result 2 (protocol version 17) runs a contract.
+            ExecutionEvent::ContractInvocation(_) => Err(Error::Execution(
+                ExecutionError::CorruptedCodeExecution("unexpected contract invocation"),
+            )),
             ExecutionEvent::Free { operations } => {
                 let credit_mints = DriveOperation::credit_mints(&operations);
                 self.drive

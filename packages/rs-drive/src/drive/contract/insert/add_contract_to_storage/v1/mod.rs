@@ -30,6 +30,8 @@ impl Drive {
     /// latest revision). It carries the contract element's flags, so its storage is paid for
     /// and refunded with the contract's. `getDataContractsLatestVersions` reads and proves
     /// this item instead of the serialized contract.
+    ///
+    /// Generation 2 is this with `replaces_revision_of_block`, see v0.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn add_contract_to_storage_v1(
@@ -40,6 +42,7 @@ impl Drive {
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         insert_operations: &mut Vec<LowLevelDriveOperation>,
         is_first_insert: bool,
+        replaces_revision_of_block: bool,
         transaction: TransactionArg,
         drive_version: &DriveVersion,
     ) -> Result<(), Error> {
@@ -52,6 +55,7 @@ impl Drive {
             estimated_costs_only_with_layer_info,
             insert_operations,
             is_first_insert,
+            replaces_revision_of_block,
             transaction,
             drive_version,
         )?;

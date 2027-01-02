@@ -36,6 +36,8 @@ pub mod document_sum;
 pub mod identity;
 /// Single Document verification methods on proofs
 pub mod single_document;
+/// Verification of what a node proves about contracts with code
+pub mod smart_contracts;
 
 /// System components (Epoch info etc...) verification methods on proofs
 pub mod system;

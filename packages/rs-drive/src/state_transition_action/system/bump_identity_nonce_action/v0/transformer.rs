@@ -454,7 +454,7 @@ mod tests {
 
     fn make_credit_withdrawal_transition_v0()
         -> dpp::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0
-    {
+{
         dpp::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0 {
             identity_id: Identifier::from(TEST_IDENTITY_ID),
             amount: 500,

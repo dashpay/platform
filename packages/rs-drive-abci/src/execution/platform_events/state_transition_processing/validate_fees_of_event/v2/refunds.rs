@@ -14,7 +14,8 @@ use drive::drive::document::expiration::pricing::document_type_weighted_index_le
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
 use drive::util::batch::drive_op_batch::{
-    ContractModerationOperationType, DocumentOperationType, GroupOperationType, TokenOperationType,
+    ContractModerationOperationType, DocumentOperationType, GroupOperationType,
+    SmartContractOperationType, TokenOperationType,
 };
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use drive::util::batch::DriveOperation;
@@ -163,6 +164,16 @@ pub(in crate::execution::platform_events::state_transition_processing) fn refund
                 | TokenOperationType::TokenMarkPerpetualReleaseAsDistributed { .. },
             )
             | DriveOperation::GroveDBOperation(_) => 1,
+            // The record of a scheduled call or a receipt names who paid for it, and nothing else
+            // about contracts does.
+            DriveOperation::SmartContractOperation(
+                SmartContractOperationType::SetJob {
+                    previous_due_at_ms: Some(_),
+                    ..
+                }
+                | SmartContractOperationType::RemoveJob { .. }
+                | SmartContractOperationType::RemoveReceipt { .. },
+            ) => 1,
             // Other writes insert new entries, keep a fixed size, or carry no owner flags.
             DriveOperation::TokenOperation(_)
             | DriveOperation::GroupOperation(_)
@@ -175,6 +186,7 @@ pub(in crate::execution::platform_events::state_transition_processing) fn refund
             | DriveOperation::AddressFundsOperation(_)
             | DriveOperation::ShieldedPoolOperation(_)
             | DriveOperation::PrivateDocumentOperation(_)
+            | DriveOperation::SmartContractOperation(_)
             | DriveOperation::VotePollOperation(_)
             | DriveOperation::FinalizeOperation(_) => 0,
         };

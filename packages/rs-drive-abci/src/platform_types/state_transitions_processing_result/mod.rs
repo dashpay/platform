@@ -15,6 +15,8 @@ pub enum NotExecutedReason {
     ProposerRanOutOfTime,
     /// The encoded sidecar would exceed the proposal budget.
     WitnessBudgetExceeded,
+    /// The contracts it runs need more computation units than the block has left.
+    ContractUnitsExhausted,
 }
 
 /// State Transition Execution Result represents a result of the single state transition execution.

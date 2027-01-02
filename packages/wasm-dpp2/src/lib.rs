@@ -25,6 +25,7 @@ pub mod platform_address;
 pub mod public_key;
 pub mod serialization;
 pub mod shielded;
+pub mod smart_contract;
 pub mod state_transitions;
 pub mod tokens;
 pub mod utils;
@@ -81,6 +82,7 @@ pub use shielded::{
     TokenShieldedTransferWithShieldedFeeTransitionWasm, TokenUnshieldWithShieldedFeeTransitionWasm,
     UnshieldTransitionWasm,
 };
+pub use smart_contract::SmartContractTransitionWasm;
 pub use state_transitions::base::{
     GroupStateTransitionInfoWasm, RawStateTransitionWasm, StateTransitionWasm,
 };

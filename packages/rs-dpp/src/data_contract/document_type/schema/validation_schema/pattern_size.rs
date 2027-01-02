@@ -8,6 +8,9 @@ use regex_syntax::ast::{
 };
 use std::convert::Infallible;
 
+#[cfg(feature = "validation")]
+mod units;
+
 /// What a pattern is made of. A part under a repetition counts once for each time it may occur,
 /// because the `regex` crate compiles that many copies and may have to go on from each of them at
 /// every byte of a text. So matching a text takes no more time than in proportion to this,

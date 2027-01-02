@@ -12,4 +12,7 @@ pub const FEE_PROCESSING_VERSION1: FeeProcessingVersion = FeeProcessingVersion {
     perform_network_threshold_signing: 100000000, // 1mDash (2.5 cents at 25$/Dash)
     validate_key_structure: 50,
     fetch_address_public_key_processing_cost: 10000,
+    build_data_contract_processing_cost: 10000,
+    build_document_type_processing_cost: 2000,
+    build_definition_byte_processing_cost: 64,
 };

@@ -1051,6 +1051,7 @@ mod fetch {
     use dash_sdk::platform::identity_keys_remaining_budgets::{
         IdentityKeysRemainingBudgets, IdentityKeysRemainingBudgetsQuery,
     };
+    use dash_sdk::platform::smart_contracts::{SmartContractQuery, SmartContractQueryResult};
     use dash_sdk::platform::tokens::identity_token_balances::{
         IdentitiesTokenBalancesQuery, IdentityTokenBalancesQuery,
     };
@@ -1254,6 +1255,11 @@ mod fetch {
             EmergencySwitchFlips::fetch,
             proto::GetEmergencySwitchFlipsRequest,
             EmergencySwitch::existing(version).unwrap()[0]
+        );
+        reject!(
+            SmartContractQueryResult::fetch,
+            proto::GetContractExecutionRequest,
+            SmartContractQuery::State { contract_id: id() }
         );
         reject!(
             <Group as Fetch>::fetch,
