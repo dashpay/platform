@@ -8,6 +8,8 @@ pub(crate) mod outbox;
 #[cfg(test)]
 pub(crate) mod overlap;
 #[cfg(test)]
+pub(crate) mod phone;
+#[cfg(test)]
 pub(crate) mod prelude;
 #[cfg(test)]
 pub(crate) mod scenario;

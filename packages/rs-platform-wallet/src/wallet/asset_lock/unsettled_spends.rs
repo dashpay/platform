@@ -202,6 +202,11 @@ pub(super) fn held_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transac
         .count()
 }
 
+/// Whether the wallet can still spend every input of `transaction`.
+pub(crate) fn holds_all_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> bool {
+    held_inputs(wallet_info, transaction) == transaction.input.len()
+}
+
 /// The inputs of the lock `txid` that are no coin of the wallet, as claims of that lock. The lock
 /// spent them for good, but one can still come back, with the lock whose change it is, and must not
 /// be credited then.

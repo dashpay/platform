@@ -29,6 +29,7 @@ use crate::changeset::changeset::{
 };
 use crate::changeset::commit_queue::{CommitQueue, WalletCommits};
 use crate::changeset::merge::Merge;
+use crate::changeset::pending_broadcast::PendingBroadcast;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
 use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
 use crate::changeset::wallet_accounting::lacks_an_owned_input;
@@ -469,6 +470,7 @@ async fn project_event_into_batch(
     let mut core = build_core_changeset(wallet_manager, event).await;
     core.records_lacking_inputs =
         records_lacking_inputs(wallet_manager, &wallet_id, &core.records).await;
+    core.pending_broadcasts = stored_rows_to_delete(wallet_manager, &wallet_id, &core).await;
     let asset_locks = reconstruct_asset_locks_for_event(wallet_manager, event).await;
     let payments = sent_payment_verdicts(wallet_manager, event).await;
     let entry = batch.entry(wallet_id).or_default();
@@ -495,6 +497,29 @@ async fn project_event_into_batch(
     entry.asset_locks.merge(asset_locks);
     merge_payment_overlays(&mut entry.payments, payments);
     entry.carries_balance |= event_balance(event).is_some();
+}
+
+/// The rows of stored sends that `core` makes needless: it brings the record of the transaction, or
+/// its sweep. They go in the same changeset, so the store always has one of the two.
+async fn stored_rows_to_delete(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: &WalletId,
+    core: &CoreChangeSet,
+) -> BTreeMap<Txid, Option<PendingBroadcast>> {
+    if core.records.is_empty() && core.sweeps.is_empty() {
+        return BTreeMap::new();
+    }
+    let recorded = core.records.iter().map(|record| &record.txid);
+    let swept = core.sweeps.iter().flat_map(|sweep| &sweep.txids);
+    wallet_manager
+        .read()
+        .await
+        .get_wallet_info(wallet_id)
+        .map(|info| info.generation.stored_sends_among(recorded.chain(swept)))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|txid| (txid, None))
+        .collect()
 }
 
 /// Give every wallet whose batch holds a balance-bearing event its account
@@ -2075,6 +2100,48 @@ fn collect_usage_deltas_from_accounts(
     (marked_used, highest_used)
 }
 
+/// What the store gets when the wallet first records `txid`, read from the wallet as it is now. For
+/// a transaction the load applied itself, which no [`WalletEvent`] follows. `None` when the wallet
+/// does not hold it, or not any more.
+pub(crate) fn recorded_send_changeset(
+    info: &PlatformWalletInfo,
+    txid: &Txid,
+) -> Option<CoreChangeSet> {
+    let (slices, utxo_credit_verdicts) = slices_and_verdicts_for_txid(info, txid);
+    if slices.is_empty() {
+        return None;
+    }
+    let all: Vec<&TransactionRecord> = slices.iter().collect();
+    let (addresses_marked_used, account_highest_used) =
+        collect_usage_deltas_from_accounts(&info.core_wallet.accounts, &all);
+    let account_records: Vec<TransactionRecord> = slices
+        .iter()
+        .filter(|record| !is_contact_watch_only(record))
+        .cloned()
+        .collect();
+    let mut records = account_records.clone();
+    fold_same_txid_records(&mut records);
+    Some(CoreChangeSet {
+        records_lacking_inputs: records
+            .iter()
+            .filter(|record| lacks_an_owned_input(&info.core_wallet, record))
+            .map(|record| record.txid)
+            .collect(),
+        new_utxos: account_records.iter().flat_map(derive_new_utxos).collect(),
+        spent_utxos: slices.iter().flat_map(derive_spent_utxos).collect(),
+        records,
+        account_records,
+        addresses_marked_used,
+        account_highest_used,
+        utxo_credit_verdicts,
+        account_balances: own_account_balances(
+            &info.core_wallet.accounts,
+            info.core_wallet.metadata.last_processed_height,
+        ),
+        ..CoreChangeSet::default()
+    })
+}
+
 /// See [`CoreChangeSet::records_lacking_inputs`].
 async fn records_lacking_inputs(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -2275,6 +2342,7 @@ impl CoreChangeSet {
             && self.account_highest_used.is_empty()
             && self.utxo_credit_verdicts.is_empty()
             && self.outpoint_locks.is_empty()
+            && self.pending_broadcasts.is_empty()
             && self.account_balances.is_empty()
     }
 }

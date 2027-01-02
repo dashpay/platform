@@ -9,6 +9,10 @@ use crate::event_handler::{
     PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::handle::*;
+use crate::pending_broadcast_persistence::{
+    FreeWalletPendingBroadcastsFn, LoadWalletPendingBroadcastsFn,
+    PersistWalletChangesetPendingBroadcastsFn,
+};
 use crate::pending_operation_store::{host_rows, PendingOperationStoreCallbacksFFI};
 use crate::persistence::{
     FFIPersister, FreeCoreHistoryForAccountingFn, FreePrivateContactScanStateFn,
@@ -641,6 +645,18 @@ unsafe fn persistence_extension_callbacks(
         wallet_changeset_instant_locks: slot!(
             on_persist_wallet_changeset_instant_locks_fn,
             PersistWalletChangesetInstantLocksFn
+        ),
+        wallet_changeset_pending_broadcasts: slot!(
+            on_persist_wallet_changeset_pending_broadcasts_fn,
+            PersistWalletChangesetPendingBroadcastsFn
+        ),
+        load_wallet_pending_broadcasts: slot!(
+            on_load_wallet_pending_broadcasts_fn,
+            LoadWalletPendingBroadcastsFn
+        ),
+        load_wallet_pending_broadcasts_free: slot!(
+            on_load_wallet_pending_broadcasts_free_fn,
+            FreeWalletPendingBroadcastsFn
         ),
     }
 }
@@ -1406,6 +1422,7 @@ mod tests {
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     };
+    use crate::pending_broadcast_persistence::PendingBroadcastFFI;
     use crate::pending_operation_store::test_host::TestHost;
     use crate::pending_operations::{
         platform_wallet_manager_abandon_pending_operation,
@@ -2200,6 +2217,72 @@ mod tests {
         let read = unsafe { persistence_extension_callbacks(&extension) };
         assert!(read.persist_chain_truncation.is_none());
         assert!(read.wallet_changeset_sweeps.is_some());
+    }
+
+    /// A host built before the slots of the pending broadcasts keeps every slot before them, and
+    /// no slot is read past the end of its struct.
+    #[test]
+    fn should_read_the_pending_broadcast_slots_only_as_far_as_the_host_has_them() {
+        unsafe extern "C" fn persist(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const PendingBroadcastFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            _: *const u8,
+            _: *mut *const PendingBroadcastFFI,
+            _: *mut usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn free(_: *mut c_void, _: *const PendingBroadcastFFI, _: usize) {}
+        let mut extension = PersistenceCallbacksExtension {
+            on_persist_wallet_changeset_sweeps_fn: Some(persist_wallet_changeset_sweeps),
+            on_persist_wallet_changeset_pending_broadcasts_fn: Some(persist),
+            on_load_wallet_pending_broadcasts_fn: Some(load),
+            on_load_wallet_pending_broadcasts_free_fn: Some(free),
+            ..Default::default()
+        };
+        let mut present = |struct_size: usize| {
+            extension.struct_size = struct_size;
+            let read = unsafe { persistence_extension_callbacks(&extension) };
+            assert!(read.wallet_changeset_sweeps.is_some());
+            [
+                read.wallet_changeset_pending_broadcasts.is_some(),
+                read.load_wallet_pending_broadcasts.is_some(),
+                read.load_wallet_pending_broadcasts_free.is_some(),
+            ]
+        };
+
+        assert_eq!(
+            present(std::mem::size_of::<PersistenceCallbacksExtension>()),
+            [true, true, true]
+        );
+        assert_eq!(
+            present(std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_pending_broadcasts_free_fn
+            )),
+            [true, true, false]
+        );
+        assert_eq!(
+            present(std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_pending_broadcasts_fn
+            )),
+            [true, false, false]
+        );
+        assert_eq!(
+            present(std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_wallet_changeset_pending_broadcasts_fn
+            )),
+            [false, false, false]
+        );
     }
 
     #[test]

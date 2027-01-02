@@ -180,6 +180,9 @@ struct StorageExplorerView: View {
             modelRow("Locked Outpoints", icon: "lock", type: PersistentLockedOutpoint.self) {
                 LockedOutpointStorageListView(network: network)
             }
+            modelRow("Pending Broadcasts", icon: "paperplane", type: PersistentPendingBroadcast.self) {
+                PendingBroadcastStorageListView(network: network)
+            }
             modelRow("Pending Operations", icon: "clock.arrow.circlepath", type: PersistentPendingOperation.self) {
                 PendingOperationStorageListView(network: network)
             }
@@ -339,6 +342,7 @@ struct StorageExplorerView: View {
         directCount(PersistentWallet.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentWalletManagerMetadata.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentLockedOutpoint.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentPendingBroadcast.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentPendingOperation.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentPlatformP2pqkhAddress.self, predicate: #Predicate { $0.networkRaw == raw })
 

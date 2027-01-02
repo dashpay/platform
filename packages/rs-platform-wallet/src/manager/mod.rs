@@ -9,6 +9,7 @@ mod identity_removal;
 pub mod identity_sync;
 mod load;
 pub mod pending_operations;
+pub(crate) mod pending_resends;
 #[cfg(test)]
 pub(crate) use load::pool_validations_on_this_thread;
 pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
@@ -66,6 +67,7 @@ use crate::manager::dpns_sync::DpnsSyncManager;
 use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::identity_sync::TokenReadsOnDemand;
 use crate::manager::pending_operations::PendingOperationsManager;
+use crate::manager::pending_resends::PendingResendsManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
@@ -116,6 +118,10 @@ pub enum WalletWorker {
     /// left without a proof. Started by the manager once it loaded a wallet
     /// with one.
     AssetLockCatchUp,
+    /// The resend loop, which hands the sends an earlier process left
+    /// unfinished to the network again. Started by the manager once it loaded
+    /// a wallet with one.
+    PendingResends,
     /// SPV runtime — the network event source feeding every persister- visible wallet event. Not a
     /// registry worker: `SpvRuntime::stop` owns its teardown task and bounds only the wait for it,
     /// and [`shutdown`](PlatformWalletManager::shutdown) folds the stop outcome into the report so
@@ -287,6 +293,8 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(crate) test_spv_channel: std::sync::OnceLock<Arc<dyn SpvChannel>>,
     /// The catch-up loop over the interrupted asset locks of every wallet.
     pub(super) asset_lock_catch_up_manager: Arc<AssetLockCatchUpManager>,
+    /// The resend loop over the unfinished sends of every loaded wallet.
+    pub(super) pending_resends_manager: Arc<PendingResendsManager>,
     pub(super) dashpay_payment_handler: Arc<DashPayPaymentHandler>,
     #[cfg(feature = "shielded")]
     pub(super) shielded_sync_manager: Arc<ShieldedSyncManager>,
@@ -509,6 +517,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&wallets),
             Arc::clone(&registry),
         ));
+        let pending_resends_manager = Arc::new(PendingResendsManager::new(Arc::clone(&registry)));
         // The engine tells the handlers of each operation it closes.
         let closed_events = Arc::clone(&event_manager);
         let outbox = Outbox::new(pending_operations).observed_by(Arc::new(
@@ -552,6 +561,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dpns_sync_manager: dpns_sync,
             pending_operations_manager,
             asset_lock_catch_up_manager,
+            pending_resends_manager,
             #[cfg(test)]
             test_spv_channel: std::sync::OnceLock::new(),
             dashpay_payment_handler,
@@ -1189,10 +1199,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`ShutdownReport::all_clean`] before releasing any host callback context. Drop the manager
     /// as well to release its persister before reopening the store.
     ///
-    /// 1. End the asset-lock catch-up, whose broadcast would hold the SPV client. Then stop SPV
-    ///    before the rest so no new events arrive, close payment admission and join DashPay
-    ///    payment hooks. Only a clean SPV stop releases outstanding TXO reconciliation guards. An
-    ///    in-flight page write can delay teardown.
+    /// 1. End the asset-lock catch-up and the resends, whose broadcasts would hold the SPV client.
+    ///    Then stop SPV before the rest so no new events arrive, close payment admission and join
+    ///    DashPay payment hooks. Only a clean SPV stop releases outstanding TXO reconciliation
+    ///    guards. An in-flight page write can delay teardown.
     /// 2. Seal the coordinators and drain active passes, including persistence and completion
     ///    callbacks. Cancelling the periodic loops alone cannot establish this barrier.
     /// 3. Join the OS threads so they cannot touch a runtime the host is about to drop. A panicked
@@ -1215,15 +1225,17 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         #[cfg(feature = "spv-context")]
         self.withdraw_spv_quorums();
 
-        // The catch-up loop before SPV: an attempt may be inside an SPV
-        // broadcast, which holds the client for as long as the network takes
-        // to accept the transaction, and the stop below waits for the client
-        // without a bound. Ending the pass drops the broadcast. It is a
-        // `_sealed_` drain for the reason given at the others.
-        let al_drained = self
-            .asset_lock_catch_up_manager
-            .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET)
-            .await;
+        // The catch-up and resend loops before SPV: an attempt may be inside
+        // an SPV broadcast, which holds the client for as long as the network
+        // takes to accept the transaction, and the stop below waits for the
+        // client without a bound. Ending the pass drops the broadcast. They
+        // are `_sealed_` drains for the reason given at the others.
+        let (al_drained, pr_drained) = tokio::join!(
+            self.asset_lock_catch_up_manager
+                .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+            self.pending_resends_manager
+                .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+        );
 
         // SPV before the rest: it is the event source feeding everything below. Its
         // `stop` bounds the wait for teardown but never aborts it, so a
@@ -1304,6 +1316,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             (WalletWorker::DpnsSync, dpns_drained),
             (WalletWorker::PendingOperations, po_drained),
             (WalletWorker::AssetLockCatchUp, al_drained),
+            (WalletWorker::PendingResends, pr_drained),
             #[cfg(feature = "shielded")]
             (WalletWorker::ShieldedSync, sh_drained),
         ];
@@ -1418,6 +1431,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         self.dpns_sync_manager.stop();
         self.pending_operations_manager.stop();
         self.asset_lock_catch_up_manager.stop();
+        self.pending_resends_manager.stop();
         #[cfg(feature = "shielded")]
         self.shielded_sync_manager.stop();
         #[cfg(feature = "spv-context")]

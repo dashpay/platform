@@ -1599,7 +1599,7 @@ impl PlatformWallet {
         let persister = WalletPersister::on(commits);
         let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
         let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
-        let core = Arc::new(core);
+        let core = Arc::new(core.with_persister(persister.clone()));
         let asset_locks = Arc::new(
             AssetLockManager::for_core(core, lock_notify, persister)
                 .with_mined_height_locator(locator)
